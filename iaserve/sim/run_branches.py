@@ -57,6 +57,9 @@ class ExperimentConfig:
     flush_cache: bool = False
     concurrency: int = 32
     exact_cache: bool = False  # client-side exact response cache across branches (baseline)
+    # SIBLING servers: by default every run starts from an empty draft registry and an explicit
+    # lineage, so drafts never leak between runs against the same server process.
+    keep_registry: bool = False
 
     def __post_init__(self) -> None:
         if self.mode not in MODES:
@@ -130,9 +133,12 @@ async def run_experiment(cfg: ExperimentConfig) -> Dict[str, Any]:
     if cfg.flush_cache:
         await control.flush_cache()
     lineage = {str(i): "0" for i in range(1, len(cfg.branches))}
+    sibling_server = (await control.sibling_stats()) is not None
+    if sibling_server and not cfg.keep_registry:
+        await control.set_lineage({}, reset=True)
     if cfg.push_lineage and lineage:
         print(f"pushing lineage {lineage}", file=sys.stderr)
-        print(await control.set_lineage(lineage, reset=True), file=sys.stderr)
+        print(await control.set_lineage(lineage, reset=not cfg.keep_registry), file=sys.stderr)
     stats_before = await control.sibling_stats()
 
     branch_wall: Dict[str, float] = {}
@@ -183,6 +189,8 @@ async def run_experiment(cfg: ExperimentConfig) -> Dict[str, Any]:
         "gpu": asdict(gpu),
         "sibling_stats_before": stats_before,
         "sibling_stats_after": stats_after,
+        # Counters for this run only (the engine's counters accumulate over the server's life).
+        "sibling_stats_delta": _stats_delta(stats_before, stats_after),
         "exact_cache": None if cache is None else {"hits": cache.hits, "misses": cache.misses},
         "output_equality_vs_branch_0": equality,
         "logs": {bid: str(lg.path) for bid, lg in logs.items()},
@@ -200,6 +208,35 @@ async def _maybe_push_timesteps(control: ChatClient, cfg: ExperimentConfig, step
         await control.update_agent_timesteps({a: 0 for a in agents}, {0: agents}, step)
     except Exception as e:  # pragma: no cover - server dependent
         print(f"warning: /v1/update failed: {e}", file=sys.stderr)
+
+
+def _stats_delta(before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Per-run SIBLING counters: ``after - before`` for integer counters, rates recomputed."""
+    if not after:
+        return None
+    if not before:
+        return after
+
+    def diff(a: Dict[str, Any], b: Dict[str, Any]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for k, v in a.items():
+            if isinstance(v, bool) or not isinstance(v, int):
+                out[k] = v
+            else:
+                bv = b.get(k, 0)
+                out[k] = v - (bv if isinstance(bv, int) and not isinstance(bv, bool) else 0)
+        return out
+
+    stats = diff(after.get("stats") or {}, before.get("stats") or {})
+    registry = diff(after.get("registry") or {}, before.get("registry") or {})
+    reqs = stats.get("reqs_verified") or 0
+    drafted = stats.get("drafted_tokens") or 0
+    accepted = stats.get("accepted_tokens") or 0
+    committed = stats.get("committed_tokens") or 0
+    stats["accepted_per_verified_req"] = accepted / reqs if reqs else 0.0
+    stats["committed_per_verified_req"] = committed / reqs if reqs else 0.0
+    stats["draft_acceptance_rate"] = accepted / drafted if drafted else 0.0
+    return {"stats": stats, "registry": registry}
 
 
 def _output_equality(worlds: Dict[str, FeedWorld]) -> Dict[str, Any]:
@@ -258,6 +295,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> ExperimentConfig:
     p.add_argument("--flush-cache", action="store_true")
     p.add_argument("--concurrency", type=int, default=32)
     p.add_argument("--exact-cache", action="store_true", help="client-side exact response cache baseline")
+    p.add_argument("--keep-registry", action="store_true", help="SIBLING: do not reset the draft registry before the run")
     a = p.parse_args(argv)
     return ExperimentConfig(
         server=a.server,
@@ -276,13 +314,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> ExperimentConfig:
         flush_cache=a.flush_cache,
         concurrency=a.concurrency,
         exact_cache=a.exact_cache,
+        keep_registry=a.keep_registry,
     )
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     cfg = parse_args(argv)
     summary = asyncio.run(run_experiment(cfg))
-    print(json.dumps({k: summary[k] for k in ("wall_total_s", "branch_wall_s", "output_equality_vs_branch_0", "sibling_stats_after")}, indent=2, default=str))
+    print(json.dumps({k: summary[k] for k in ("wall_total_s", "branch_wall_s", "output_equality_vs_branch_0", "sibling_stats_delta")}, indent=2, default=str))
     print(f"wrote {cfg.out / 'summary.json'}")
     return 0
 

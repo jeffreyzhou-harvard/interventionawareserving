@@ -55,8 +55,22 @@ python -m iaserve.sim.run_branches --model Qwen/Qwen2.5-1.5B-Instruct \
 ```
 
 `--push-lineage` tells the engine that branch 1 drafts from branch 0 (`POST /v1/branches`).
-`summary.json` then contains `sibling_stats_after` with accepted drafts per verify forward, and
-`output_equality_vs_branch_0` for a first look at the hypothesis.
+`summary.json` then contains `sibling_stats_delta` with accepted drafts per verify forward for
+that run, and `output_equality_vs_branch_0` for a first look at the hypothesis.
+
+No GPU at hand: run the same thing on [Modal](https://modal.com) (`pip install modal && modal
+setup` once). The image is the official SGLang release image for the fork's upstream version;
+the vendored engine is mounted over it, so engine edits need no rebuild.
+
+```bash
+modal run scripts/modal_run.py --smoke        # pull the image, import the engine, parse the configs
+modal run scripts/modal_run.py                # plain + SIBLING phases, Track A analysis, equality report
+modal run scripts/modal_run.py --agents 10 --steps 2 --phases plain
+IASERVE_MODAL_GPU=A100-40GB modal run scripts/modal_run.py --num-steps 8 --policy ngram
+```
+
+Results are copied back to `runs/modal/<run_id>/` (`suite.json` is the cross-run report; see the
+docstring of `scripts/modal_run.py` for the phases and runs).
 
 ## How the pieces fit
 
