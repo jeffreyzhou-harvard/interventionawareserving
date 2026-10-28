@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "iaserve"
+version = "0.1.0"
+description = "Intervention-aware serving for branched LLM agent simulations (CS2430 project)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+# Offline analysis: HF tokenizer for token-level overlap, plots.
+analysis = ["transformers>=4.40", "matplotlib>=3.8"]
+# CPU-only development: run the unit tests (torch is needed only for the chain-builder tests).
+dev = ["pytest>=8", "torch>=2.4"]
+
+[tool.setuptools.packages.find]
+include = ["iaserve*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

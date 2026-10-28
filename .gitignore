@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environments
+.venv/
+venv/
+venv-*/
+.env
+
+# Experiment outputs (keep the directory, not the data)
+runs/*
+!runs/.gitkeep
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.log
