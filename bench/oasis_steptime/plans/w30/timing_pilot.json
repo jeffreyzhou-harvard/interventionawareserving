@@ -1,20 +1,23 @@
 {
- "name": "cross_job1",
+ "name": "timing_pilot",
  "model": "Qwen/Qwen3-4B-Instruct-2507",
  "server_python": "$HOME/envs/mw-smallville/bin/python",
  "proxy_python": "$HOME/envs/mw-smallville/bin/python",
  "client_python": "$HOME/envs/oasis-client/bin/python",
- "profiles": "$OASIS_DIR/data/twitter_dataset/anonymous_topic_200_1h/False_Business_0.csv",
+ "profiles": "$PROFILES_DIR/profiles_30.csv",
  "steps": 8,
  "warmup_steps": 3,
  "worlds": {
-  "w111": {
-   "n_agents": 111,
-   "seed": 7
-  },
   "w30": {
    "n_agents": 30,
-   "seed": 7
+   "seed": 7,
+   "profiles": "$PROFILES_DIR/profiles_30.csv",
+   "warmup_steps": 1
+  },
+  "w111": {
+   "n_agents": 111,
+   "seed": 7,
+   "profiles": "$PROFILES_DIR/profiles_111.csv"
   }
  },
  "branches": {
@@ -126,107 +129,76 @@
    "id": "fcfs",
    "items": [
     {
+     "do": "probe"
+    },
+    {
      "do": "warmup",
-     "world": "w111"
+     "world": "w30"
     },
     {
      "do": "arm",
      "name": "iso_int",
      "family": "iso",
      "workload": "intervention",
-     "world": "w111",
+     "world": "w30",
      "branches": [
-      "ctrl",
-      "b1",
-      "b2",
-      "b3"
+      "ctrl"
      ],
      "layout": "sequential",
      "flush": "each",
-     "repeat": 0
+     "repeat": 0,
+     "steps": 2
     },
     {
      "do": "arm",
      "name": "iso_rep",
      "family": "iso",
      "workload": "replicate",
-     "world": "w111",
+     "world": "w30",
      "branches": [
-      "r0",
-      "r1",
-      "r2",
-      "r3"
+      "r0"
      ],
      "layout": "sequential",
      "flush": "each",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "k4_int",
-     "family": "k4",
-     "workload": "intervention",
-     "world": "w111",
-     "branches": [
-      "ctrl",
-      "b1",
-      "b2",
-      "b3"
-     ],
-     "layout": "concurrent",
-     "flush": "before",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "k4_rep",
-     "family": "k4",
-     "workload": "replicate",
-     "world": "w111",
-     "branches": [
-      "r0",
-      "r1",
-      "r2",
-      "r3"
-     ],
-     "layout": "concurrent",
-     "flush": "before",
-     "repeat": 0
+     "repeat": 0,
+     "steps": 2
     },
     {
      "do": "arm",
      "name": "k2_int",
      "family": "k2",
      "workload": "intervention",
-     "world": "w111",
+     "world": "w30",
      "branches": [
       "ctrl",
       "b1"
      ],
      "layout": "concurrent",
      "flush": "before",
-     "repeat": 0
+     "repeat": 0,
+     "steps": 2
     },
     {
      "do": "arm",
      "name": "k2_rep",
      "family": "k2",
      "workload": "replicate",
-     "world": "w111",
+     "world": "w30",
      "branches": [
       "r0",
       "r1"
      ],
      "layout": "concurrent",
      "flush": "before",
-     "repeat": 0
+     "repeat": 0,
+     "steps": 2
     },
     {
      "do": "arm",
      "name": "k8_int",
      "family": "k8",
      "workload": "intervention",
-     "world": "w111",
+     "world": "w30",
      "branches": [
       "ctrl",
       "b1",
@@ -239,158 +211,99 @@
      ],
      "layout": "concurrent",
      "flush": "before",
-     "repeat": 0
+     "repeat": 0,
+     "steps": 1
+    },
+    {
+     "do": "calibrate",
+     "args": [
+      "--lengths",
+      "1024,4096",
+      "--fractions",
+      "0,0.9",
+      "--batches",
+      "1,16",
+      "--contexts",
+      "2048",
+      "--reps",
+      "1"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "prio",
+   "server": {
+    "enable-priority-scheduling": true
+   },
+   "proxy_priority": "barrier",
+   "items": [
+    {
+     "do": "probe"
     },
     {
      "do": "arm",
-     "name": "k8_rep",
-     "family": "k8",
-     "workload": "replicate",
-     "world": "w111",
+     "name": "k2_prio_int",
+     "family": "k2_prio",
+     "workload": "intervention",
+     "world": "w30",
      "branches": [
-      "r0",
-      "r1",
-      "r2",
-      "r3",
-      "r4",
-      "r5",
-      "r6",
-      "r7"
+      "ctrl",
+      "b1"
      ],
      "layout": "concurrent",
      "flush": "before",
-     "repeat": 0
+     "repeat": 0,
+     "steps": 1
+    }
+   ]
+  },
+  {
+   "id": "lpm",
+   "server": {
+    "schedule-policy": "lpm"
+   },
+   "items": [
+    {
+     "do": "probe"
     },
     {
      "do": "arm",
-     "name": "iso_rest_int",
-     "family": "iso_rest",
+     "name": "k2_lpm_int",
+     "family": "k2_lpm",
      "workload": "intervention",
-     "world": "w111",
-     "branches": [
-      "b4",
-      "b5",
-      "b6",
-      "b7"
-     ],
-     "layout": "sequential",
-     "flush": "each",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "iso_rest_rep",
-     "family": "iso_rest",
-     "workload": "replicate",
-     "world": "w111",
-     "branches": [
-      "r4",
-      "r5",
-      "r6",
-      "r7"
-     ],
-     "layout": "sequential",
-     "flush": "each",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "seq_noflush_int",
-     "family": "seq_noflush",
-     "workload": "intervention",
-     "world": "w111",
+     "world": "w30",
      "branches": [
       "ctrl",
-      "b1",
-      "b2",
-      "b3"
-     ],
-     "layout": "sequential",
-     "flush": "before",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "seq_noflush_rep",
-     "family": "seq_noflush",
-     "workload": "replicate",
-     "world": "w111",
-     "branches": [
-      "r0",
-      "r1",
-      "r2",
-      "r3"
-     ],
-     "layout": "sequential",
-     "flush": "before",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "k4_int",
-     "family": "k4",
-     "workload": "intervention",
-     "world": "w111",
-     "branches": [
-      "ctrl",
-      "b1",
-      "b2",
-      "b3"
+      "b1"
      ],
      "layout": "concurrent",
      "flush": "before",
-     "repeat": 1
-    },
+     "repeat": 0,
+     "steps": 1
+    }
+   ]
+  },
+  {
+   "id": "flashinfer",
+   "server": {
+    "attention-backend": "flashinfer"
+   },
+   "items": [
     {
      "do": "arm",
-     "name": "k4_rep",
-     "family": "k4",
-     "workload": "replicate",
-     "world": "w111",
+     "name": "k2_fi_int",
+     "family": "k2_fi",
+     "workload": "intervention",
+     "world": "w30",
      "branches": [
-      "r0",
-      "r1",
-      "r2",
-      "r3"
+      "ctrl",
+      "b1"
      ],
      "layout": "concurrent",
      "flush": "before",
-     "repeat": 1
-    },
-    {
-     "do": "arm",
-     "name": "iso_int",
-     "family": "iso",
-     "workload": "intervention",
-     "world": "w111",
-     "branches": [
-      "ctrl",
-      "b1",
-      "b2",
-      "b3"
-     ],
-     "layout": "sequential",
-     "flush": "each",
-     "repeat": 1
-    },
-    {
-     "do": "arm",
-     "name": "iso_rep",
-     "family": "iso",
-     "workload": "replicate",
-     "world": "w111",
-     "branches": [
-      "r0",
-      "r1",
-      "r2",
-      "r3"
-     ],
-     "layout": "sequential",
-     "flush": "each",
-     "repeat": 1
-    },
-    {
-     "do": "calibrate"
+     "repeat": 0,
+     "steps": 1
     }
    ]
   }

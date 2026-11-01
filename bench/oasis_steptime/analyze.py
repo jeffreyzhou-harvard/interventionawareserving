@@ -1,8 +1,14 @@
 """Summarises one orchestrate.py run: per arm, the numbers the two telemetry docs ask for.
 
 Per arm (from phases.jsonl and the block's records):
-  validity      failed, empty and retried calls, client exceptions, flush results (X0.2);
-                an arm with any of them is marked rejected
+  validity      failed and retried calls, client exceptions, flush and exit results reject an
+                arm (X0.2). Text-only replies (agent-steps with no tool call) and replies cut
+                at max_tokens (finish_reason length) are model outcomes, not faults: counted,
+                with a warning above 5% of agent-steps or calls
+  same work     per arm, the share of (agent, step, call) prompts identical to the isolated
+                run of the same branch, by step, and the first step below 1.0. Without
+                deterministic inference SGLang ignores the request seed, so branches can drift
+                between arms; gain_1 compares like work only up to that step
   work          calls, prompt / cached / completion tokens, wall time, and wall time per
                 1k tokens processed (X0.3); working-set ratio = branches x agents x mean
                 prompt tokens / KV pool tokens (regime)
@@ -14,17 +20,22 @@ Per arm (from phases.jsonl and the block's records):
                 from the same branch or another one (upper bound on reuse, in characters of
                 the serialised request), against realised cached tokens (X4)
   cpu           CPU seconds per role over the arm, busy cores per client process, event-loop
-                lag p99; client_bound when a client nears one busy core or its loop lags by
-                the 100 ms poll period (X3, R3; the big world's check)
+                lag p99; client_bound when a client process nears one busy core over its step
+                span (None without >= 2 CPU samples in it). Lag is reported, not used: the
+                step boundary's render/apply block lags every second of short steps even at
+                0.35 busy cores (stub), so it measures the longest block, not saturation (X3, R3)
   speculation   windows (astep return to the next call's send), pre-prefill on vs off (R3, R4.4)
 Gains: each concurrent arm against the isolated (flush-each) runs of the same branches in the
 same job: gain_1 = summed isolated wall / concurrent wall. Walls are step-record spans (first
-step start to last step end), so client start-up is left out of both.
+step start to last step end), so client start-up is left out of both; concurrent clients also
+wait at a start gate until all have built their worlds (orchestrate.py), so start-up skew
+between them stays out of the concurrent wall.
 
 Usage: python analyze.py <run dir>   (writes <run dir>/summary.json)
 """
 import csv
 import glob
+import hashlib
 import gzip
 import json
 import os
@@ -40,12 +51,26 @@ def jl(path):
 
 
 def jl_dir(d, sims=None):
+    """One file per sim. A plain .jsonl wins over a .gz of the same sim: job.sh removes the
+    plain file only after its .gz is complete, so a .gz next to it may be partial."""
     out = {}
-    for p in glob.glob(os.path.join(d, "*.jsonl")) + glob.glob(os.path.join(d, "*.jsonl.gz")):
+    for p in glob.glob(os.path.join(d, "*.jsonl.gz")) + glob.glob(os.path.join(d, "*.jsonl")):
         sim = os.path.basename(p).split(".jsonl")[0]
         if sims is None or sim in sims:
             out[sim] = jl(p)
     return out
+
+
+def finish_reason(c):
+    try:
+        return (c.get("response") or {})["choices"][0].get("finish_reason")
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def prompt_sha(c):
+    return hashlib.sha256(json.dumps(c["request"].get("messages"), sort_keys=True)
+                          .encode()).hexdigest()[:16]
 
 
 def pct(xs, q):
@@ -97,7 +122,12 @@ class Block:
                     except (ValueError, TypeError, KeyError):
                         continue
         self.export = {}
+        exp_files = {}
         for p in glob.glob(os.path.join(d, "server_requests", "*")):
+            k = p[:-3] if p.endswith(".gz") else p
+            if k not in exp_files or not p.endswith(".gz"):  # plain wins over a partial .gz
+                exp_files[k] = p
+        for p in exp_files.values():
             for x in jl(p):
                 rid = x.get("id")
                 if rid is None:
@@ -165,6 +195,7 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
     failed = sum(c["status"] != 200 for c in calls)
     retried = sum(1 for c in calls if c.get("retry_count") not in (None, "0"))
     empty = sum(1 for x in ast if x.get("empty"))
+    length = sum(1 for c in calls if finish_reason(c) == "length")
     exc = sum(1 for x in ast if x.get("exception"))
     flush_ok = all(f["ok"] for f in ph.get("flushes", []))
     n_agents = max([b.meta[s]["n_agents"] for s in sims if s in b.meta] or [0])
@@ -174,10 +205,15 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
            "repeat": ph["item"].get("repeat", 0), "world": ph["item"].get("world"),
            "branches": ph["item"].get("branches"), "K": len(sims), "wall_s": r(wall, 1),
            "wall_with_startup_s": r(t1 - t0, 1),
-           "valid": {"rejected": bool(failed or retried or empty or exc or not flush_ok
+           "valid": {"rejected": bool(failed or retried or exc or not flush_ok
                                       or not ph.get("ok")),
-                     "failed_calls": failed, "retried_calls": retried, "empty_agent_steps": empty,
-                     "client_exceptions": exc, "flush_ok": flush_ok, "exit_ok": ph.get("ok")},
+                     "failed_calls": failed, "retried_calls": retried,
+                     "client_exceptions": exc, "flush_ok": flush_ok, "exit_ok": ph.get("ok"),
+                     "empty_agent_steps": empty, "length_cut_calls": length,
+                     "warnings": [w for w, bad in (
+                         ("empty_agent_steps > 5%", ast and empty > 0.05 * len(ast)),
+                         ("length_cut_calls > 5%", calls and length > 0.05 * len(calls)))
+                         if bad]},
            "work": {"calls": len(calls), "prompt_tokens": prompt, "cached_tokens": cached,
                     "completion_tokens": compl,
                     "cache_hit": r(cached / prompt) if prompt else None,
@@ -294,16 +330,19 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
     busy = {sm: r(used[sm] / dt[sm], 2) for sm in used if dt[sm] > 0}
     lag = [x["p99_ms"] for s in sims for x in b.loop_lag.get(s, [])]
     # client_bound: an OASIS client is one asyncio loop, so it saturates at one core; it binds
-    # when a client process stays near one busy core over its own span, or its loop runs late by
-    # the 100 ms platform poll period or more in the median second
+    # when a client process stays near one busy core over its own span. lagged_seconds_frac
+    # (seconds of the span whose p99 lag >= 100 ms) is a diagnostic only
     lag_med = sorted(lag)[len(lag) // 2] if lag else None
+    lag_in = [x["p99_ms"] for s in sims for x in b.loop_lag.get(s, [])
+              if s in win and win[s][0] <= x["m"] <= win[s][1] + 1]
+    lagged = r(sum(v >= 100 for v in lag_in) / len(lag_in), 2) if len(lag_in) >= 5 else None
     out["cpu"] = {"cpu_s_by_role": {k: r(v, 1) for k, v in roles.items()},
                   "cores_busy_by_role": {k: r(v / wall, 2) for k, v in roles.items()} if wall else None,
                   "client_cores_busy": busy,
                   "loop_lag_p99_ms_max": max(lag) if lag else None,
                   "loop_lag_p99_ms_median": lag_med,
-                  "client_bound": bool((busy and max(busy.values()) >= 0.85) or
-                                       (lag_med is not None and lag_med >= 100))}
+                  "lagged_seconds_frac": lagged, "lag_seconds_in_span": len(lag_in),
+                  "client_bound": max(busy.values()) >= 0.85 if busy else None}
 
     # speculation windows and pre-prefill
     nxt = {}
@@ -332,7 +371,42 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
                     step_s_off=r(pct([x["step_s"] for x in srows if x["step"] not in pre_steps], 0.5), 2))
     out["speculation"] = spec
     out["_sim_wall"] = spans
+    out["_prompts"] = {s: {(c["agent"], c["step"], c.get("call")): prompt_sha(c)
+                           for c in b.calls.get(s, []) if c["kind"] == "call" and c.get("request")}
+                       for s in sims}
     return out
+
+
+def same_work(arms):
+    """Per arm, prompts identical to the first isolated run of the same branch (same world;
+    a det_ arm against det_iso). An isolated repeat against the first gives the baseline drift
+    with no concurrency at all."""
+    ref = {}
+    for a in arms:
+        if a["layout"] == "sequential" and a["arm"].startswith(("iso", "det_iso")):
+            for sim, pr in a["_prompts"].items():
+                ref.setdefault((a["world"], a["arm"].startswith("det_"), sim.split(".")[-1]),
+                               (sim, pr))
+    for a in arms:
+        n = same = 0
+        by_step = {}
+        for sim, pr in a["_prompts"].items():
+            rs, rp = ref.get((a["world"], a["arm"].startswith("det_"), sim.split(".")[-1]),
+                             (None, None))
+            if rp is None or rs == sim:
+                continue
+            for k, h in pr.items():
+                if k in rp:
+                    n += 1
+                    same += h == rp[k]
+                    st = by_step.setdefault(k[1], [0, 0])
+                    st[0] += h == rp[k]
+                    st[1] += 1
+        frac = {st: r(v[0] / v[1], 2) for st, v in sorted(by_step.items())}
+        a["same_work"] = {"compared": n, "identical_frac": r(same / n, 3) if n else None,
+                          "by_step": frac,
+                          "first_divergent_step": next((st for st, f in frac.items() if f < 1),
+                                                       None)}
 
 
 def gains(arms):
@@ -365,9 +439,12 @@ def main(run):
         kv = (b.config.get("capacity") or {}).get("max_total_num_tokens")
         arms.append(arm_summary(ph, b, cpu, kv))
     gains(arms)
+    same_work(arms)
     for a in arms:
         a.pop("_sim_wall", None)
-    skipped = [{"block": p["block"], "name": p.get("name"), "why": p["skipped"]}
+        a.pop("_prompts", None)
+    skipped = [{"block": p["block"], "name": p.get("name"), "why": p["skipped"],
+                "error": p.get("error")}
                for p in phases if p.get("skipped")]
     # the two workloads are reported separately, never pooled
     by_wl = {}
@@ -378,13 +455,14 @@ def main(run):
         json.dump(out, f, indent=1)
     arms = sorted(arms, key=lambda a: str(a.get("workload")))  # print one workload at a time
     hdr = ("workload", "block", "arm", "rep", "K", "wall_s", "rejected", "s/1k tok", "tail_share",
-           "cache_hit", "gain_1", "client_bound")
+           "cache_hit", "gain_1", "same_work", "client_bound")
     print(" | ".join(hdr))
     for a in arms:
         print(" | ".join(str(x) for x in (
             a.get("workload"), a["block"], a["arm"], a["repeat"], a["K"], a["wall_s"], a["valid"]["rejected"],
             a["work"]["s_per_1k_tokens"], a["steps"]["tail_share"], a["work"]["cache_hit"],
-            a.get("gain_1_vs_isolated"), a["cpu"]["client_bound"])))
+            a.get("gain_1_vs_isolated"), a["same_work"]["identical_frac"],
+            a["cpu"]["client_bound"])))
     if skipped:
         print("skipped:", skipped)
 

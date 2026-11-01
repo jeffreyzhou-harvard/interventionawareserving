@@ -58,6 +58,7 @@ def parse_args():
     p.add_argument("--preprefill", choices=["off", "alt"], default="off")
     p.add_argument("--temperature", type=float, default=0.7)
     p.add_argument("--timeout", type=float, default=3600.0)
+    p.add_argument("--start-gate", help="dir: write <sim>.ready once built, then wait for go")
     p.add_argument("--out", required=True)
     return p.parse_args()
 
@@ -129,6 +130,16 @@ async def main(a):
     with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
         json.dump(meta, f, indent=1)
 
+    if a.start_gate:
+        # concurrent arms: every client builds its world first and all start step `first`
+        # together, so client start-up skew stays out of the concurrent wall
+        open(os.path.join(a.start_gate, f"{a.sim}.ready"), "w").close()
+        go = os.path.join(a.start_gate, "go")
+        while not os.path.exists(go):
+            await asyncio.sleep(0.02)
+        meta["m_gate_open"] = time.monotonic()
+        with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
+            json.dump(meta, f, indent=1)
     lag = asyncio.create_task(tele.loop_lag())
     agents = [ag for _, ag in env.agent_graph.get_agents()]
     for step in [first] + llm_steps:

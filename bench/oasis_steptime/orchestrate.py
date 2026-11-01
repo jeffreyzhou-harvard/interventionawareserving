@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -153,7 +154,26 @@ class Runner:
                 os.killpg(p.pid, signal.SIGTERM)
                 p.wait(30)
             except Exception:  # noqa: BLE001
-                os.killpg(p.pid, signal.SIGKILL)
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    p.wait(30)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    @staticmethod
+    def wait_port_free(port, timeout_s=180):
+        """The previous block's server can hold its port (and GPU memory) for a while after
+        SIGTERM; starting the next one too early fails it. Returns the seconds waited."""
+        t = mono()
+        while True:
+            with socket.socket() as sk:
+                try:
+                    sk.bind(("127.0.0.1", port))
+                    return round(mono() - t, 1)
+                except OSError:
+                    if mono() - t > timeout_s:
+                        raise RuntimeError(f"port {port} still in use after {timeout_s} s")
+            time.sleep(1)
 
     # ---- server and proxy per block ----
     def server_flags(self, block):
@@ -188,6 +208,7 @@ class Runner:
                    "PYTHONPATH": os.path.join(HERE, "sglang_hooks") +
                    (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
         os.makedirs(export, exist_ok=True)
+        port_wait_s = self.wait_port_free(port)
         t = mono()
         p = self.spawn(cmd, os.path.join(bdir, "sglang.log"), "server", cpus, env=env)
         base = f"http://127.0.0.1:{port}"
@@ -199,7 +220,7 @@ class Runner:
             if mono() - t > self.plan.get("server_start_timeout_s", 1800):
                 raise RuntimeError("server did not come up")
             time.sleep(2)
-        info = {"startup_s": round(mono() - t, 1), "cmd": cmd, "env": env, "flags": flags}
+        info = {"startup_s": round(mono() - t, 1), "port_wait_s": port_wait_s, "cmd": cmd, "env": env, "flags": flags}
         for path in ("/get_server_info", "/server_info", "/get_model_info", "/model_info"):
             st, body = http("GET", base + path)
             if st == 200:
@@ -221,6 +242,7 @@ class Runner:
 
     def start_proxy(self, block, bdir, upstream, cpus):
         port = self.plan.get("proxy_port", 30010)
+        self.wait_port_free(port)
         cmd = [self.plan.get("proxy_python", sys.executable), os.path.join(HERE, "proxy.py"),
                "--upstream", upstream, "--port", str(port), "--out", bdir,
                "--priority", block.get("proxy_priority", "none")]
@@ -282,12 +304,14 @@ class Runner:
         flush = item.get("flush", "before")
         mode = "stock" if item.get("stock") else "branch"
         sims = [(f"{item['name']}.r{item.get('repeat', 0)}.{b}", b) for b in item["branches"]]
-        flushes, codes = [], {}
+        flushes, codes, gate_wait = [], {}, None
         if flush == "before":
             flushes.append(self.flush(server))
 
-        def start(sim, b):
+        def start(sim, b, gate=None):
             cmd = self.client_cmd(item, item["world"], sim, b, mode, bdir, proxy)
+            if gate:
+                cmd += ["--start-gate", gate]
             return self.spawn(cmd, os.path.join(bdir, "clients", f"{sim}.log"),
                               f"client:{sim}", cpus["clients"], cwd=bdir)
         os.makedirs(os.path.join(bdir, "clients"), exist_ok=True)
@@ -299,6 +323,11 @@ class Runner:
                 codes[sim] = p.wait()
         else:
             procs = []
+            gate = None
+            if layout == "concurrent":
+                gate = os.path.join(bdir, "gates", f"{item['name']}.r{item.get('repeat', 0)}")
+                shutil.rmtree(gate, ignore_errors=True)
+                os.makedirs(gate)
             for i, (sim, b) in enumerate(sims):
                 if layout == "staggered" and i:
                     prev = os.path.join(bdir, "steps", f"{sims[i - 1][0]}.jsonl")
@@ -307,10 +336,19 @@ class Runner:
                         if procs[-1][1].poll() is not None:
                             break
                         time.sleep(0.5)
-                procs.append((sim, start(sim, b)))
+                procs.append((sim, start(sim, b, gate)))
+            if gate:
+                t = mono()
+                while not all(os.path.exists(os.path.join(gate, f"{sim}.ready")) for sim, _ in procs):
+                    if any(p.poll() is not None for _, p in procs) or mono() - t > 1800:
+                        break
+                    time.sleep(0.05)
+                open(os.path.join(gate, "go"), "w").close()
+                gate_wait = round(mono() - t, 2)
             for sim, p in procs:
                 codes[sim] = p.wait()
         return {"sims": [s for s, _ in sims], "flushes": flushes, "exit_codes": codes,
+                "gate_wait_s": gate_wait,
                 "ok": all(c == 0 for c in codes.values()) and all(f["ok"] for f in flushes)}
 
     def run_item(self, item, block, bdir, proxy, server, cpus):
@@ -399,11 +437,13 @@ class Runner:
                 bdir = os.path.join(self.out, block["id"])
                 os.makedirs(bdir, exist_ok=True)
                 srv = prx = None
+                done = set()
                 try:
                     srv, server = self.start_server(block, bdir, cpus["server"])
                     prx, proxy = self.start_proxy(block, bdir, server, cpus["proxy"])
                     print(f"[orchestrate] block {block['id']} up", flush=True)
-                    for item in block["items"]:
+                    for i, item in enumerate(block["items"]):
+                        done.add(i)
                         if not self.budget_ok(item):
                             rec = {"block": block["id"], "do": item["do"],
                                    "name": item.get("name"), "skipped": "deadline",
@@ -415,6 +455,19 @@ class Runner:
                         print(f"[orchestrate] {block['id']}/{rec.get('name')}: ok={rec.get('ok')} "
                               f"skipped={rec.get('skipped')} "
                               f"{round(rec.get('m_end', mono()) - rec['m_start'], 1)} s", flush=True)
+                except Exception as e:  # noqa: BLE001
+                    # one failed block (server or proxy start, a crashed item) must not end the
+                    # job: record it and every item it did not reach, then go on to the next block
+                    err = f"{type(e).__name__}: {e}"
+                    print(f"[orchestrate] block {block['id']} failed: {err}", flush=True)
+                    for i, item in enumerate(block["items"]):
+                        if i not in done or i == max(done, default=-1):
+                            phases.write(json.dumps({
+                                "block": block["id"], "do": item["do"],
+                                "name": item.get("name", item["do"]),
+                                "skipped": "block_failed", "error": err,
+                                "m_start": mono()}) + "\n")
+                    phases.flush()
                 finally:
                     self.kill(prx)
                     self.kill(srv)

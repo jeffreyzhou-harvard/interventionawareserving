@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
 # Cannon GPU job (one full A100 80 GB on the charged `gpu` partition; submissions are
 # Michelle's): runs one pilot plan with orchestrate.py.
-# Plans (make_plans.py): timing_pilot (run first, sizes the rest), cross_job1, cross_job2,
-# speculation.
+# Plans (make_plans.py): stage 1 is plans/w30/ (timing_pilot first, it sizes the rest, then
+# cross_job1, cross_job2, speculation); stage 2 is plans/w111/ and plans/size_axis.json.
 #
 # Needs setup_client_env.sh first. Run from the repo root, e.g. (partition, time, cores, mem):
 #   printf 'gpu\n02:00:00\n16\n64G\n' | FAS_NODEPS=1 fas gpu env GIT_REV=$(git rev-parse HEAD) \
-#       bash bench/oasis_steptime/job.sh bench/oasis_steptime/plans/timing_pilot.json
+#       PROFILES_DIR=outputs/profiles/gen_<jobid> \
+#       bash bench/oasis_steptime/job.sh bench/oasis_steptime/plans/w30/timing_pilot.json
+# PROFILES_DIR is gen_job.sh's output (profiles_<n>.csv for every world size in the plan).
 # 16 cores: 3 for SGLang, 1 for the proxy, 12 for up to 8 OASIS clients (plan "cpu").
 set -euo pipefail
 PLAN=${1:?usage: job.sh PLAN.json}
 HERE=bench/oasis_steptime
 ENV=${ENV:-$HOME/envs/mw-smallville}          # sglang 0.5.10.post1, torch 2.9.1+cu128, aiohttp
 export OASIS_DIR=${OASIS_DIR:-$HOME/src/oasis-ca8caa5}
-RUN=outputs/pilot/$(basename "$PLAN" .json)_${SLURM_JOB_ID:-local}
+PROFILES_DIR=${PROFILES_DIR:?set PROFILES_DIR to a gen_job.sh output directory}
+export PROFILES_DIR=$(realpath "$PROFILES_DIR")   # clients run from their block directory
+STAGE=$(basename "$(dirname "$PLAN")")
+RUN=outputs/pilot/${STAGE}_$(basename "$PLAN" .json)_${SLURM_JOB_ID:-local}
 mkdir -p "$RUN"
 
 # Toolchain for SGLang's JIT kernels (the same sm80 kernels serve the full A100) (ManyWorldSim manyworlds/smallville/cluster/sglang_env.sh,
@@ -42,9 +47,14 @@ echo "[job] plan $PLAN -> $RUN, deadline ${DEADLINE:-none} s"
 "$ENV/bin/python" "$HERE/orchestrate.py" --plan "$PLAN" --out "$RUN" \
   ${DEADLINE:+--deadline-s "$DEADLINE"}
 
+# Each file is compressed beside its original, which is removed only once the .gz tests whole;
+# a job killed here leaves the plain file, which analyze.py reads in preference to a .gz.
 echo "[job] compressing per-call records"
 find "$RUN" \( -path "*/calls/*.jsonl" -o -path "*/contexts/*.jsonl" \
   -o -path "*/platform_actions/*.jsonl" -o -path "*/server_requests/*" \) -type f \
-  ! -name "*.gz" -exec gzip -f {} +
+  ! -name "*.gz" -print0 |
+  while IFS= read -r -d '' f; do
+    gzip -kf "$f" && gzip -t "$f.gz" && rm -f "$f"
+  done
 du -sh "$RUN"
 echo "[job] done"

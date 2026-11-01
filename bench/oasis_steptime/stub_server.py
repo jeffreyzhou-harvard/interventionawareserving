@@ -49,6 +49,14 @@ async def chat(request):
             name, args = "like_post", {"post_id": int(pick.choice(ids))}
         else:
             name, args = "create_post", {"content": f"stub thought {pick.randint(0, 999)}"}
+    content = None
+    if not req.get("tools"):  # gen_profiles.py: a JSON persona, sometimes unparseable
+        k = pick.randint(0, 10**6)
+        given = re.search(r"realname: (.+)", req["messages"][-1]["content"])
+        name = given.group(1).strip() if given and pick.random() < 0.95 else f"Stub Person {k}"
+        content = "not json" if pick.random() < 0.05 else json.dumps({
+            "realname": name, "username": "user123" if pick.random() < 0.05 else f"stub_{k}",
+            "bio": f"bio {k}", "persona": f"persona {k} from seed {req.get('seed')}"})
     t_done = time.time()
     if STATE["export"]:
         STATE["export"].write(json.dumps({
@@ -59,6 +67,15 @@ async def chat(request):
             "request_finished_ts": t_done, "response_sent_to_client_ts": t_done,
             "queue_time": 0.001, "inference_time": delay}) + "\n")
         STATE["export"].flush()
+    if content is not None:
+        return web.json_response({
+            "id": "stub", "object": "chat.completion", "created": 0, "model": req["model"],
+            "choices": [{"index": 0, "finish_reason": "stop", "logprobs": {"content": []},
+                         "message": {"role": "assistant", "content": content,
+                                     "reasoning_content": None}}],
+            "usage": {"prompt_tokens": prompt_toks, "completion_tokens": 40,
+                      "total_tokens": prompt_toks + 40,
+                      "prompt_tokens_details": {"cached_tokens": 0}}})
     return web.json_response({
         "id": req.get("rid") or "stub", "object": "chat.completion", "created": 0,
         "model": req["model"],

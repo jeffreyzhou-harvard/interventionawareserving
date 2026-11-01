@@ -36,4 +36,6 @@ say "installing torch (CPU) and requirements"
 
 say "caching $MODEL"
 "$HOME/envs/mw-smallville/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('$MODEL'))"
+say "caching BAAI/bge-m3 (gen_profiles.py retrieval)"
+"$HOME/envs/mw-smallville/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('BAAI/bge-m3'))"
 say "done"

@@ -1,0 +1,269 @@
+{
+ "name": "size_axis",
+ "model": "Qwen/Qwen3-4B-Instruct-2507",
+ "server_python": "$HOME/envs/mw-smallville/bin/python",
+ "proxy_python": "$HOME/envs/mw-smallville/bin/python",
+ "client_python": "$HOME/envs/oasis-client/bin/python",
+ "profiles": "$PROFILES_DIR/profiles_30.csv",
+ "steps": 8,
+ "warmup_steps": 3,
+ "worlds": {
+  "w30": {
+   "n_agents": 30,
+   "seed": 7,
+   "profiles": "$PROFILES_DIR/profiles_30.csv"
+  },
+  "w111": {
+   "n_agents": 111,
+   "seed": 7,
+   "profiles": "$PROFILES_DIR/profiles_111.csv"
+  }
+ },
+ "branches": {
+  "ctrl": {
+   "seed_agent": -1,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b1": {
+   "seed_agent": 1,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b2": {
+   "seed_agent": 2,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b3": {
+   "seed_agent": 3,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b4": {
+   "seed_agent": 4,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b5": {
+   "seed_agent": 5,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b6": {
+   "seed_agent": 6,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b7": {
+   "seed_agent": 7,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "r0": {
+   "seed_agent": 1,
+   "rng_key": "rep0",
+   "workload": "replicate"
+  },
+  "r1": {
+   "seed_agent": 1,
+   "rng_key": "rep1",
+   "workload": "replicate"
+  },
+  "r2": {
+   "seed_agent": 1,
+   "rng_key": "rep2",
+   "workload": "replicate"
+  },
+  "r3": {
+   "seed_agent": 1,
+   "rng_key": "rep3",
+   "workload": "replicate"
+  },
+  "r4": {
+   "seed_agent": 1,
+   "rng_key": "rep4",
+   "workload": "replicate"
+  },
+  "r5": {
+   "seed_agent": 1,
+   "rng_key": "rep5",
+   "workload": "replicate"
+  },
+  "r6": {
+   "seed_agent": 1,
+   "rng_key": "rep6",
+   "workload": "replicate"
+  },
+  "r7": {
+   "seed_agent": 1,
+   "rng_key": "rep7",
+   "workload": "replicate"
+  }
+ },
+ "client": {
+  "apply-order": "fixed",
+  "rng": "keyed"
+ },
+ "cpu": {
+  "server": 3,
+  "proxy": 1
+ },
+ "server": {
+  "attention-backend": "triton",
+  "mem-fraction-static": 0.88,
+  "context-length": 32768,
+  "chunked-prefill-size": 4096,
+  "cuda-graph-max-bs": 256,
+  "tool-call-parser": "qwen25",
+  "random-seed": 0,
+  "enable-metrics": true,
+  "enable-cache-report": true,
+  "decode-log-interval": 1,
+  "schedule-policy": "fcfs"
+ },
+ "deadline_margin_s": 900,
+ "blocks": [
+  {
+   "id": "fcfs",
+   "items": [
+    {
+     "do": "warmup",
+     "world": "w30"
+    },
+    {
+     "do": "arm",
+     "name": "iso30_int",
+     "family": "iso30",
+     "workload": "intervention",
+     "world": "w30",
+     "branches": [
+      "ctrl",
+      "b1",
+      "b2",
+      "b3"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "iso30_rep",
+     "family": "iso30",
+     "workload": "replicate",
+     "world": "w30",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_30_int",
+     "family": "k4_30",
+     "workload": "intervention",
+     "world": "w30",
+     "branches": [
+      "ctrl",
+      "b1",
+      "b2",
+      "b3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_30_rep",
+     "family": "k4_30",
+     "workload": "replicate",
+     "world": "w30",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "warmup",
+     "world": "w111"
+    },
+    {
+     "do": "arm",
+     "name": "iso111_int",
+     "family": "iso111",
+     "workload": "intervention",
+     "world": "w111",
+     "branches": [
+      "ctrl",
+      "b1",
+      "b2",
+      "b3"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "iso111_rep",
+     "family": "iso111",
+     "workload": "replicate",
+     "world": "w111",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_111_int",
+     "family": "k4_111",
+     "workload": "intervention",
+     "world": "w111",
+     "branches": [
+      "ctrl",
+      "b1",
+      "b2",
+      "b3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_111_rep",
+     "family": "k4_111",
+     "workload": "replicate",
+     "world": "w111",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    }
+   ]
+  }
+ ]
+}
