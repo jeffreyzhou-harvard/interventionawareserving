@@ -110,6 +110,7 @@
   "proxy": 1
  },
  "server": {
+  "enable-deterministic-inference": true,
   "attention-backend": "triton",
   "mem-fraction-static": 0.88,
   "context-length": 32768,
@@ -393,6 +394,78 @@
     },
     {
      "do": "calibrate"
+    }
+   ]
+  },
+  {
+   "id": "normal",
+   "server": {
+    "enable-deterministic-inference": false
+   },
+   "items": [
+    {
+     "do": "arm",
+     "name": "iso_normal_int",
+     "family": "iso_normal",
+     "workload": "intervention",
+     "world": "w111",
+     "branches": [
+      "ctrl",
+      "b1",
+      "b2",
+      "b3"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "iso_normal_rep",
+     "family": "iso_normal",
+     "workload": "replicate",
+     "world": "w111",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_normal_int",
+     "family": "k4_normal",
+     "workload": "intervention",
+     "world": "w111",
+     "branches": [
+      "ctrl",
+      "b1",
+      "b2",
+      "b3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_normal_rep",
+     "family": "k4_normal",
+     "workload": "replicate",
+     "world": "w111",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
     }
    ]
   }

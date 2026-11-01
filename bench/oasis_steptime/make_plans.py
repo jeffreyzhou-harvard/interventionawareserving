@@ -10,15 +10,29 @@ Two workloads, each run and reported on its own (Michelle, 2026-11-01):
 Every arm family runs on both workloads (--replicate-arms all); arm names carry the workload
 (`k4_int`, `k4_rep`).
 
+Deterministic inference (Michelle, 2026-11-01, README decision 4): SGLang 0.5.10 uses the request
+seed only with --enable-deterministic-inference, so every cross-branch server runs deterministic
+(base()): seeds take effect, a branch does the same work alone and alongside others (analyze.py's
+same_work must show no divergence; any is a bug), and the shared "crn" key covers the model's
+sampling too. Normal-mode servers appear only where named: timing_pilot's k2_normal (the
+deterministic slowdown at K = 2) and flashinfer arm, cross_job1's realism block (iso vs K = 4 on a
+normal server, both workloads), and the speculation run (stock order and global RNG, so its
+content depends on timing anyway).
+
+Priority arms are deferred (Michelle, 2026-11-01, README decision 5): the proxy's admission-time
+rule (1000 - calls in flight) favours new bursts over stragglers, so it is not run. analyze.py
+gives instead an offline upper bound on what a perfect barrier-aware priority could save (gain 2).
+
 Stages (Michelle, 2026-11-01): every arm runs on the 30-agent world first, then on the larger
 ones. `--world N` sets the world of the stage's suite, written to plans/w<N>/:
   timing_pilot  1-2 steps per arm: seconds per branch-step for both workloads and at K = 8,
-                probe.py on the fcfs, priority and lpm servers, one flashinfer arm to price
-                the triton choice
+                K = 2 in normal mode (the deterministic slowdown), probe.py on the fcfs and
+                lpm servers, one normal-mode flashinfer arm to price triton
   cross_job1    fcfs: isolated baseline (a), sequential no-flush baseline (b), concurrent
-                K = 2, 4, 8, repeats of (a) and K = 4 in ABBA order, calibration sweep
-  cross_job2    fcfs vs lpm (ABBA), barrier priority vs control, deterministic fidelity pair,
-                logprob-overhead replay, staggered start
+                K = 2, 4, 8, repeats of (a) and K = 4 in ABBA order, calibration sweep; then
+                the realism block: iso and K = 4 on a normal (non-deterministic) server
+  cross_job2    fcfs vs lpm (ABBA), logprob-overhead replay, staggered start. (The separate deterministic fidelity pair is gone: every
+                cross-branch arm is deterministic now, and cross_job1 holds the normal pair.)
   speculation   stock apply order and global RNG, 10 LLM steps, DB snapshots, platform log,
                 RNG states, contexts, live pre-prefill on alternate steps (R4.4)
 and plans/size_axis.json (stage 2) runs iso and K = 4 on every world size in one job (X1.4).
@@ -67,6 +81,7 @@ def worlds(a):
             for n in sizes(a)}
 
 
+NORMAL = {"enable-deterministic-inference": False}
 CROSS_CLIENT = {"apply-order": "fixed", "rng": "keyed"}
 SPEC_CLIENT = {"apply-order": "stock", "rng": "global", "log-rng": True, "db-snapshots": True,
                "log-contexts": True, "preprefill": "alt"}
@@ -89,11 +104,15 @@ def base(name, a):
         # the proxy, 12 for up to 8 OASIS clients
         "cpu": {"server": 3, "proxy": 1},
         "server": {
+            # deterministic everywhere (see the module docstring); normal-mode blocks set it
+            # False. It switches the sampler to pytorch (the seed then counts), uses
+            # batch-invariant triton kernels and turns piecewise CUDA graphs off.
+            "enable-deterministic-inference": True,
             # triton on every arm: of the deterministic backends only triton and fa3 keep the
             # radix cache (server_args.py RADIX_SUPPORTED_DETERMINISTIC_ATTENTION_BACKEND), and
-            # the fidelity pair may differ from the timing arms only by the deterministic flag.
-            # flashinfer fits on the full A100 but would turn the radix cache off in the det
-            # block; timing_pilot prices the difference.
+            # normal-mode arms may differ from the others only by the deterministic flag.
+            # flashinfer would turn the radix cache off in deterministic mode; timing_pilot
+            # prices it in normal mode.
             "attention-backend": "triton", "mem-fraction-static": 0.88,  # ~420k KV tokens
             "context-length": a.context_length,
             "chunked-prefill-size": 4096,  # deterministic triton needs a multiple of 4096
@@ -139,12 +158,12 @@ def timing_pilot(a):
             {"do": "calibrate", "args": ["--lengths", "1024,4096", "--fractions", "0,0.9",
                                          "--batches", "1,16", "--contexts", "2048",
                                          "--reps", "1"]}]},
-        {"id": "prio", "server": {"enable-priority-scheduling": True},
-         "proxy_priority": "barrier", "items": [
-            {"do": "probe"}, *A("k2_prio", 2, "concurrent", "before", steps=1, wl=("int",))]},
         {"id": "lpm", "server": {"schedule-policy": "lpm"}, "items": [
             {"do": "probe"}, *A("k2_lpm", 2, "concurrent", "before", steps=1, wl=("int",))]},
-        {"id": "flashinfer", "server": {"attention-backend": "flashinfer"}, "items": [
+        # the deterministic slowdown: k2 above against the same arm on a normal server
+        {"id": "normal", "server": NORMAL, "items": [
+            *A("k2_normal", 2, "concurrent", "before", steps=2)]},
+        {"id": "flashinfer", "server": {**NORMAL, "attention-backend": "flashinfer"}, "items": [
             *A("k2_fi", 2, "concurrent", "before", steps=1, wl=("int",))]},
     ]
     return p
@@ -163,6 +182,9 @@ def cross_job1(a):
         *A("k4", 4, "concurrent", "before", repeat=1),       # B
         *A("iso", 4, "sequential", "each", repeat=1),        # A
         {"do": "calibrate"},
+    ]}, {"id": "normal", "server": NORMAL, "items": [  # realism: does the gain survive?
+        *A("iso_normal", 4, "sequential", "each"),
+        *A("k4_normal", 4, "concurrent", "before"),
     ]}]
     return p
 
@@ -179,14 +201,6 @@ def cross_job2(a):
             *A("k4_lpm", 4, "concurrent", "before", repeat=1)]},    # B
         {"id": "fcfs2", "items": [
             *A("k4_fcfs", 4, "concurrent", "before", repeat=1)]},   # A
-        {"id": "prio", "server": {"enable-priority-scheduling": True}, "items": [
-            {"do": "proxy_config", "name": "priority_barrier", "config": {"priority": "barrier"}},
-            *A("k4_prio", 4, "concurrent", "before"),
-            {"do": "proxy_config", "name": "priority_none", "config": {"priority": "none"}},
-            *A("k4_prio_control", 4, "concurrent", "before")]},
-        {"id": "det", "server": {"enable-deterministic-inference": True}, "items": [
-            *A("det_iso", 1, "sequential", "each"),
-            *A("det_k4", 4, "concurrent", "before")]},
         {"id": "fcfs3", "items": [  # optional (X1.8): dropped first by the deadline guard
             *A("k4_stagger", 4, "staggered", "before", stagger_steps=1)]},
     ]
@@ -195,6 +209,7 @@ def cross_job2(a):
 
 def speculation(a):
     p = base("speculation", a)
+    p["server"].update(NORMAL)  # stock order and global RNG: timing sets content regardless
     p["client"] = SPEC_CLIENT
     p["branches"]["b0"] = {"seed_agent": 0}
     p["blocks"] = [{"id": "fcfs", "items": [

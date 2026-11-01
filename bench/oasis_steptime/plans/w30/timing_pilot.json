@@ -111,6 +111,7 @@
   "proxy": 1
  },
  "server": {
+  "enable-deterministic-inference": true,
   "attention-backend": "triton",
   "mem-fraction-static": 0.88,
   "context-length": 32768,
@@ -232,33 +233,6 @@
    ]
   },
   {
-   "id": "prio",
-   "server": {
-    "enable-priority-scheduling": true
-   },
-   "proxy_priority": "barrier",
-   "items": [
-    {
-     "do": "probe"
-    },
-    {
-     "do": "arm",
-     "name": "k2_prio_int",
-     "family": "k2_prio",
-     "workload": "intervention",
-     "world": "w30",
-     "branches": [
-      "ctrl",
-      "b1"
-     ],
-     "layout": "concurrent",
-     "flush": "before",
-     "repeat": 0,
-     "steps": 1
-    }
-   ]
-  },
-  {
    "id": "lpm",
    "server": {
     "schedule-policy": "lpm"
@@ -285,8 +259,47 @@
    ]
   },
   {
+   "id": "normal",
+   "server": {
+    "enable-deterministic-inference": false
+   },
+   "items": [
+    {
+     "do": "arm",
+     "name": "k2_normal_int",
+     "family": "k2_normal",
+     "workload": "intervention",
+     "world": "w30",
+     "branches": [
+      "ctrl",
+      "b1"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0,
+     "steps": 2
+    },
+    {
+     "do": "arm",
+     "name": "k2_normal_rep",
+     "family": "k2_normal",
+     "workload": "replicate",
+     "world": "w30",
+     "branches": [
+      "r0",
+      "r1"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0,
+     "steps": 2
+    }
+   ]
+  },
+  {
    "id": "flashinfer",
    "server": {
+    "enable-deterministic-inference": false,
     "attention-backend": "flashinfer"
    },
    "items": [

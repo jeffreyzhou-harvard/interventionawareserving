@@ -25,6 +25,14 @@ Per arm (from phases.jsonl and the block's records):
                 step boundary's render/apply block lags every second of short steps even at
                 0.35 busy cores (stub), so it measures the longest block, not saturation (X3, R3)
   speculation   windows (astep return to the next call's send), pre-prefill on vs off (R3, R4.4)
+  gain 2 bound  (Michelle, 2026-11-01, README decision 5: priority arms deferred) an offline upper
+                bound on what a perfect barrier-aware priority could save. Per branch-step, the
+                request that finished last could at best skip its server queue time and the
+                prefill it redid after retractions (export: queue_time, total_retractions,
+                prefill_finished_time - forward_entry_time); priority cannot speed the shared
+                decode. E_b sums that over branch b's steps, T_b is its step span, and
+                bound = max_b T_b / max_b (T_b - E_b). It also counts queueing a branch has
+                alone, so isolated arms give that floor; summary.json groups it by world and K
 Gains: each concurrent arm against the isolated (flush-each) runs of the same branches in the
 same job: gain_1 = summed isolated wall / concurrent wall. Walls are step-record spans (first
 step start to last step end), so client start-up is left out of both; concurrent clients also
@@ -199,11 +207,13 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
     exc = sum(1 for x in ast if x.get("exception"))
     flush_ok = all(f["ok"] for f in ph.get("flushes", []))
     n_agents = max([b.meta[s]["n_agents"] for s in sims if s in b.meta] or [0])
+    det = bool((b.config.get("flags") or {}).get("enable-deterministic-inference"))
     mean_prompt = prompt / len(calls) if calls else 0
     out = {"block": ph["block"], "arm": ph["name"], "workload": ph["item"].get("workload"),
            "layout": ph["item"].get("layout"),
            "repeat": ph["item"].get("repeat", 0), "world": ph["item"].get("world"),
            "branches": ph["item"].get("branches"), "K": len(sims), "wall_s": r(wall, 1),
+           "deterministic": det,
            "wall_with_startup_s": r(t1 - t0, 1),
            "valid": {"rejected": bool(failed or retried or exc or not flush_ok
                                       or not ph.get("ok")),
@@ -370,6 +380,29 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
                     step_s_on=r(pct([x["step_s"] for x in srows if x["step"] in pre_steps], 0.5), 2),
                     step_s_off=r(pct([x["step_s"] for x in srows if x["step"] not in pre_steps], 0.5), 2))
     out["speculation"] = spec
+
+    # gain 2 upper bound: critical (last-finishing) request per branch-step
+    save, crit_q, crit_r, n_crit = {}, 0.0, 0.0, 0
+    for sm in sims:
+        cs = [c for c in b.calls.get(sm, []) if c["kind"] == "call"]
+        for st in b.steps.get(sm, []):
+            mine = [c for c in cs if c["step"] == st["step"]]
+            if not st["n_llm"] or not mine:
+                continue
+            last = max(mine, key=lambda c: c["m_out"])
+            x = b.export.get(last.get("rid"))
+            if not x:
+                continue
+            q = x.get("queue_time") or 0.0
+            pf = max(0.0, (x.get("prefill_finished_time") or 0) - (x.get("forward_entry_time") or 0))
+            rt = (x.get("total_retractions") or 0) * pf
+            save[sm] = save.get(sm, 0.0) + q + rt
+            crit_q, crit_r, n_crit = crit_q + q, crit_r + rt, n_crit + 1
+    lo = [max(1e-6, spans[sm] - save.get(sm, 0.0)) for sm in spans]
+    out["gain2_bound"] = {
+        "upper_bound": r(max(spans.values()) / max(lo), 3) if spans and lo else None,
+        "critical_requests": n_crit, "critical_queue_s": r(crit_q, 2),
+        "critical_retraction_s": r(crit_r, 2)}
     out["_sim_wall"] = spans
     out["_prompts"] = {s: {(c["agent"], c["step"], c.get("call")): prompt_sha(c)
                            for c in b.calls.get(s, []) if c["kind"] == "call" and c.get("request")}
@@ -378,20 +411,19 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
 
 
 def same_work(arms):
-    """Per arm, prompts identical to the first isolated run of the same branch (same world;
-    a det_ arm against det_iso). An isolated repeat against the first gives the baseline drift
-    with no concurrency at all."""
+    """Per arm, prompts identical to the first isolated run of the same branch in the same world
+    and inference mode. An isolated repeat against the first gives the drift with no
+    concurrency. Deterministic arms must show none (README decision 4): any is a bug."""
     ref = {}
     for a in arms:
-        if a["layout"] == "sequential" and a["arm"].startswith(("iso", "det_iso")):
+        if a["layout"] == "sequential" and a["arm"].startswith("iso"):
             for sim, pr in a["_prompts"].items():
-                ref.setdefault((a["world"], a["arm"].startswith("det_"), sim.split(".")[-1]),
-                               (sim, pr))
+                ref.setdefault((a["world"], a["deterministic"], sim.split(".")[-1]), (sim, pr))
     for a in arms:
         n = same = 0
         by_step = {}
         for sim, pr in a["_prompts"].items():
-            rs, rp = ref.get((a["world"], a["arm"].startswith("det_"), sim.split(".")[-1]),
+            rs, rp = ref.get((a["world"], a["deterministic"], sim.split(".")[-1]),
                              (None, None))
             if rp is None or rs == sim:
                 continue
@@ -407,23 +439,43 @@ def same_work(arms):
                           "by_step": frac,
                           "first_divergent_step": next((st for st, f in frac.items() if f < 1),
                                                        None)}
+        if a["deterministic"] and n and same < n:
+            a["valid"]["warnings"].append("deterministic arm diverged from its isolated run (bug)")
 
 
 def gains(arms):
-    """gain_1 per concurrent arm: summed isolated wall of its branches / its wall."""
-    iso = {}
+    """gain_1 per concurrent arm: summed isolated wall of its branches / its wall, against
+    isolated runs in the same world and inference mode (same block family first, then any)."""
+    iso, iso_any = {}, {}
     for a in arms:
-        if a["layout"] == "sequential" and a["arm"].startswith(("iso", "det_iso")):
+        if a["layout"] == "sequential" and a["arm"].startswith("iso"):
             for sim, w in a["_sim_wall"].items():
                 br = sim.split(".")[-1]
-                iso.setdefault((a["world"], a["block"].rstrip("0123456789"), br), []).append(w)
+                iso.setdefault((a["world"], a["deterministic"], a["block"].rstrip("0123456789"),
+                                br), []).append(w)
+                iso_any.setdefault((a["world"], a["deterministic"], br), []).append(w)
     for a in arms:
         if a["layout"] in ("concurrent", "staggered"):
-            ws = [iso.get((a["world"], a["block"].rstrip("0123456789"), br)) or
-                  iso.get((a["world"], "fcfs", br)) for br in a["branches"]]
+            ws = [iso.get((a["world"], a["deterministic"], a["block"].rstrip("0123456789"), br))
+                  or iso_any.get((a["world"], a["deterministic"], br)) for br in a["branches"]]
             if all(ws):
                 tot = sum(sum(w) / len(w) for w in ws)
                 a["gain_1_vs_isolated"] = r(tot / a["wall_s"], 2)
+
+
+def det_slowdown(arms):
+    """Each normal-mode arm <fam>_normal_<wl> against the deterministic arm <fam>_<wl> of the
+    same world and repeat: deterministic wall / normal wall (timing_pilot's k2, cross_job1's
+    iso and k4), per 1k tokens too, since the two modes can generate different lengths."""
+    det = {(a["world"], a["arm"], a["repeat"]): a for a in arms if a["deterministic"]}
+    for a in arms:
+        if not a["deterministic"] and "_normal_" in a["arm"]:
+            d = det.get((a["world"], a["arm"].replace("_normal_", "_"), a["repeat"]))
+            if d and a["wall_s"]:
+                a["det_slowdown"] = {
+                    "vs": d["arm"], "wall": r(d["wall_s"] / a["wall_s"], 2),
+                    "per_1k_tokens": r(d["work"]["s_per_1k_tokens"] / a["work"]["s_per_1k_tokens"], 2)
+                    if d["work"]["s_per_1k_tokens"] and a["work"]["s_per_1k_tokens"] else None}
 
 
 def main(run):
@@ -440,6 +492,7 @@ def main(run):
         arms.append(arm_summary(ph, b, cpu, kv))
     gains(arms)
     same_work(arms)
+    det_slowdown(arms)
     for a in arms:
         a.pop("_sim_wall", None)
         a.pop("_prompts", None)
@@ -450,18 +503,27 @@ def main(run):
     by_wl = {}
     for a in arms:
         by_wl.setdefault(a.get("workload") or "none", []).append(a["arm"] + f".r{a['repeat']}")
-    out = {"arms": arms, "by_workload": by_wl, "skipped": skipped}
+    g2 = {}
+    for a in arms:
+        ub = a["gain2_bound"]["upper_bound"]
+        if ub is not None:
+            key = f"K{a['K']}" + ("_isolated" if a["layout"] == "sequential" else "")
+            g2.setdefault(a["world"], {}).setdefault(key, []).append(
+                {"arm": a["arm"], "repeat": a["repeat"], "deterministic": a["deterministic"],
+                 "upper_bound": ub})
+    out = {"arms": arms, "by_workload": by_wl, "skipped": skipped,
+           "gain2_upper_bound_by_world_K": g2}
     with open(os.path.join(run, "summary.json"), "w") as f:
         json.dump(out, f, indent=1)
     arms = sorted(arms, key=lambda a: str(a.get("workload")))  # print one workload at a time
-    hdr = ("workload", "block", "arm", "rep", "K", "wall_s", "rejected", "s/1k tok", "tail_share",
-           "cache_hit", "gain_1", "same_work", "client_bound")
+    hdr = ("workload", "block", "det", "arm", "rep", "K", "wall_s", "rejected", "s/1k tok", "tail_share",
+           "cache_hit", "gain_1", "gain2_ub", "same_work", "client_bound")
     print(" | ".join(hdr))
     for a in arms:
         print(" | ".join(str(x) for x in (
-            a.get("workload"), a["block"], a["arm"], a["repeat"], a["K"], a["wall_s"], a["valid"]["rejected"],
+            a.get("workload"), a["block"], a["deterministic"], a["arm"], a["repeat"], a["K"], a["wall_s"], a["valid"]["rejected"],
             a["work"]["s_per_1k_tokens"], a["steps"]["tail_share"], a["work"]["cache_hit"],
-            a.get("gain_1_vs_isolated"), a["same_work"]["identical_frac"],
+            a.get("gain_1_vs_isolated"), a["gain2_bound"]["upper_bound"], a["same_work"]["identical_frac"],
             a["cpu"]["client_bound"])))
     if skipped:
         print("skipped:", skipped)

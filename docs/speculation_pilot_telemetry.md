@@ -1,8 +1,10 @@
-# What the real-model OASIS pilot must record to evaluate feed speculation (2026-10-31)
+# What the real-model OASIS pilot must record to evaluate feed speculation (2026-10-31, revised 2026-11-01)
 
-**Status: revised after one adversarial review (code-checked against OASIS `ca8caa5`, CAMEL 0.2.90, openai SDK in
-`~/.venvs/oasis`). SGLang claims are unverified until checked on Cannon.** Companion:
-[cross_branch_pilot_telemetry.md](cross_branch_pilot_telemetry.md).
+**Status: proposed final (2026-11-01), awaiting Michelle's sign-off.** Revised after one adversarial review of the
+requirements (2026-10-31) and one of the harness (2026-11-01). Code-checked against OASIS `ca8caa5`, CAMEL 0.2.90,
+the openai SDK in `~/.venvs/oasis`, and SGLang 0.5.10.post1 (source on Cannon). Changes on 2026-11-01 are marked
+**[changed 2026-11-01]**. Implementation: [bench/oasis_steptime](../bench/oasis_steptime/README.md) (`speculation`
+plan). Companion: [cross_branch_pilot_telemetry.md](cross_branch_pilot_telemetry.md).
 
 ## The optimisation being evaluated
 
@@ -90,17 +92,20 @@ Per agent and step, on one monotonic clock shared by driver, proxy and server (s
 - **Server-side per request**: arrival, queue wait, prefill start, first token, finish (SGLang request time stats;
   field names unverified). Derive concurrency from these, since `/metrics` gauges may only update at the scheduler
   log interval.
-- **Event-loop lag**: a 10 ms ticker recording its lateness. Everything (111 agents, 100 ms polling, synchronous
+- **Event-loop lag**: a 10 ms ticker recording its lateness. Everything (all agents, 100 ms polling, synchronous
   sqlite, DEBUG logging of every observation) runs on one asyncio loop.
+- **Server-side times [changed 2026-11-01, verified]**: `--export-metrics-to-file` gives received, queue,
+  prefill-finished and finished times per request; time to first token is not reported for non-streaming calls.
 
 ### R4. Server capacity and the cost of extra requests
 
 - **R4.1 `/metrics` series** at 250 ms (running, queued, token usage, throughput, cache hit), as a cross-check.
 - **R4.2 Server config as launched**: version, flags, `max_total_num_tokens`, `max_running_requests`, chunked
-  prefill, attention backend, CUDA graphs, context length, model revision, MIG profile.
+  prefill, attention backend, CUDA graphs, context length, model revision, GPU.
 - **R4.3 Eviction evidence**: per call, cached tokens versus the prefix shared with the same agent's previous call.
-  The KV pool is likely about 60–70k tokens (Qwen3-4B, about 144 KB/token, on a 20 GB slice), well below 111 growing
-  histories, so pre-prefilled prefixes may be evicted before use.
+  **[changed 2026-11-01: full A100 80 GB]** The KV pool is about 420k tokens (Qwen3-4B, about 144 KiB/token, at
+  `--mem-fraction-static 0.88`). That holds a 30-agent world's histories easily and about one 111-agent step, so
+  eviction before use matters mainly at 111 agents and in late steps.
 - **R4.4 Live pre-prefill arm.** Idea 1 changes no outputs, so measure it instead of estimating it. On randomly
   chosen alternating steps, send a prefix-only request (`max_tokens=1`) for each agent as soon as its `astep`
   returns. Record t+1 cached tokens, step time, and the stragglers' time per output token with and without, since
@@ -108,14 +113,20 @@ Per agent and step, on one monotonic clock shared by driver, proxy and server (s
 - **R4.5 Calibration sweep**: latency versus batch size and prompt length over the observed range, for the offline
   simulator of idea 2 (shared with the cross-branch doc's X5).
 - **R4.6 Speculation's own CPU cost**: time a DB backup plus recsys plus refresh on the pilot DBs; speculation would
-  run this up to 111 times per step.
+  run this once per agent per step.
 
 ### R5. Run design
 
 - **R5.1 Stock apply order**, since speculation reads the in-step state; R1.2 lets us simulate a fixed order offline.
   The cross-branch arms need a fixed apply order (cross-branch X0.1), so this study needs its own run; do not share
   arms between the two.
-- **R5.2** At least 8 LLM steps, all 111 agents active each step, context length large enough for the final step.
+- **R5.2 [changed 2026-11-01]** 10 LLM steps, all agents active each step, context length 32,768. World size by
+  stage: 30 agents first (`plans/w30/speculation.json`), then 111 (`plans/w111/`). Worlds are nested cuts of the
+  generated persona set described in the companion doc (X1.4).
+- **R5.2a Server mode and wake-up [new 2026-11-01]**: a normal (non-deterministic) server and OASIS's own 100 ms
+  reply polling. Stock order and the global RNG make content depend on timing anyway, so deterministic inference
+  would add cost and no comparability; the speculation window depends on the polling, so the fixed-order arms'
+  event wake-up is not used here.
 - **R5.3 Interactions on**: like, repost, quote, comment, follow (the expected miss causes).
 - **R5.4 RANDOM recsys** in the first pilot; TWHIN hit rates need their own run.
 - **R5.5 Telemetry overhead**: top-5 logprobs add decode cost (the standing rule keeps them on). Afterwards, replay a
@@ -123,8 +134,9 @@ Per agent and step, on one monotonic clock shared by driver, proxy and server (s
 
 ### R6. Metadata and storage
 
-OASIS commit, CAMEL and openai versions, profile file hash, seeds, driver commit, proxy and server versions, all in
-`run_meta.json`. Raw calls (logprobs, reasoning) stored with the run and archived off the VM.
+OASIS commit, CAMEL and openai versions, profile file hash and persona-set job id, seeds, driver commit, proxy and
+server versions, in `run_meta.json`, `sim_meta/*.json` and `server_config.json`. Raw calls (logprobs, reasoning)
+stored with the run and archived off the VM (Azure Blob).
 
 ## How to analyse it (limits of the offline estimate)
 

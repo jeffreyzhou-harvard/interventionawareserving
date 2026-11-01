@@ -19,9 +19,9 @@ Seeds give two workloads, each run and reported on its own, never pooled (Michel
 | replicate (`*_rep`) | `r0`–`r7`, all intervention `b1` | `rep0`–`rep7`, one each | sampling noise only |
 
 The key feeds both the platform's keyed RNG and the proxy's per-call sampling seed (stub check: `ctrl` and `b1`
-got the same seed on all 40 shared calls; `r0` and `r1` on none). **But SGLang uses that seed only in the `det`
-block (decision 4): elsewhere the model's sampling noise is independent on every branch, so "differ by the
-intervention only" holds for the platform's draws, not for sampling.** K sets are the first K branches of a workload,
+got the same seed on all 40 shared calls; `r0` and `r1` on none). SGLang uses that seed only with
+`--enable-deterministic-inference`, so every cross-branch server runs deterministic (decision 4) and the key covers
+the model's sampling too. K sets are the first K branches of a workload,
 so no set mixes the two. Every cross-branch arm family runs on both workloads (Michelle, 2026-11-01:
 `--replicate-arms all`). She may trim the replicate copies before cross_job1/2 if timing_pilot shows the two
 workloads with nearly the same prefix overlap and step times (`make_plans.py --replicate-arms iso,k4,...`).
@@ -33,7 +33,7 @@ isolated runs of its own branches.
 | Setting | MIG slice (before) | Full A100 80 GB | Why |
 |---|---|---|---|
 | KV pool | ~55–65k tokens | ~420k at mem-fraction 0.88 (36 layers × 8 KV heads × 128 × bf16 = 144 KiB/token) | Read from `server_config.json` capacity on the first job. At 30 agents a branch-step is ~100–150k tokens: K ≤ 3 fits, K = 4 is at the edge, K = 8 overflows. |
-| Attention backend | triton (flashinfer OOMed) | **triton, kept** | Under `--enable-deterministic-inference` only triton and fa3 keep the radix cache (`RADIX_SUPPORTED_DETERMINISTIC_ATTENTION_BACKEND`); flashinfer would turn it off in the det block only, so the fidelity pair would differ by more than the toggle. `timing_pilot` has one flashinfer arm to price the choice. |
+| Attention backend | triton (flashinfer OOMed) | **triton, kept** | Under `--enable-deterministic-inference` only triton and fa3 keep the radix cache (`RADIX_SUPPORTED_DETERMINISTIC_ATTENTION_BACKEND`); every cross-branch arm is deterministic (decision 4), so flashinfer would turn the cache off. `timing_pilot` has one normal-mode flashinfer arm to price the choice. |
 | cuda-graph-max-bs | 64 | 256 | SGLang's own A100-80GB default; K = 8 has ~900 calls in flight. |
 | chunked-prefill-size | 4096 | 4096 | Deterministic triton needs a multiple of 4096; same on every arm. |
 | Cores, memory | 7 (2 / 1 / 4) | 16 (3 SGLang / 1 proxy / 12 clients), 64 GB | 8 concurrent OASIS clients. `cpu.jsonl` shows whether the proxy core saturates at K = 8. |
@@ -49,21 +49,22 @@ speculation, the same arms at every size); `plans/size_axis.json` runs iso and K
 
 | Stage | Plans | Branch-steps |
 |---|---|---|
-| 1: 30 agents | `w30/timing_pilot` → `w30/cross_job1`, `w30/cross_job2`, `w30/speculation` | 27, 547, 531, 10 |
-| 2: 111 and bigger | `w111/*` (same arms), `size_axis` (30, 111, big) | 27, 547, 531, 10; 262 without the big world |
+| 1: 30 agents | `w30/timing_pilot` → `w30/cross_job1`, `w30/cross_job2`, `w30/speculation` | 33, 675, 323, 10 |
+| 2: 111 and bigger | `w111/*` (same arms), `size_axis` (30, 111, big) | 33, 675, 323, 10; 262 without the big world |
 
 A 30-agent branch-step costs about a quarter of a 111-agent one in tokens, so stage 1 is the cheap stage; its
 timing_pilot gives seconds per branch-step at 30 on the A100 and sizes the rest of stage 1.
 
 **What the 30-agent stage can tell us before the bigger runs**
-- The whole harness on the real model: probe results, rejected-arm rate (failed, empty, retried calls), the
-  fidelity pair (deterministic det_iso vs det_k4 outputs), replay and render checks, record sizes.
+- The whole harness on the real model: probe results, rejected-arm rate (failed, retried calls, exceptions), the
+  same-work check (deterministic arms must match their isolated runs), the deterministic slowdown and the
+  normal-mode realism pair, replay and render checks, record sizes.
 - gain_1 across the KV boundary on its own: K = 2 fits, K = 4 is at the edge, K = 8 overflows (retractions,
   queueing). This is the first measurement of whether cross-branch concurrency pays at all, and how it falls as
   the pool binds.
 - Prefix sharing per workload: how fast intervention (shared-seed) branches diverge from the control, and how
   much replicates share, as realised cached tokens against the sharing bound.
-- The policy comparisons (fcfs vs lpm, barrier priority vs control, staggered start) and the cost-model
+- The policy comparisons (fcfs vs lpm, staggered start), the offline gain-2 bound (decision 5), and the cost-model
   calibration at this batch size.
 - Speculation statistics (windows, pre-prefill on vs off, replay check) for a small world.
 - Seconds per branch-step at 30, which with the 111 timing_pilot gives the per-agent scaling used to size the
@@ -193,8 +194,8 @@ hook records it per scheduling decision.
 | X1.2 baselines (a), (b) | `iso*` arms (flush each), `seq_noflush` | Every flush is retried until it returns 200, and every attempt is recorded. |
 | X1.3 K ∈ {2, 4, 8} | `cross_job1` | Per workload. |
 | X1.4 capacity axis | `size_axis` plan: 30, 111, big | Big world once `--big-agents` is set. |
-| X1.5 fcfs/lpm, priority | `cross_job2` `lpm` and `prio` blocks, policy hook | Priority = 1000 − the branch's calls in flight, fixed when a request arrives. Needs `--enable-priority-scheduling` (higher first; preemption threshold 10). **Open (decision 5):** this is not barrier-aware. |
-| X1.6 fidelity pair | `det` block | Only `--enable-deterministic-inference` toggles. Fixed order. |
+| X1.5 fcfs/lpm, gain-2 bound | `cross_job2` `lpm` block, policy hook; `analyze.py` `gain2_bound` | Priority arms deferred (decision 5). The proxy's unused rule: priority = 1000 − the branch's calls in flight, fixed at admission; it needs `--enable-priority-scheduling` (higher first; preemption threshold 10) and is not barrier-aware. |
+| X1.6 deterministic cost, realism | `timing_pilot` `normal` block, `cross_job1` `normal` block | Only `--enable-deterministic-inference` toggles (decision 4). |
 | X1.7 ABBA, repeats | `cross_job1` (iso/k4), `cross_job2` (fcfs/lpm) | |
 | X1.8 staggered | `fcfs3` block, `layout: staggered` | Last in the job, so the deadline guard drops it first. |
 | X2 join keys, server records | proxy `rid`; `--export-metrics-to-file` | The export gives received/finished times, queue, prefill-finish, inference time, cached tokens and retractions per request. `--enable-request-time-stats-logging` is unused in 0.5.10's code. Batch logs: `--decode-log-interval 1`, `SGLANG_LOG_MS=1`, `SGLANG_LOG_FORWARD_ITERS=1`. Time to first token is not reported for non-streaming calls. |
@@ -230,17 +231,19 @@ hook records it per scheduling decision.
    interventions only, no platform-wide ones; every claim from these runs is scoped to local interventions). The post shifts every later post id
    shown in feeds, so intervention branches stop sharing prompts with the control fast (stub: 17 of 30 agents
    identical at t\*+1, none at t\*+2). The intervention/replicate contrast may be small unless post ids stay put.
-4. **Open: the request seed does nothing outside the `det` block.** SGLang 0.5.10 builds the per-request
-   sampling seed only with `--enable-deterministic-inference` (`sampling_batch_info.py`); otherwise it is dropped.
-   So the same branch alone and alongside others samples different tokens, and the shared "crn" key covers the
-   platform's draws only. `analyze.py` now reports `same_work` per arm (prompts identical to the isolated run of
-   the branch, by step, and the first divergent step; an isolated repeat gives the no-concurrency baseline).
-   Options: every arm deterministic (slower kernels), or keep sampling and compare like work only up to the
-   first divergent step / per token, or temperature 0 (still flips on near-ties). Michelle's call.
-5. **Open: barrier priority.** Priority is fixed at admission from calls in flight, so a new branch's first
-   requests get the highest priority and can preempt another branch's last requests, the ones its barrier waits
-   on. A barrier-aware rule needs each branch's step progress (e.g. calls left in the step) and re-prioritising
-   while waiting. Michelle's call whether to build that before `prio` runs.
+4. **Request seed: decided (Michelle, 2026-11-01).** SGLang 0.5.10 builds the per-request sampling seed only with
+   `--enable-deterministic-inference` (`sampling_batch_info.py`). So every cross-branch server is deterministic
+   (`make_plans.base()`; pytorch sampler, batch-invariant triton kernels, radix cache kept, piecewise CUDA graphs
+   off), and `same_work` must show no divergence: `analyze.py` warns on any. One normal-mode realism block in
+   `cross_job1` (iso and K = 4, both workloads) shows whether the gain survives on a normal server, and
+   `timing_pilot`'s `k2_normal` against `k2` prices the deterministic slowdown (`det_slowdown` in summary.json).
+   The separate `det` block is dropped. The speculation run stays normal mode.
+5. **Barrier priority: deferred (Michelle, 2026-11-01).** The admission-time rule (1000 − calls in flight) gives a
+   new branch's first requests the highest priority, so they can preempt another branch's stragglers; the `prio`
+   arms are removed from every plan (the proxy code stays, unused). `analyze.py` gives instead an offline upper
+   bound on gain 2 per world size and K (`gain2_upper_bound_by_world_K`): per branch-step the last-finishing
+   request's queue time plus re-prefill after retractions, bound = max_b T_b / max_b (T_b − E_b). A real rule
+   (static oldest-step-first, or dynamic calls-left) gets built only if the bound is worth it.
 
 ## Before the first real job
 
