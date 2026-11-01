@@ -18,29 +18,85 @@
   }
  },
  "branches": {
+  "ctrl": {
+   "seed_agent": -1,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
   "b1": {
-   "seed_agent": 1
+   "seed_agent": 1,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b2": {
-   "seed_agent": 2
+   "seed_agent": 2,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b3": {
-   "seed_agent": 3
+   "seed_agent": 3,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b4": {
-   "seed_agent": 4
+   "seed_agent": 4,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b5": {
-   "seed_agent": 5
+   "seed_agent": 5,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b6": {
-   "seed_agent": 6
+   "seed_agent": 6,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b7": {
-   "seed_agent": 7
+   "seed_agent": 7,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
-  "rep": {
-   "seed_agent": -1
+  "r0": {
+   "seed_agent": 1,
+   "rng_key": "rep0",
+   "workload": "replicate"
+  },
+  "r1": {
+   "seed_agent": 1,
+   "rng_key": "rep1",
+   "workload": "replicate"
+  },
+  "r2": {
+   "seed_agent": 1,
+   "rng_key": "rep2",
+   "workload": "replicate"
+  },
+  "r3": {
+   "seed_agent": 1,
+   "rng_key": "rep3",
+   "workload": "replicate"
+  },
+  "r4": {
+   "seed_agent": 1,
+   "rng_key": "rep4",
+   "workload": "replicate"
+  },
+  "r5": {
+   "seed_agent": 1,
+   "rng_key": "rep5",
+   "workload": "replicate"
+  },
+  "r6": {
+   "seed_agent": 1,
+   "rng_key": "rep6",
+   "workload": "replicate"
+  },
+  "r7": {
+   "seed_agent": 1,
+   "rng_key": "rep7",
+   "workload": "replicate"
   },
   "b0": {
    "seed_agent": 0
@@ -55,7 +111,7 @@
   "preprefill": "alt"
  },
  "cpu": {
-  "server": 2,
+  "server": 3,
   "proxy": 1
  },
  "server": {
@@ -63,7 +119,7 @@
   "mem-fraction-static": 0.88,
   "context-length": 32768,
   "chunked-prefill-size": 4096,
-  "cuda-graph-max-bs": 64,
+  "cuda-graph-max-bs": 256,
   "tool-call-parser": "qwen25",
   "random-seed": 0,
   "enable-metrics": true,

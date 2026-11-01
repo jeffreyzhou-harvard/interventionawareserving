@@ -13,7 +13,9 @@ Per arm (from phases.jsonl and the block's records):
   sharing       per call, the longest prefix shared with an earlier prompt of the same agent,
                 from the same branch or another one (upper bound on reuse, in characters of
                 the serialised request), against realised cached tokens (X4)
-  cpu           CPU seconds per role over the arm, event-loop lag p99 (X3, R3)
+  cpu           CPU seconds per role over the arm, busy cores per client process, event-loop
+                lag p99; client_bound when a client nears one busy core or its loop lags by
+                the 100 ms poll period (X3, R3; the big world's check)
   speculation   windows (astep return to the next call's send), pre-prefill on vs off (R3, R4.4)
 Gains: each concurrent arm against the isolated (flush-each) runs of the same branches in the
 same job: gain_1 = summed isolated wall / concurrent wall. Walls are step-record spans (first
@@ -167,7 +169,8 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
     flush_ok = all(f["ok"] for f in ph.get("flushes", []))
     n_agents = max([b.meta[s]["n_agents"] for s in sims if s in b.meta] or [0])
     mean_prompt = prompt / len(calls) if calls else 0
-    out = {"block": ph["block"], "arm": ph["name"], "layout": ph["item"].get("layout"),
+    out = {"block": ph["block"], "arm": ph["name"], "workload": ph["item"].get("workload"),
+           "layout": ph["item"].get("layout"),
            "repeat": ph["item"].get("repeat", 0), "world": ph["item"].get("world"),
            "branches": ph["item"].get("branches"), "K": len(sims), "wall_s": r(wall, 1),
            "wall_with_startup_s": r(t1 - t0, 1),
@@ -272,10 +275,35 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
     for k, x in last.items():
         f = first[k]
         roles[k[0]] = roles.get(k[0], 0) + (x["utime_s"] + x["stime_s"]) - (f["utime_s"] + f["stime_s"])
+    # per client process, CPU within its own step span (first step start to last step end), so
+    # OASIS import and agent-graph start-up are left out; needs >= 2 one-second samples in it
+    win = {sm: (min(x["m_start"] for x in b.steps[sm]), max(x["m_end"] for x in b.steps[sm]))
+           for sm in sims if b.steps.get(sm)}
+    cf, cl = {}, {}
+    for x in cpu_rows:
+        sm = x["role"].split(":", 1)[1] if x["role"].startswith("client:") else None
+        if sm in win and win[sm][0] <= x["m"] <= win[sm][1]:
+            cf.setdefault((sm, x["pid"]), x)
+            cl[(sm, x["pid"])] = x
+    used, dt = {}, {}
+    for k, x in cl.items():
+        f = cf[k]
+        if x["m"] > f["m"]:
+            used[k[0]] = used.get(k[0], 0) + (x["utime_s"] + x["stime_s"]) - (f["utime_s"] + f["stime_s"])
+            dt[k[0]] = max(dt.get(k[0], 0), x["m"] - f["m"])
+    busy = {sm: r(used[sm] / dt[sm], 2) for sm in used if dt[sm] > 0}
+    lag = [x["p99_ms"] for s in sims for x in b.loop_lag.get(s, [])]
+    # client_bound: an OASIS client is one asyncio loop, so it saturates at one core; it binds
+    # when a client process stays near one busy core over its own span, or its loop runs late by
+    # the 100 ms platform poll period or more in the median second
+    lag_med = sorted(lag)[len(lag) // 2] if lag else None
     out["cpu"] = {"cpu_s_by_role": {k: r(v, 1) for k, v in roles.items()},
                   "cores_busy_by_role": {k: r(v / wall, 2) for k, v in roles.items()} if wall else None,
-                  "loop_lag_p99_ms_max": max([x["p99_ms"] for s in sims for x in b.loop_lag.get(s, [])]
-                                             or [None], key=lambda v: -1 if v is None else v)}
+                  "client_cores_busy": busy,
+                  "loop_lag_p99_ms_max": max(lag) if lag else None,
+                  "loop_lag_p99_ms_median": lag_med,
+                  "client_bound": bool((busy and max(busy.values()) >= 0.85) or
+                                       (lag_med is not None and lag_med >= 100))}
 
     # speculation windows and pre-prefill
     nxt = {}
@@ -341,17 +369,22 @@ def main(run):
         a.pop("_sim_wall", None)
     skipped = [{"block": p["block"], "name": p.get("name"), "why": p["skipped"]}
                for p in phases if p.get("skipped")]
-    out = {"arms": arms, "skipped": skipped}
+    # the two workloads are reported separately, never pooled
+    by_wl = {}
+    for a in arms:
+        by_wl.setdefault(a.get("workload") or "none", []).append(a["arm"] + f".r{a['repeat']}")
+    out = {"arms": arms, "by_workload": by_wl, "skipped": skipped}
     with open(os.path.join(run, "summary.json"), "w") as f:
         json.dump(out, f, indent=1)
-    hdr = ("block", "arm", "rep", "K", "wall_s", "rejected", "s/1k tok", "tail_share",
-           "cache_hit", "gain_1")
+    arms = sorted(arms, key=lambda a: str(a.get("workload")))  # print one workload at a time
+    hdr = ("workload", "block", "arm", "rep", "K", "wall_s", "rejected", "s/1k tok", "tail_share",
+           "cache_hit", "gain_1", "client_bound")
     print(" | ".join(hdr))
     for a in arms:
         print(" | ".join(str(x) for x in (
-            a["block"], a["arm"], a["repeat"], a["K"], a["wall_s"], a["valid"]["rejected"],
+            a.get("workload"), a["block"], a["arm"], a["repeat"], a["K"], a["wall_s"], a["valid"]["rejected"],
             a["work"]["s_per_1k_tokens"], a["steps"]["tail_share"], a["work"]["cache_hit"],
-            a.get("gain_1_vs_isolated"))))
+            a.get("gain_1_vs_isolated"), a["cpu"]["client_bound"])))
     if skipped:
         print("skipped:", skipped)
 

@@ -117,6 +117,7 @@ async def main(a):
     meta = {**ids, "mode": a.mode, "n_agents": a.n_agents, "profile_sha": profile_hash,
             "world_seed": a.world_seed, "rng_key": tele.rng_key, "seed_agent": a.seed_agent,
             "snapshot": a.snapshot, "snapshot_meta": snap_meta, "first_step": first,
+            "llm_semaphore": getattr(env, "mw_semaphore", None),
             "llm_steps": llm_steps, "preprefill_steps": pre, "apply_order": a.apply_order,
             "rng": a.rng, "channel": tele.channel_mode, "log_rng": a.log_rng, "db_snapshots": a.db_snapshots,
             "temperature": a.temperature, "timeout_s": a.timeout, "max_retries": 0,

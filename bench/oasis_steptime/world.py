@@ -42,10 +42,15 @@ def subset_profiles(src, n, dst):
         rows = list(csv.reader(f))
     if len(rows) - 1 < n:
         raise ValueError(f"{src} has {len(rows) - 1} profiles, fewer than {n}")
-    with open(dst, "w", newline="") as f:
+    # concurrent clients of one block share dst: write a private file and rename it into place,
+    # so no client reads a half-written file
+    tmp = f"{dst}.{os.getpid()}"
+    with open(tmp, "w", newline="") as f:
         csv.writer(f).writerows(rows[:n + 1])
-    with open(dst, "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()[:16]
+    with open(tmp, "rb") as f:
+        h = hashlib.sha256(f.read()).hexdigest()[:16]
+    os.replace(tmp, dst)
+    return h
 
 
 async def build_env(profiles, db_path, model):
@@ -58,7 +63,14 @@ async def build_env(profiles, db_path, model):
                         refresh_rec_post_count=p["refresh_rec_post_count"],
                         max_rec_post_len=p["max_rec_post_len"],
                         following_post_count=p["following_post_count"])
-    return oasis.make(agent_graph=graph, platform=platform)
+    # OasisEnv holds a 128-slot semaphore across each agent's whole step. With fixed apply order
+    # every agent must render before any acts, so above 128 agents the holders wait on agents
+    # that cannot get a slot (deadlock, seen on the stub at 222 agents). One slot per agent;
+    # unchanged at <= 128 agents.
+    n = max(128, len(list(graph.get_agents())))
+    env = oasis.make(agent_graph=graph, platform=platform, semaphore=n)
+    env.mw_semaphore = n
+    return env
 
 
 def snapshot(env, path, extra=None):

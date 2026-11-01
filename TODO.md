@@ -1,10 +1,10 @@
 # TODO
 
 ## Ongoing
-- 2026-11-01: OASIS pilot harness for cross-branch scheduling and feed speculation: implements both telemetry docs (not final), stub-tested on the VM, never run on a GPU. **No runs until the docs are final.** Then: setup_client_env.sh, timing_pilot, then cross_job1/2 and speculation. [harness](bench/oasis_steptime/README.md)
+- 2026-11-01: OASIS pilot harness for cross-branch scheduling and feed speculation: implements both telemetry docs (not final), stub-tested on the VM, never run on a GPU. **No runs until the docs are final.** Then: setup_client_env.sh, timing_pilot on `gpu` (Michelle submits), then cross_job1/2 and speculation. 2026-11-01: plans split into intervention (shared-seed) and replicate workloads, retargeted to a full A100 80 GB; all arm families on both workloads. Capacity axis is now world size (30, 111, bigger): big-world size to propose with its fairshare cost after timing_pilot; it needs a source of distinct profiles (OASIS bundles at most 111 distinct people). [harness](bench/oasis_steptime/README.md)
 - OASIS fork layer (branch `OASIS`): spike works, exact restore; apply-order fix and real-model run now part of the pilot harness. [spike](docs/oasis_fork_spike.md)
 
-- Real-model OASIS pilot: telemetry requirements written and adversarially reviewed (2026-10-31) for feed speculation and cross-branch scheduling; the two need separate runs (stock vs fixed apply order) and two gpu_test jobs. [speculation](docs/speculation_pilot_telemetry.md), [cross-branch](docs/cross_branch_pilot_telemetry.md)
+- Real-model OASIS pilot: telemetry requirements written and adversarially reviewed (2026-10-31) for feed speculation and cross-branch scheduling; the two need separate runs (stock vs fixed apply order); now on the `gpu` partition (2026-11-01). [speculation](docs/speculation_pilot_telemetry.md), [cross-branch](docs/cross_branch_pilot_telemetry.md)
 
 ## Paused
 
@@ -13,6 +13,8 @@
 - Optional: finish venue check of OSDI/NSDI/ATC/EuroSys/ASPLOS 2025-26 by browser (blocked to automated fetch).
 
 ## Done
+- 2026-11-01: Fixed a deadlock above 128 agents: OASIS's 128-slot semaphore plus the fixed apply order's render barrier (stub, 222 agents). The semaphore is now one slot per agent. [harness](bench/oasis_steptime/README.md)
+- 2026-11-01: Fixed a race in the harness: concurrent clients rewrote one shared profiles CSV (one client crashed on the stub); it is now written atomically. [harness](bench/oasis_steptime/README.md)
 - 2026-11-01: Explained the spike's 28-of-30 calls per step: profile CSV has multi-line fields, so taking the first N+1 lines kept 28 profiles. [harness](bench/oasis_steptime/README.md)
 - 2026-10-31: Papers on dependency-aware scheduling for tool-using agents (TokenCake, Continuum, KVFlow); nobody parks agent X while agent Y's tool call runs. [report](reports/Dependency%20aware%20agent%20scheduling%20papers.md)
 - 2026-10-28: Spiked an OASIS fork: snapshot at t* + restore reproduces DB, memories and prompts exactly (scripted model, 30 agents). [spike](docs/oasis_fork_spike.md)

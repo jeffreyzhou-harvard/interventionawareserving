@@ -18,29 +18,85 @@
   }
  },
  "branches": {
+  "ctrl": {
+   "seed_agent": -1,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
   "b1": {
-   "seed_agent": 1
+   "seed_agent": 1,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b2": {
-   "seed_agent": 2
+   "seed_agent": 2,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b3": {
-   "seed_agent": 3
+   "seed_agent": 3,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b4": {
-   "seed_agent": 4
+   "seed_agent": 4,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b5": {
-   "seed_agent": 5
+   "seed_agent": 5,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b6": {
-   "seed_agent": 6
+   "seed_agent": 6,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
   "b7": {
-   "seed_agent": 7
+   "seed_agent": 7,
+   "rng_key": "crn",
+   "workload": "intervention"
   },
-  "rep": {
-   "seed_agent": -1
+  "r0": {
+   "seed_agent": 1,
+   "rng_key": "rep0",
+   "workload": "replicate"
+  },
+  "r1": {
+   "seed_agent": 1,
+   "rng_key": "rep1",
+   "workload": "replicate"
+  },
+  "r2": {
+   "seed_agent": 1,
+   "rng_key": "rep2",
+   "workload": "replicate"
+  },
+  "r3": {
+   "seed_agent": 1,
+   "rng_key": "rep3",
+   "workload": "replicate"
+  },
+  "r4": {
+   "seed_agent": 1,
+   "rng_key": "rep4",
+   "workload": "replicate"
+  },
+  "r5": {
+   "seed_agent": 1,
+   "rng_key": "rep5",
+   "workload": "replicate"
+  },
+  "r6": {
+   "seed_agent": 1,
+   "rng_key": "rep6",
+   "workload": "replicate"
+  },
+  "r7": {
+   "seed_agent": 1,
+   "rng_key": "rep7",
+   "workload": "replicate"
   }
  },
  "client": {
@@ -48,7 +104,7 @@
   "rng": "keyed"
  },
  "cpu": {
-  "server": 2,
+  "server": 3,
   "proxy": 1
  },
  "server": {
@@ -56,7 +112,7 @@
   "mem-fraction-static": 0.88,
   "context-length": 32768,
   "chunked-prefill-size": 4096,
-  "cuda-graph-max-bs": 64,
+  "cuda-graph-max-bs": 256,
   "tool-call-parser": "qwen25",
   "random-seed": 0,
   "enable-metrics": true,
@@ -79,13 +135,31 @@
     },
     {
      "do": "arm",
-     "name": "k4_fcfs",
+     "name": "k4_fcfs_int",
+     "family": "k4_fcfs",
+     "workload": "intervention",
      "world": "w111",
      "branches": [
+      "ctrl",
       "b1",
       "b2",
-      "b3",
-      "rep"
+      "b3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_fcfs_rep",
+     "family": "k4_fcfs",
+     "workload": "replicate",
+     "world": "w111",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
      ],
      "layout": "concurrent",
      "flush": "before",
@@ -97,13 +171,15 @@
     },
     {
      "do": "arm",
-     "name": "iso30",
+     "name": "iso30_int",
+     "family": "iso30",
+     "workload": "intervention",
      "world": "w30",
      "branches": [
+      "ctrl",
       "b1",
       "b2",
-      "b3",
-      "rep"
+      "b3"
      ],
      "layout": "sequential",
      "flush": "each",
@@ -111,13 +187,47 @@
     },
     {
      "do": "arm",
-     "name": "k4_30",
+     "name": "iso30_rep",
+     "family": "iso30",
+     "workload": "replicate",
      "world": "w30",
      "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_30_int",
+     "family": "k4_30",
+     "workload": "intervention",
+     "world": "w30",
+     "branches": [
+      "ctrl",
       "b1",
       "b2",
-      "b3",
-      "rep"
+      "b3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_30_rep",
+     "family": "k4_30",
+     "workload": "replicate",
+     "world": "w30",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
      ],
      "layout": "concurrent",
      "flush": "before",
@@ -133,13 +243,15 @@
    "items": [
     {
      "do": "arm",
-     "name": "k4_lpm",
+     "name": "k4_lpm_int",
+     "family": "k4_lpm",
+     "workload": "intervention",
      "world": "w111",
      "branches": [
+      "ctrl",
       "b1",
       "b2",
-      "b3",
-      "rep"
+      "b3"
      ],
      "layout": "concurrent",
      "flush": "before",
@@ -147,13 +259,47 @@
     },
     {
      "do": "arm",
-     "name": "k4_lpm",
+     "name": "k4_lpm_rep",
+     "family": "k4_lpm",
+     "workload": "replicate",
      "world": "w111",
      "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_lpm_int",
+     "family": "k4_lpm",
+     "workload": "intervention",
+     "world": "w111",
+     "branches": [
+      "ctrl",
       "b1",
       "b2",
-      "b3",
-      "rep"
+      "b3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 1
+    },
+    {
+     "do": "arm",
+     "name": "k4_lpm_rep",
+     "family": "k4_lpm",
+     "workload": "replicate",
+     "world": "w111",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
      ],
      "layout": "concurrent",
      "flush": "before",
@@ -166,39 +312,35 @@
    "items": [
     {
      "do": "arm",
-     "name": "k4_fcfs",
+     "name": "k4_fcfs_int",
+     "family": "k4_fcfs",
+     "workload": "intervention",
      "world": "w111",
      "branches": [
+      "ctrl",
       "b1",
       "b2",
-      "b3",
-      "rep"
+      "b3"
      ],
      "layout": "concurrent",
      "flush": "before",
      "repeat": 1
-    }
-   ]
-  },
-  {
-   "id": "halfkv",
-   "server": {
-    "max_total_tokens_frac": 0.5
-   },
-   "items": [
+    },
     {
      "do": "arm",
-     "name": "k4_halfkv",
+     "name": "k4_fcfs_rep",
+     "family": "k4_fcfs",
+     "workload": "replicate",
      "world": "w111",
      "branches": [
-      "b1",
-      "b2",
-      "b3",
-      "rep"
+      "r0",
+      "r1",
+      "r2",
+      "r3"
      ],
      "layout": "concurrent",
      "flush": "before",
-     "repeat": 0
+     "repeat": 1
     }
    ]
   },
@@ -217,13 +359,31 @@
     },
     {
      "do": "arm",
-     "name": "k4_prio",
+     "name": "k4_prio_int",
+     "family": "k4_prio",
+     "workload": "intervention",
      "world": "w111",
      "branches": [
+      "ctrl",
       "b1",
       "b2",
-      "b3",
-      "rep"
+      "b3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_prio_rep",
+     "family": "k4_prio",
+     "workload": "replicate",
+     "world": "w111",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
      ],
      "layout": "concurrent",
      "flush": "before",
@@ -238,13 +398,31 @@
     },
     {
      "do": "arm",
-     "name": "k4_prio_control",
+     "name": "k4_prio_control_int",
+     "family": "k4_prio_control",
+     "workload": "intervention",
      "world": "w111",
      "branches": [
+      "ctrl",
       "b1",
       "b2",
-      "b3",
-      "rep"
+      "b3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4_prio_control_rep",
+     "family": "k4_prio_control",
+     "workload": "replicate",
+     "world": "w111",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
      ],
      "layout": "concurrent",
      "flush": "before",
@@ -260,10 +438,12 @@
    "items": [
     {
      "do": "arm",
-     "name": "det_iso",
+     "name": "det_iso_int",
+     "family": "det_iso",
+     "workload": "intervention",
      "world": "w111",
      "branches": [
-      "b1"
+      "ctrl"
      ],
      "layout": "sequential",
      "flush": "each",
@@ -271,13 +451,44 @@
     },
     {
      "do": "arm",
-     "name": "det_k4",
+     "name": "det_iso_rep",
+     "family": "det_iso",
+     "workload": "replicate",
      "world": "w111",
      "branches": [
+      "r0"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "det_k4_int",
+     "family": "det_k4",
+     "workload": "intervention",
+     "world": "w111",
+     "branches": [
+      "ctrl",
       "b1",
       "b2",
-      "b3",
-      "rep"
+      "b3"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "det_k4_rep",
+     "family": "det_k4",
+     "workload": "replicate",
+     "world": "w111",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
      ],
      "layout": "concurrent",
      "flush": "before",
@@ -290,13 +501,32 @@
    "items": [
     {
      "do": "arm",
-     "name": "k4_stagger",
+     "name": "k4_stagger_int",
+     "family": "k4_stagger",
+     "workload": "intervention",
      "world": "w111",
      "branches": [
+      "ctrl",
       "b1",
       "b2",
-      "b3",
-      "rep"
+      "b3"
+     ],
+     "layout": "staggered",
+     "flush": "before",
+     "repeat": 0,
+     "stagger_steps": 1
+    },
+    {
+     "do": "arm",
+     "name": "k4_stagger_rep",
+     "family": "k4_stagger",
+     "workload": "replicate",
+     "world": "w111",
+     "branches": [
+      "r0",
+      "r1",
+      "r2",
+      "r3"
      ],
      "layout": "staggered",
      "flush": "before",

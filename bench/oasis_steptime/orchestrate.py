@@ -252,7 +252,7 @@ class Runner:
         c.update(item.get("client", {}))
         cmd = [self.plan.get("client_python", sys.executable),
                os.path.join(HERE, "run_sim.py"), "--mode", mode,
-               "--profiles", self.plan["profiles"], "--n-agents", str(w["n_agents"]),
+               "--profiles", w.get("profiles", self.plan["profiles"]), "--n-agents", str(w["n_agents"]),
                "--url", proxy, "--model", self.plan["model"], "--sim", sim,
                "--arm", item.get("name", item["do"]), "--repeat", str(item.get("repeat", 0)),
                "--branch", branch, "--world-seed", str(w.get("seed", 7)), "--out", bdir]
@@ -263,6 +263,8 @@ class Runner:
             spec = self.plan["branches"][branch]
             cmd += ["--steps", str(item.get("steps", self.plan["steps"])),
                     "--seed-agent", str(spec["seed_agent"])]
+            if spec.get("rng_key"):  # shared key = common random numbers across branches
+                cmd += ["--rng-key", spec["rng_key"]]
             if mode == "branch":
                 cmd += ["--snapshot", self.snap_dir(world)]
         for k, v in c.items():

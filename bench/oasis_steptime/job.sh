@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Cannon GPU job (one gpu_test MIG 3g.20gb slice): runs one pilot plan with orchestrate.py.
-# Plans (make_plans.py): timing_pilot (run first), cross_job1, cross_job2, speculation.
+# Cannon GPU job (one full A100 80 GB on the charged `gpu` partition; submissions are
+# Michelle's): runs one pilot plan with orchestrate.py.
+# Plans (make_plans.py): timing_pilot (run first, sizes the rest), cross_job1, cross_job2,
+# speculation.
 #
-# Needs setup_client_env.sh first. Run from the repo root, e.g.:
-#   FAS_NODEPS=1 FAS_EXEMPT_ONLY=1 fas gpu env GIT_REV=$(git rev-parse HEAD) \
+# Needs setup_client_env.sh first. Run from the repo root, e.g. (partition, time, cores, mem):
+#   printf 'gpu\n02:00:00\n16\n64G\n' | FAS_NODEPS=1 fas gpu env GIT_REV=$(git rev-parse HEAD) \
 #       bash bench/oasis_steptime/job.sh bench/oasis_steptime/plans/timing_pilot.json
-# Request 7 cores (gpu_test allows under 8 per MIG slice): 2 for SGLang, 1 for the proxy,
-# the rest for the OASIS clients (plan "cpu").
+# 16 cores: 3 for SGLang, 1 for the proxy, 12 for up to 8 OASIS clients (plan "cpu").
 set -euo pipefail
 PLAN=${1:?usage: job.sh PLAN.json}
 HERE=bench/oasis_steptime
@@ -15,7 +16,7 @@ export OASIS_DIR=${OASIS_DIR:-$HOME/src/oasis-ca8caa5}
 RUN=outputs/pilot/$(basename "$PLAN" .json)_${SLURM_JOB_ID:-local}
 mkdir -p "$RUN"
 
-# Toolchain for SGLang's JIT kernels (ManyWorldSim manyworlds/smallville/cluster/sglang_env.sh,
+# Toolchain for SGLang's JIT kernels (the same sm80 kernels serve the full A100) (ManyWorldSim manyworlds/smallville/cluster/sglang_env.sh,
 # BUILD_LOG 2026-09-30): ninja from the venv, gcc 12 from Lmod, CUDA 12.9 nvcc without
 # `module load cuda`, kernel caches shared with ManyWorldSim's runs of the same SGLang.
 export PATH="$ENV/bin:$PATH"
