@@ -200,7 +200,7 @@ hook records it per scheduling decision.
 | X0.4 context length | `make_plans.py --context-length` | Default 32768. Prompt length per call is recorded, so the pilot gives the growth per step. |
 | X1.1 real forks, replicate | plans, `run_sim --mode branch` | Warm-up of 3 steps, then 8 steps after t\*. Two workloads (see Workloads). |
 | X1.2 baselines (a), (b) | `iso*` arms (flush each), `seq_noflush` | Every flush is retried until it returns 200, and every attempt is recorded. |
-| X1.3 K ∈ {2, 4, 8} | `cross_job1` | Per workload. |
+| X1.3 K ∈ {2, 4, 8} | `cross_job1` | Per workload. KV overflow at K = 8 and later steps: `sglang_hooks` records eviction, refused admissions and retractions (`kv_<pid>.jsonl`), `analyze.py` gives `kv` and `sharing.missed_reuse_tokens` per arm, the probe checks the hooks loaded, `kv_check.py` forces an overflow to test them. |
 | X1.4 capacity axis | `size_axis` plan: 30, 111, big | Big world once `--big-agents` is set. |
 | X1.5 fcfs/lpm, gain-2 bound | `cross_job2` `lpm` block, policy hook; `analyze.py` `gain2_bound` | Priority arms deferred (decision 5). The proxy's unused rule: priority = 1000 − the branch's calls in flight, fixed at admission; it needs `--enable-priority-scheduling` (higher first; preemption threshold 10) and is not barrier-aware. |
 | X1.6 deterministic cost, realism | `timing_pilot` `normal` block, `cross_job1` `normal` block | Only `--enable-deterministic-inference` toggles (decision 4). |

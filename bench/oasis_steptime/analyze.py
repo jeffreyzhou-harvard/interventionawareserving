@@ -221,7 +221,7 @@ def sharing_bound(ph, sims, b):
     per_sim = ph["item"].get("flush") == "each"  # each sequential sim starts on an empty cache
     seen_all, seen_sim = {}, {}
     same = cross = total = cached = 0
-    viol, offsets, per_step = 0, {}, {}
+    viol, offsets, per_step, missed, missed_step = 0, {}, {}, 0, {}
     for c in allc:
         scope = c["sim"] if per_sim else "arm"
         sa = seen_all.setdefault(scope, set())
@@ -246,6 +246,13 @@ def sharing_bound(ph, sims, b):
             if tk is not None and k > best_any + max(0, off or 0):
                 viol += 1
             per_step.setdefault(c["step"], []).append((best_any - best_same) / max(1, n))
+            # reuse an unlimited cache would have had and this call did not get: eviction (see
+            # the arm's "kv"), or a sibling's prefix still being prefilled when it arrived. The
+            # bound rounds up by < SHARE_BLOCK tokens, so ~11 tokens per call is the floor.
+            if tk is not None:
+                miss = max(0, best_any - k)
+                missed += miss
+                missed_step[c["step"]] = missed_step.get(c["step"], 0) + miss
         sa.update(hs)
         ss.update(hs)
     unit = "tokens" if tk is not None else "chars"
@@ -259,7 +266,9 @@ def sharing_bound(ph, sims, b):
             "calls_above_bound": viol if unit == "tokens" else None,
             "template_token_offset": offsets if unit == "tokens" else None,
             "extra_cross_branch_frac_by_step": {k: r(sum(v) / len(v)) for k, v in
-                                                sorted(per_step.items())}}
+                                                sorted(per_step.items())},
+            "missed_reuse_tokens": missed if unit == "tokens" else None,
+            "missed_reuse_tokens_by_step": missed_step if unit == "tokens" else None}
 
 
 class Block:
@@ -294,8 +303,15 @@ class Block:
                         rid = None
                 if rid:
                     self.export[rid] = x
+        self.kv = []  # sglang_hooks kv_<pid>.jsonl (KV-pool pressure)
+        for p in glob.glob(os.path.join(d, "policy_hook", "kv_*.jsonl")):
+            for line in open(p):
+                try:
+                    self.kv.append(json.loads(line))
+                except ValueError:
+                    continue
         self.policy = []
-        for p in glob.glob(os.path.join(d, "policy_hook", "*.jsonl")):
+        for p in glob.glob(os.path.join(d, "policy_hook", "policy_*.jsonl")):
             self.policy += jl(p)
         cfg = os.path.join(d, "server_config.json")
         self.config = json.load(open(cfg)) if os.path.exists(cfg) else {}
@@ -440,6 +456,8 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
         "requests_retracted": sum(1 for x in exp if (x.get("total_retractions") or 0) > 0),
         "policy_applied": pol or None}
 
+    out["kv"] = kv_summary([e for e in b.kv if w0 <= e.get("wall", 0) <= w1],
+                           b.config.get("capacity", {}).get("max_total_num_tokens"))
     out["sharing"] = sharing_bound(ph, sims, b)
 
     # cpu per role over the arm
@@ -547,6 +565,53 @@ def has_sched_times(x):
     detokenizer and the tokenizer: queue_time 0.0, no forward_entry_time, and inference_time
     equal to the finish timestamp. Such records must not count as zero queueing."""
     return bool(x.get("forward_entry_time"))
+
+
+def kv_summary(ev, pool_size):
+    """KV-pool pressure in an arm's window, from sglang_hooks (kv_<pid>.jsonl): admissions
+    refused for lack of room, radix-cache eviction (how much, how deep in the prefix tree, how
+    long idle), retractions and the prefill they force again, and the pool's state. None when
+    the hook wrote nothing in the window (no pressure, or a run before the hook)."""
+    ev = [e for e in ev if e.get("kind") in ("admit", "evict", "retract")]
+    if not ev:
+        return None
+    adm = [e for e in ev if e["kind"] == "admit"]
+    evi = [e for e in ev if e["kind"] == "evict"]
+    ret = [e for e in ev if e["kind"] == "retract"]
+    pools = [e["pool"] for e in adm + evi if e.get("pool")] + \
+        [e[k] for e in ret for k in ("pool_before", "pool_after") if e.get(k)]
+
+    def add(dst, src):
+        for k, v in (src or {}).items():
+            dst[k] = dst.get(k, 0) + v
+        return dst
+    depth, age = {}, {}
+    for e in evi:
+        add(depth, e.get("by_depth"))
+        add(age, e.get("by_age"))
+    rr = [x for e in ret for x in e["retracted"]]
+    rooms = [e["least_room_at_refusal"] for e in adm if e.get("least_room_at_refusal") is not None]
+    prot = [p["protected"] for p in pools if p.get("protected") is not None]
+    free = [p["free"] for p in pools if p.get("free") is not None]
+    return {
+        "admit_refusals": sum(e["results"].get("NO_TOKEN", 0) for e in adm),
+        "admit_refused_seconds": sum(1 for e in adm if e["results"].get("NO_TOKEN")),
+        "admit_refused_requests": len({x for e in adm for x in e.get("rids_refused", [])}),
+        "admit_least_room_tokens": min(rooms) if rooms else None,
+        "evict_calls": sum(e["calls"] for e in evi),
+        "evicted_tokens": sum(e["freed"] for e in evi),
+        "evict_shortfall_tokens": sum(max(0, e["asked"] - e["freed"]) for e in evi),
+        "evicted_tokens_by_depth": depth or None, "evicted_tokens_by_idle_age": age or None,
+        "retract_events": len(ret), "retracted_requests": len(rr),
+        "retracted_distinct_rids": len({x["rid"] for x in rr}),
+        "reprefill_tokens": sum(x["input_len"] + x["output_len"] for x in rr),
+        "retracted_output_tokens": sum(x["output_len"] for x in rr),
+        "aborted_requests": sum(len(e["aborted"]) for e in ret),
+        "new_token_ratio_min": min((e["new_token_ratio_after"] for e in ret
+                                    if e.get("new_token_ratio_after") is not None), default=None),
+        "pool_tokens": pool_size,
+        "peak_protected_frac": r(max(prot) / pool_size, 3) if prot and pool_size else None,
+        "min_free_frac": r(min(free) / pool_size, 3) if free and pool_size else None}
 
 
 def same_work(arms):

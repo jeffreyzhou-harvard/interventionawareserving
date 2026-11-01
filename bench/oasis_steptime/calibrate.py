@@ -56,8 +56,11 @@ def main():
     p.add_argument("--contexts", default="1024,4096")
     p.add_argument("--decode-tokens", type=int, default=128)
     p.add_argument("--reps", type=int, default=2)
-    p.add_argument("--words-per-token", type=float, default=0.33,
-                   help="synthetic words per token (each 'wNNNNN' is about 3 tokens)")
+    # Qwen3's tokenizer splits each 'wNNNNN' into about 6 tokens: timing pilot 56915450 sent
+    # 1995 and 7942 prompt tokens for L=1024 and 4096 at the old default of 0.33. The proxy
+    # records each request's real prompt_tokens; fit on those, not on L.
+    p.add_argument("--words-per-token", type=float, default=0.17,
+                   help="synthetic words per token (each 'wNNNNN' is about 6 Qwen3 tokens)")
     a = p.parse_args()
     info = get(a.server + "/get_server_info")
     cap = info.get("max_total_num_tokens") or \

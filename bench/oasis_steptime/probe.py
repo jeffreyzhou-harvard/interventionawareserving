@@ -119,8 +119,22 @@ def main():
         "decode_lines": log.count("Decode batch"), "prefill_lines": log.count("Prefill batch"),
         "retract_lines": log.count("Retract requests"),
         "forward_iter_tag": bool(re.search(r"(Decode|Prefill) batch \[\d+\]", log))}
-    hooks = glob.glob(os.path.join(a.block_dir, "policy_hook", "*.jsonl"))
-    res["policy_hook"] = {"ok": bool(hooks), "files": [os.path.basename(h) for h in hooks]}
+    # sglang_hooks: every patch writes a "loaded" line (kv_<pid>.jsonl) when its module imports,
+    # so this does not depend on the policy being consulted or the KV pool being under pressure
+    patched = set()
+    for h in glob.glob(os.path.join(a.block_dir, "policy_hook", "kv_*.jsonl")):
+        for line in open(h):
+            try:
+                x = json.loads(line)
+            except ValueError:  # a line the server was still writing
+                continue
+            if x.get("kind") == "loaded":
+                patched |= set(x["patched"])
+    need = {"SchedulePolicy._determine_active_policy", "PrefillAdder.add_one_req",
+            "RadixCache.evict", "ScheduleBatch.retract_decode"}
+    res["policy_hook"] = {"ok": "SchedulePolicy._determine_active_policy" in patched,
+                          "patched": sorted(patched)}
+    res["kv_hook"] = {"ok": need <= patched, "missing": sorted(need - patched)}
     try:
         cfg = json.load(open(os.path.join(a.block_dir, "server_config.json")))
         res["capacity_known"] = {"ok": bool(cfg.get("capacity", {}).get("max_total_num_tokens")),

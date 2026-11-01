@@ -15,6 +15,22 @@ pickles its times only when its enable_metrics is set (req_time_stats.py __getst
 __setstate__ does not restore that flag, and the stats travel scheduler -> detokenizer ->
 tokenizer: the detokenizer's copy re-pickles as {}, so the tokenizer saw queue_time 0.0 and
 inference_time = finished_time - 0. The patch sets the flag on unpickling a non-empty state.
+
+KV-cache pressure (cross-branch X1.3 at K = 8 and later steps; Michelle 2026-11-01: track
+what happens when the KV pool overflows), to $MW_SGL_HOOK_DIR/kv_<pid>.jsonl:
+  "retract"  one line per ScheduleBatch.retract_decode that retracted or aborted anything: per
+             request rid, prompt and output length (the tokens it must prefill again), its
+             retraction count; new_token_ratio before and after; pool state before and after.
+  "evict"    one line per second with RadixCache.evict calls: tokens asked for and freed, nodes,
+             freed tokens by node depth (tokens from the root: shared prompt vs an agent's tail)
+             and by idle age, and up to 16 sample nodes (depth, length, age, hit count).
+  "admit"    one line per second with PrefillAdder.add_one_req calls: results by kind
+             (CONTINUE, NO_TOKEN = no KV room, OTHER), the distinct rids refused for lack of room,
+             the least room seen at a refusal, the running batch size and new_token_ratio.
+  "pool"     with every evict/admit line: pool size, free, evictable (cached, unreferenced) and
+             protected (in use by running requests) tokens.
+Every scheduler process also writes "loaded" once, naming the patched classes, so the probe can
+tell a hook that loaded but saw no pressure from one that never loaded.
 """
 import os
 import sys
@@ -51,6 +67,7 @@ if _DIR:
                 st.update(t=now, counts={}, max_queue=0)
             return p
         cls._determine_active_policy = wrapped
+        _loaded("SchedulePolicy._determine_active_policy")
 
     def _patch_time_stats(mod):
         cls = getattr(mod, "SchedulerReqTimeStats", None)
@@ -64,8 +81,185 @@ if _DIR:
                 self.enable_metrics = True
         cls.__setstate__ = setstate
 
-    _PATCHES = {"sglang.srt.managers.schedule_policy": _patch_policy,
-                "sglang.srt.observability.req_time_stats": _patch_time_stats}
+    _kv = {"f": None, "evict": None, "admit": None, "t": 0.0, "pool": None, "loaded": [],
+           "capture": None}
+
+    def _kv_write(rec):
+        if _kv["f"] is None:
+            os.makedirs(_DIR, exist_ok=True)
+            _kv["f"] = open(os.path.join(_DIR, f"kv_{os.getpid()}.jsonl"), "a")
+        rec["wall"] = time.time()
+        _kv["f"].write(json.dumps(rec) + "\n")
+        _kv["f"].flush()
+
+    def _pool(tree, alloc=None):
+        """Token-pool state from a tree cache (and its allocator)."""
+        alloc = alloc or getattr(tree, "token_to_kv_pool_allocator", None)
+        out = {}
+        for k, f in (("free", lambda: alloc.available_size()), ("size", lambda: alloc.size),
+                     ("evictable", lambda: tree.evictable_size()),
+                     ("protected", lambda: tree.protected_size())):
+            try:
+                out[k] = int(f())
+            except Exception:  # noqa: BLE001
+                out[k] = None
+        return out
+
+    def _kv_tick(tree=None):
+        """Flushes the per-second evict/admit aggregates."""
+        if tree is not None:
+            _kv["pool"] = tree
+        now = time.time()
+        if now - _kv["t"] < 1.0:
+            return
+        _kv["t"] = now
+        pool = _pool(_kv["pool"]) if _kv["pool"] is not None else None
+        for kind in ("evict", "admit"):
+            agg = _kv[kind]
+            if agg:
+                if "rids_refused" in agg:
+                    agg["rids_refused"] = sorted(agg["rids_refused"])[:200]
+                _kv_write({"kind": kind, **agg, "pool": pool})
+                _kv[kind] = None
+
+    def _kv_flush():
+        _kv["t"] = 0.0
+        _kv_tick()
+
+    import atexit
+    atexit.register(_kv_flush)  # a SIGKILLed server can lose its last second of aggregates
+
+    def _loaded(name):
+        _kv["loaded"].append(name)
+        _kv_write({"kind": "loaded", "patched": _kv["loaded"]})
+
+    def _patch_evict(mod):
+        cls = getattr(mod, "RadixCache", None)
+        if cls is None or not hasattr(cls, "evict") or not hasattr(cls, "_delete_leaf"):
+            return
+        orig, orig_delete = cls.evict, cls._delete_leaf
+
+        def _delete_leaf(self, node):
+            cap = _kv.get("capture")
+            if cap is not None:  # inside evict: record the node before it leaves the tree
+                try:
+                    depth, p = 0, node.parent
+                    while p is not None and p is not self.root_node:
+                        depth += len(p.key)
+                        p = p.parent
+                    cap.append((depth, len(node.key), time.monotonic() -
+                                getattr(node, "last_access_time", time.monotonic()),
+                                getattr(node, "hit_count", None)))
+                except Exception:  # noqa: BLE001
+                    pass
+            return orig_delete(self, node)
+
+        def evict(self, params):
+            _kv["capture"] = []
+            try:
+                res = orig(self, params)
+            finally:
+                gone, _kv["capture"] = _kv["capture"], None
+            try:
+                agg = _kv["evict"] or {"calls": 0, "asked": 0, "freed": 0, "nodes": 0,
+                                       "by_depth": {}, "by_age": {}, "samples": []}
+                agg["calls"] += 1
+                agg["asked"] += int(getattr(params, "num_tokens", 0) or 0)
+                agg["freed"] += int(getattr(res, "num_tokens_evicted", 0) or 0)
+                for depth, ln, age, hits in gone:
+                    db = ("0-1k" if depth < 1024 else "1-4k" if depth < 4096 else
+                          "4-8k" if depth < 8192 else "8k+")
+                    ab = "<1s" if age < 1 else "1-10s" if age < 10 else "10-60s" if age < 60 else "60s+"
+                    agg["by_depth"][db] = agg["by_depth"].get(db, 0) + ln
+                    agg["by_age"][ab] = agg["by_age"].get(ab, 0) + ln
+                    agg["nodes"] += 1
+                    if len(agg["samples"]) < 16:
+                        agg["samples"].append({"depth": depth, "len": ln, "age_s": round(age, 2),
+                                               "hits": hits})
+                _kv["evict"] = agg
+                _kv_tick(self)
+            except Exception as e:  # noqa: BLE001  never break the server
+                sys.stderr.write(f"mw sglang hook (evict): {e!r}\n")
+            return res
+        cls._delete_leaf, cls.evict = _delete_leaf, evict
+        _loaded("RadixCache.evict")
+
+    def _patch_retract(mod):
+        cls = getattr(mod, "ScheduleBatch", None)
+        if cls is None or not hasattr(cls, "retract_decode"):
+            return
+        orig = cls.retract_decode
+
+        def retract_decode(self, server_args, *args, **kw):
+            try:
+                pool0 = _pool(self.tree_cache, self.token_to_kv_pool_allocator)
+                n0 = len(self.reqs)
+            except Exception:  # noqa: BLE001
+                pool0, n0 = None, None
+            out = orig(self, server_args, *args, **kw)
+            try:
+                retracted, ratio, aborted = (list(out) + [None, None, None])[:3]
+                if retracted or aborted:
+                    def info(r):
+                        return {"rid": getattr(r, "rid", None),
+                                "input_len": len(getattr(r, "origin_input_ids", []) or []),
+                                "output_len": len(getattr(r, "output_ids", []) or []),
+                                "retraction_count": getattr(r, "retraction_count", None)}
+                    _kv_flush()  # the aggregates leading up to it land first
+                    _kv_write({"kind": "retract", "running_before": n0,
+                               "retracted": [info(r) for r in retracted or []],
+                               "aborted": [info(r) for r in aborted or []],
+                               "new_token_ratio_after": ratio,
+                               "pool_before": pool0,
+                               "pool_after": _pool(self.tree_cache,
+                                                   self.token_to_kv_pool_allocator)})
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"mw sglang hook (retract): {e!r}\n")
+            return out
+        cls.retract_decode = retract_decode
+        _loaded("ScheduleBatch.retract_decode")
+
+    def _patch_admit(mod):
+        cls, res_enum = getattr(mod, "PrefillAdder", None), getattr(mod, "AddReqResult", None)
+        if cls is None or res_enum is None or not hasattr(cls, "add_one_req"):
+            return
+        orig = cls.add_one_req
+
+        def add_one_req(self, req, *args, **kw):
+            res = orig(self, req, *args, **kw)
+            try:
+                agg = _kv["admit"] or {"calls": 0, "results": {}, "rids_refused": set(),
+                                       "least_room_at_refusal": None, "running_bs_max": 0,
+                                       "new_token_ratio": None}
+                k = getattr(res, "name", str(res))
+                agg["calls"] += 1
+                agg["results"][k] = agg["results"].get(k, 0) + 1
+                if res is res_enum.NO_TOKEN:
+                    agg["rids_refused"].add(getattr(req, "rid", None))
+                    room = self.rem_total_tokens
+                    room = room() if callable(room) else room
+                    lr = agg["least_room_at_refusal"]
+                    agg["least_room_at_refusal"] = room if lr is None else min(lr, room)
+                agg["running_bs_max"] = max(agg["running_bs_max"],
+                                            self.running_batch.batch_size()
+                                            if self.running_batch is not None else 0)
+                agg["new_token_ratio"] = self.new_token_ratio
+                _kv["admit"] = agg
+                _kv_tick(self.tree_cache)
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"mw sglang hook (admit): {e!r}\n")
+            return res
+        cls.add_one_req = add_one_req
+        _loaded("PrefillAdder.add_one_req")
+
+    def _patch_schedule_policy(mod):
+        _patch_policy(mod)
+        _patch_admit(mod)
+
+    _PATCHES = {"sglang.srt.managers.schedule_policy": _patch_schedule_policy,
+                "sglang.srt.observability.req_time_stats": _patch_time_stats,
+                "sglang.srt.mem_cache.radix_cache": _patch_evict,
+                "sglang.srt.managers.schedule_batch": _patch_retract}
 
     class _Finder(importlib.abc.MetaPathFinder):
         def find_spec(self, name, path, target=None):

@@ -13,7 +13,6 @@
 set -euo pipefail
 PLAN=${1:?usage: job.sh PLAN.json}
 HERE=bench/oasis_steptime
-ENV=${ENV:-$HOME/envs/mw-smallville}          # sglang 0.5.10.post1, torch 2.9.1+cu128, aiohttp
 export OASIS_DIR=${OASIS_DIR:-$HOME/src/oasis-ca8caa5}
 PROFILES_DIR=${PROFILES_DIR:?set PROFILES_DIR to a gen_job.sh output directory}
 export PROFILES_DIR=$(realpath "$PROFILES_DIR")   # clients run from their block directory
@@ -25,6 +24,14 @@ mkdir -p "$RUN"
 export MW_LOCAL_DIR=$( [ -d /scratch ] && echo /scratch || echo "${TMPDIR:-/tmp}" )/$USER/mw_${SLURM_JOB_ID:-local}
 mkdir -p "$MW_LOCAL_DIR"
 trap 'rm -rf "$MW_LOCAL_DIR"' EXIT
+# Envs and model weights on node-local disk too (pack_stage.sh; falls back to NFS with a warning).
+# MW_SGL_ENV: sglang 0.5.10.post1, torch 2.9.1+cu128, aiohttp. MW_CLIENT_ENV: OASIS client.
+source "$HERE/pack_stage.sh"
+T_STAGE=$(date +%s)
+stage_all "$MW_LOCAL_DIR/stage"
+cp "$MW_LOCAL_DIR/stage/stage.jsonl" "$RUN/stage.jsonl"
+echo "[job] staged in $(( $(date +%s) - T_STAGE )) s: $(tr -d '\n' < "$RUN/stage.jsonl")"
+ENV=$MW_SGL_ENV
 
 # Toolchain for SGLang's JIT kernels (the same sm80 kernels serve the full A100) (ManyWorldSim manyworlds/smallville/cluster/sglang_env.sh,
 # BUILD_LOG 2026-09-30): ninja from the venv, gcc 12 from Lmod, CUDA 12.9 nvcc without
@@ -53,7 +60,7 @@ echo "[job] plan $PLAN -> $RUN, deadline ${DEADLINE:-none} s"
   ${DEADLINE:+--deadline-s "$DEADLINE"}
 
 # Each file is compressed beside its original, which is removed only once the .gz tests whole;
-# a job killed here leaves the plain file, which analyze.py reads in preference to a .gz.
+# a job killed here leaves the plain file, which analyze.py reads when the .gz is not whole.
 echo "[job] compressing per-call records"
 find "$RUN" \( -path "*/calls/*.jsonl" -o -path "*/contexts/*.jsonl" \
   -o -path "*/platform_actions/*.jsonl" -o -path "*/server_requests/*" \) -type f \

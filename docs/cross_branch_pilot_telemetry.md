@@ -132,6 +132,17 @@ measures prompt lengths per step. Every result is reported against the working-s
 - **Per-iteration batch log**: `--decode-log-interval 1` with millisecond timestamps, giving new and cached tokens,
   running and queued requests and token usage per scheduler iteration.
 - **Retractions** ("KV cache pool is full, retract") from the log and per request from the export.
+- **KV-pool overflow [added 2026-11-01, Michelle: track everything that happens when the KV cache overflows, to
+  guide systems optimisations]**. SGLang 0.5.10 handles a full pool in three stages, each recorded by
+  `sglang_hooks` in `kv_<pid>.jsonl`, summarised per arm as `kv` and checked by `kv_check.py`:
+  (1) unreferenced cached prefixes are evicted LRU (`RadixCache.evict`): tokens asked and freed per second, by
+  depth in the prefix tree (shared prompt vs an agent's own tail) and by idle age, with sample nodes;
+  (2) new prefills are refused for lack of room (`PrefillAdder.add_one_req` → NO_TOKEN): refusals per second,
+  the requests refused, the least room seen; (3) running decodes are retracted (`ScheduleBatch.retract_decode`,
+  fewest output tokens first, then longest prompt; their KV is freed, not cached, and they prefill prompt plus
+  output again later): per event the rids, prompt and output lengths, new_token_ratio after, pool before and after.
+  Pool size, free, evictable and protected tokens go with each record. Lost reuse per call (the sharing bound's
+  unlimited-cache prefix minus realised cached tokens) shows what eviction cost in prefill, per step.
 - **Output length per call**, to test whether stragglers are predictable.
 - **Proxy latency**: proxy in and out timestamps per call.
 

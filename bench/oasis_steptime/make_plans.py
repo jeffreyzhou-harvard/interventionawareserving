@@ -95,9 +95,10 @@ def base(name, a):
     return {
         "name": name,
         "model": "Qwen/Qwen3-4B-Instruct-2507",
-        "server_python": "$HOME/envs/mw-smallville/bin/python",
-        "proxy_python": "$HOME/envs/mw-smallville/bin/python",
-        "client_python": "$HOME/envs/oasis-client/bin/python",
+        # node-local copies or the NFS envs, chosen by job.sh (pack_stage.sh)
+        "server_python": "$MW_SGL_ENV/bin/python",
+        "proxy_python": "$MW_SGL_ENV/bin/python",
+        "client_python": "$MW_CLIENT_ENV/bin/python",
         "profiles": f"$PROFILES_DIR/profiles_{a.world}.csv",
         "steps": a.steps, "warmup_steps": 3,
         "worlds": worlds(a),

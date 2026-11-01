@@ -59,6 +59,16 @@ def branch_steps(item, plan):
     return 0
 
 
+def node_tz():
+    """IANA name of this node's time zone, or None."""
+    if os.environ.get("TZ"):
+        return os.environ["TZ"].lstrip(":")
+    try:
+        return os.path.realpath("/etc/localtime").split("zoneinfo/", 1)[1]
+    except (OSError, IndexError):
+        return None
+
+
 class CpuSampler(threading.Thread):
     """Per-process CPU time, RSS and current core for every descendant of this process,
     labelled by the role of the top-level child it descends from (X3)."""
@@ -205,6 +215,8 @@ class Runner:
                 cmd += [f"--{k}"] if v is True else [f"--{k}", str(v)]
             env = {"SGLANG_LOG_MS": "1", "SGLANG_LOG_FORWARD_ITERS": "1",
                    "MW_SGL_HOOK_DIR": os.path.join(bdir, "policy_hook"),
+                   **({"HF_HUB_CACHE": os.environ["MW_HF_HUB_CACHE"]}  # pack_stage.sh
+                      if os.environ.get("MW_HF_HUB_CACHE") else {}),
                    "PYTHONPATH": os.path.join(HERE, "sglang_hooks") +
                    (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
         os.makedirs(export, exist_ok=True)
@@ -423,7 +435,8 @@ class Runner:
                 "host": os.uname().nodename, "slurm_job": os.environ.get("SLURM_JOB_ID"),
                 "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
                 "git_rev": os.environ.get("GIT_REV"), "wall_start": time.time(),
-                "mono_start": mono(), "python": sys.version}
+                "mono_start": mono(), "python": sys.version,
+                "tz": node_tz()}  # sglang.log stamps are naive local time (analyze.py)
         for k, cmd in (("nvidia_smi", ["nvidia-smi", "-L"]),):
             try:
                 meta[k] = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout
