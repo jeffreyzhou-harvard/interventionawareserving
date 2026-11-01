@@ -1,6 +1,6 @@
 # What the real-model OASIS pilot must record to evaluate feed speculation (2026-10-31, revised 2026-11-01)
 
-**Status: proposed final (2026-11-01), awaiting Michelle's sign-off.** Revised after one adversarial review of the
+**Status: final (signed off by Michelle, 2026-11-01).** Revised after one adversarial review of the
 requirements (2026-10-31) and one of the harness (2026-11-01). Code-checked against OASIS `ca8caa5`, CAMEL 0.2.90,
 the openai SDK in `~/.venvs/oasis`, and SGLang 0.5.10.post1 (source on Cannon). Changes on 2026-11-01 are marked
 **[changed 2026-11-01]**. Implementation: [bench/oasis_steptime](../bench/oasis_steptime/README.md) (`speculation`

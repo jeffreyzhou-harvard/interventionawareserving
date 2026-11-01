@@ -1,6 +1,6 @@
 # What the real-model OASIS pilot must record to evaluate cross-branch scheduling (2026-10-31, revised 2026-11-01)
 
-**Status: proposed final (2026-11-01), awaiting Michelle's sign-off.** Revised after one adversarial review of the
+**Status: final (signed off by Michelle, 2026-11-01).** Revised after one adversarial review of the
 requirements (2026-10-31) and one of the harness that implements them (2026-11-01). Code-checked against OASIS
 `ca8caa5`, CAMEL 0.2.90 and SGLang 0.5.10.post1 (source on Cannon). Requirements changed on 2026-11-01 are marked
 **[changed 2026-11-01]**, with the decision they come from. Implementation: [bench/oasis_steptime](../bench/oasis_steptime/README.md).
