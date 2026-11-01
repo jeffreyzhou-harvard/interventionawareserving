@@ -17,7 +17,9 @@ Controls
                by caller module.
                keyed: refresh and the RANDOM recsys draw from Random(key(world seed,
                rng key, stream, agent or user, step, n)) (X0.1); the global stream is
-               still counted.
+               still counted. With stable_sample, keyed `sample` keeps the k elements with
+               the lowest keyed hash, so one inserted post changes a draw only if it ranks
+               among them (README decision 3).
 Records (one JSON line each, under <out>/<kind>/<sim>.jsonl)
   agent_steps      per agent and step: render, platform round trips, HTTP send/receive,
                    tools, astep return, gate wait, outcome or exception (R2.3, R3, X3)
@@ -107,8 +109,9 @@ class KeyedRandom:
     fresh Random keyed on (world seed, rng key, stream, context, n), where the context is
     set by the platform hooks (agent and step for refresh, step for the recsys)."""
 
-    def __init__(self, stream, seed_parts, counter):
+    def __init__(self, stream, seed_parts, counter, stable_sample=False):
         self.stream, self.seed_parts, self.counter = stream, seed_parts, counter
+        self.stable_sample = stable_sample
         self.ctx, self.n = None, 0
 
     def set_ctx(self, ctx):
@@ -120,8 +123,20 @@ class KeyedRandom:
         self.counter.counts[k] = self.counter.counts.get(k, 0) + 1
         return random.Random(key_int(*self.seed_parts, self.stream, self.ctx, self.n))
 
-    def sample(self, *a, **k):
-        return self._rng().sample(*a, **k)
+    def sample(self, population, k):
+        if not self.stable_sample:
+            return self._rng().sample(population, k)
+        # Insertion-stable: rank every element by a keyed hash and keep the k lowest (a
+        # uniform k-subset, like random.sample). Adding one element (an intervention post)
+        # changes the result only if it ranks among the k lowest, instead of reshuffling
+        # every user's draw as random.sample over a longer list does.
+        self.n += 1
+        c = f"keyed.{self.stream}"
+        self.counter.counts[c] = self.counter.counts.get(c, 0) + 1
+        h0 = hashlib.sha256(json.dumps([*self.seed_parts, self.stream, self.ctx, self.n])
+                            .encode()).digest()
+        return sorted(population, key=lambda x: hashlib.blake2b(
+            h0 + json.dumps(x).encode(), digest_size=8).digest())[:k]
 
     def random(self):
         return self._rng().random()
@@ -183,7 +198,8 @@ class ApplyGate:
 class Telemetry:
     def __init__(self, out, ids, apply_order="stock", rng_mode="global", rng_key=None,
                  world_seed=7, log_rng=False, db_snapshots=False, log_contexts=True,
-                 preprefill_steps=(), proxy_base=None, channel="poll", db_root=None):
+                 preprefill_steps=(), proxy_base=None, channel="poll", db_root=None,
+                 stable_sample=False):
         self.ids = ids  # sim, arm, repeat, branch: stamped on every record
         self.sink = Sink(out, ids["sim"])
         self.out = out
@@ -192,6 +208,7 @@ class Telemetry:
         self.apply_order, self.rng_mode = apply_order, rng_mode
         self.rng_key = rng_key if rng_key is not None else ids["branch"]
         self.world_seed = world_seed
+        self.stable_sample = stable_sample
         self.log_rng, self.db_snapshots, self.log_contexts = log_rng, db_snapshots, log_contexts
         self.preprefill_steps = set(preprefill_steps)
         self.proxy_base = proxy_base
@@ -254,8 +271,10 @@ class Telemetry:
         self.platform = platform
         if self.rng_mode == "keyed":
             parts = (self.world_seed, self.rng_key)
-            self.keyed = {"platform": KeyedRandom("platform", parts, self.counter),
-                          "recsys": KeyedRandom("recsys", parts, self.counter)}
+            self.keyed = {"platform": KeyedRandom("platform", parts, self.counter,
+                                                  self.stable_sample),
+                          "recsys": KeyedRandom("recsys", parts, self.counter,
+                                                self.stable_sample)}
             pmod.random = self.keyed["platform"]
             rmod.random = self.keyed["recsys"]
         ch = platform.channel

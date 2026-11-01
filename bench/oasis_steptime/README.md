@@ -236,9 +236,22 @@ hook records it per scheduling decision.
    prompts for all 120 agent-steps, so the wake-up changes timing only.
 2. **Sampling seeds:** decided (2026-11-01) as the two workloads above, all arm families on both.
 3. **Interventions** are local: a seed post by agent k at t\*, as in the spike (Michelle, 2026-11-01: local
-   interventions only, no platform-wide ones; every claim from these runs is scoped to local interventions). The post shifts every later post id
-   shown in feeds, so intervention branches stop sharing prompts with the control fast (stub: 17 of 30 agents
-   identical at t\*+1, none at t\*+2). The intervention/replicate contrast may be small unless post ids stay put.
+   interventions only, no platform-wide ones; every claim from these runs is scoped to local interventions).
+   **Stable ids (Michelle, 2026-11-01: "keep post ids stable across branches"; on in every cross-branch plan).**
+   Stock OASIS ids are global AUTOINCREMENT counters and agents see them, in feeds (post, comment) and in tool
+   results kept in memory (like_id, follow_id, ...). So the seed post shifted every later post id, and one action
+   that differed between branches shifted every later id of that kind for all agents; and `random.sample` over
+   a list one post longer reshuffled every user's recsys draw. Branches then differed for reasons other than the
+   intervention. `--stable-ids` (run_sim.py `StableIds`) gives each row inserted after the fork an explicit id
+   from a block owned by its inserter (block 0: the fork step; block 1+i: agent i; 1000 ids each), so an
+   agent's ids depend only on its own actions. `--stable-sample` (keyed RNG only) samples bottom-k by keyed
+   hash, a uniform k-subset that one added post changes only if it ranks among the k. Stub, w30, ctrl vs b1,
+   identical prompts at t\*+1..t\*+4 (mean shared-prefix fraction): stock 11, 0, 0, 0 of 30 (0.88, 0.63,
+   0.48, 0.38); stable 25, 15, 0, 0 (0.96, 0.88, 0.74, 0.59). What still differs is genuine propagation
+   (the seed post or posts written only in one branch enter feeds; same-id posts carry different text). Costs:
+   ids are no longer chronological (OASIS orders by num_likes, never by id, under the RANDOM recsys) and are
+   up to six digits; the recsys realisation differs from stock OASIS's (same distribution). Speculation plans
+   (stock mode) keep stock ids.
 4. **Request seed: decided (Michelle, 2026-11-01).** SGLang 0.5.10 builds the per-request sampling seed only with
    `--enable-deterministic-inference` (`sampling_batch_info.py`). So every cross-branch server is deterministic
    (`make_plans.base()`; pytorch sampler, batch-invariant triton kernels, radix cache kept, piecewise CUDA graphs

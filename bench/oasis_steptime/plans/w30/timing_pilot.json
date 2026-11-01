@@ -104,7 +104,9 @@
  },
  "client": {
   "apply-order": "fixed",
-  "rng": "keyed"
+  "rng": "keyed",
+  "stable-ids": true,
+  "stable-sample": true
  },
  "cpu": {
   "server": 3,

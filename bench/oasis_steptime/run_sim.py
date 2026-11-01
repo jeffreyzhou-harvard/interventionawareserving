@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import shutil
 import time
 
@@ -53,6 +54,11 @@ def parse_args():
                    help="platform reply wake-up (default: event with fixed order, else poll)")
     p.add_argument("--rng", choices=["global", "keyed"], default="global")
     p.add_argument("--rng-key", help="branch part of the RNG key (default: --branch)")
+    p.add_argument("--stable-ids", action="store_true",
+                   help="branch mode: after the fork, ids of rows agents see come from per-agent "
+                        "blocks, so they match across branches (see StableIds)")
+    p.add_argument("--stable-sample", action="store_true",
+                   help="keyed RNG: insertion-stable sampling (lowest keyed hash wins)")
     p.add_argument("--log-rng", action="store_true")
     p.add_argument("--db-snapshots", action="store_true")
     p.add_argument("--log-contexts", action="store_true")
@@ -75,8 +81,68 @@ def preprefill_steps(llm_steps, a):
     return sorted(rng.choice(eligible[i:i + 2]) for i in range(0, len(eligible), 2))
 
 
+# the AUTOINCREMENT tables whose ids reach agents (feeds and tool results), with primary keys
+ID_TABLES = {"post": "post_id", "comment": "comment_id", "like": "like_id",
+             "dislike": "dislike_id", "follow": "follow_id", "mute": "mute_id",
+             "comment_like": "comment_like_id", "comment_dislike": "comment_dislike_id",
+             "report": "report_id"}
+ID_BLOCK = 1000  # ids per (table, owner) after the fork
+INSERT_RE = re.compile(r"\s*INSERT INTO '?(\w+)'?\s*\(")
+
+
+class StableIds:
+    """Stable ids across branches. OASIS ids come from global AUTOINCREMENT counters, and
+    agents see them: post and comment ids in feeds, and like_id, follow_id, ... in tool
+    results kept in memory. With global counters, the intervention post shifts every later
+    post id by one, and one action that differs between branches shifts the ids of every
+    later action of that kind, by any agent, so prompts differ for reasons that are not
+    the intervention's effect. After the fork, each row instead gets an explicit id from a
+    block owned by whoever inserted it: block 0 for the fork step (the intervention),
+    block 1 + i for agent i. An agent's ids then depend only on its own actions."""
+
+    def __init__(self, platform, tele, fork_step):
+        self.tele, self.fork = tele, fork_step
+        cur = platform.db.cursor()
+        self.base = {t: (cur.execute("SELECT seq FROM sqlite_sequence WHERE name = ?",
+                                     (t,)).fetchone() or [0])[0] + 1 for t in ID_TABLES}
+        self.used = {}
+        pu = platform.pl_utils
+        execute = pu._execute_db_command
+
+        def with_ids(command, args=(), commit=False):
+            m = INSERT_RE.match(command)
+            if m and m.group(1) in ID_TABLES:
+                command, args = self.rewrite(m, command, args)
+            return execute(command, args, commit)
+        pu._execute_db_command = with_ids
+
+    def rewrite(self, m, command, args):
+        t = m.group(1)
+        if self.tele.step == self.fork:
+            owner = 0
+        else:
+            act = self.tele.inflight_action
+            if act is None:
+                raise RuntimeError(f"insert into {t} outside an agent action")
+            owner = 1 + int(act["agent"])
+        n = self.used.get((t, owner), 0)
+        if n >= ID_BLOCK:
+            raise RuntimeError(f"{t} ids of owner {owner} exceed ID_BLOCK={ID_BLOCK}")
+        self.used[(t, owner)] = n + 1
+        i = m.end()
+        command = command[:i] + f"{ID_TABLES[t]}, " + command[i:]
+        command = command.replace("VALUES (", "VALUES (?, ", 1)
+        return command, (self.base[t] + owner * ID_BLOCK + n, *args)
+
+    def meta(self):
+        return {"block": ID_BLOCK, "base": self.base, "fork_step": self.fork,
+                "rows": {f"{t}/{o}": n for (t, o), n in sorted(self.used.items())}}
+
+
 async def main(a):
     os.makedirs(a.out, exist_ok=True)
+    if a.stable_sample and a.rng != "keyed":
+        raise SystemExit("--stable-sample needs --rng keyed")
     profiles = os.path.join(a.out, f"profiles_{a.n_agents}.csv")
     profile_hash = world.subset_profiles(a.profiles, a.n_agents, profiles)
     ids = {"sim": a.sim, "arm": a.arm, "repeat": a.repeat, "branch": a.branch}
@@ -95,7 +161,8 @@ async def main(a):
         world_seed=a.world_seed, log_rng=a.log_rng, db_snapshots=a.db_snapshots,
         log_contexts=a.log_contexts or a.preprefill != "off", preprefill_steps=pre,
         proxy_base=a.url, db_root=a.local_dir,
-        channel=a.channel or ("event" if a.apply_order == "fixed" else "poll"))
+        channel=a.channel or ("event" if a.apply_order == "fixed" else "poll"),
+        stable_sample=a.stable_sample)
     model = ModelFactory.create(
         model_platform=ModelPlatformType.OPENAI_COMPATIBLE_MODEL, model_type=a.model,
         url=a.url + "/v1", api_key=a.sim, model_config_dict={"temperature": a.temperature},
@@ -127,7 +194,7 @@ async def main(a):
             "snapshot": a.snapshot, "snapshot_meta": snap_meta, "first_step": first,
             "llm_semaphore": getattr(env, "mw_semaphore", None),
             "llm_steps": llm_steps, "preprefill_steps": pre, "apply_order": a.apply_order,
-            "rng": a.rng, "channel": tele.channel_mode, "log_rng": a.log_rng, "db_snapshots": a.db_snapshots,
+            "rng": a.rng, "stable_sample": a.stable_sample, "channel": tele.channel_mode, "log_rng": a.log_rng, "db_snapshots": a.db_snapshots,
             "temperature": a.temperature, "timeout_s": a.timeout, "max_retries": 0,
             "platform": world.PLATFORM_PARAMS, "actions": [x.value for x in world.ACTIONS],
             "oasis_db_path": os.environ.get("OASIS_DB_PATH"),
@@ -147,6 +214,7 @@ async def main(a):
         meta["m_gate_open"] = time.monotonic()
         with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
             json.dump(meta, f, indent=1)
+    stable = StableIds(env.platform, tele, first) if a.stable_ids and a.mode == "branch" else None
     lag = asyncio.create_task(tele.loop_lag())
     agents = [ag for _, ag in env.agent_graph.get_agents()]
     for step in [first] + llm_steps:
@@ -165,6 +233,10 @@ async def main(a):
                           "step_s": round(r["m_end"] - r["m_start"], 2)}), flush=True)
     await tele.drain()
     lag.cancel()
+    if stable:
+        meta["stable_ids"] = stable.meta()
+        with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
+            json.dump(meta, f, indent=1)
     if a.mode == "warmup":
         world.snapshot(env, a.snapshot, extra={
             "next_step": llm_steps[-1] + 1, "world_seed": a.world_seed, "n_agents": a.n_agents,

@@ -82,7 +82,10 @@ def worlds(a):
 
 
 NORMAL = {"enable-deterministic-inference": False}
-CROSS_CLIENT = {"apply-order": "fixed", "rng": "keyed"}
+# stable-ids / stable-sample (2026-11-01): the seed post shifted every later id agents see
+# (posts, comments, like_ids, ...) and reshuffled every user's random recsys draw, so branches
+# stopped sharing prompts after one step; README decision 3
+CROSS_CLIENT = {"apply-order": "fixed", "rng": "keyed", "stable-ids": True, "stable-sample": True}
 SPEC_CLIENT = {"apply-order": "stock", "rng": "global", "log-rng": True, "db-snapshots": True,
                "log-contexts": True, "preprefill": "alt"}
 
