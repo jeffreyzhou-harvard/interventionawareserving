@@ -180,7 +180,7 @@ hook records it per scheduling decision.
 | `make_plans.py` → `plans/w<N>/*.json`, `plans/size_axis.json` | One stage's suite per world size, and the size axis (see Stages). Every compared pair sits in one job. |
 | `gen_profiles.py`, `gen_job.sh` | The persona set and the per-size profile files (see Profiles). |
 | `run_sim.py` | One OASIS process. Modes: `warmup` (world + snapshot at t\*), `branch` (restore + intervention), `stock`. |
-| `world.py` | World construction and the fork layer, ported from the spike. |
+| `world.py` | World construction and the fork layer, ported from the spike. At import it fixes one OASIS ca8caa5 bug (`_patch_quote_reports`): a feed holding a quote post raised `UnboundLocalError` on `num_reports`, so the whole refresh failed (59 of 120 refreshes in smoke job 56941866; 13-22 of 60 per sim in 56915450). Runs before 2026-11-01's fix had it; sim meta lists the patches (`oasis_patches`). |
 | `instrument.py` | Client-side controls and records; it patches a live OASIS env and leaves OASIS unmodified. |
 | `proxy.py` | Records every call and joins it to the server (headers → `rid`). Adds keyed seeds, logprobs, barrier priority and the pre-prefill endpoint, and samples `/metrics`. |
 | `sglang_hooks/sitecustomize.py` | Logs the scheduling policy SGLang actually applies (LPM falls back to FCFS above 128 waiting requests). |
@@ -200,7 +200,7 @@ hook records it per scheduling decision.
 | X0.4 context length | `make_plans.py --context-length` | Default 32768. Prompt length per call is recorded, so the pilot gives the growth per step. |
 | X1.1 real forks, replicate | plans, `run_sim --mode branch` | Warm-up of 3 steps, then 8 steps after t\*. Two workloads (see Workloads). |
 | X1.2 baselines (a), (b) | `iso*` arms (flush each), `seq_noflush` | Every flush is retried until it returns 200, and every attempt is recorded. |
-| X1.3 K ∈ {2, 4, 8} | `cross_job1` | Per workload. KV overflow at K = 8 and later steps: `sglang_hooks` records eviction, refused admissions and retractions (`kv_<pid>.jsonl`), `analyze.py` gives `kv` and `sharing.missed_reuse_tokens` per arm, the probe checks the hooks loaded, `kv_check.py` forces an overflow to test them. |
+| X1.3 K ∈ {2, 4, 8} | `cross_job1` | Per workload. Deterministic outputs are not invariant to the cached-prefix length (SGLang 0.5.10, triton): when eviction leaves two arms with different cache hits for the same prompt, logprobs differ in the 2nd–4th decimal and sampling can diverge (smoke 56941866: same-work 0.938, 190/190 equal-cache calls identical). Fix put off (Michelle, 2026-11-01): the supervisor counts KV-limit hits and same-work loss per arm; reassess if frequent. KV overflow at K = 8 and later steps: `sglang_hooks` records eviction, refused admissions and retractions (`kv_<pid>.jsonl`), `analyze.py` gives `kv` and `sharing.missed_reuse_tokens` per arm, the probe checks the hooks loaded, `kv_check.py` forces an overflow to test them. |
 | X1.4 capacity axis | `size_axis` plan: 30, 111, big | Big world once `--big-agents` is set. |
 | X1.5 fcfs/lpm, gain-2 bound | `cross_job2` `lpm` block, policy hook; `analyze.py` `gain2_bound` | Priority arms deferred (decision 5). The proxy's unused rule: priority = 1000 − the branch's calls in flight, fixed at admission; it needs `--enable-priority-scheduling` (higher first; preemption threshold 10) and is not barrier-aware. |
 | X1.6 deterministic cost, realism | `timing_pilot` `normal` block, `cross_job1` `normal` block | Only `--enable-deterministic-inference` toggles (decision 4). |

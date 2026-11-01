@@ -196,7 +196,7 @@ async def main(a):
             "llm_steps": llm_steps, "preprefill_steps": pre, "apply_order": a.apply_order,
             "rng": a.rng, "stable_sample": a.stable_sample, "channel": tele.channel_mode, "log_rng": a.log_rng, "db_snapshots": a.db_snapshots,
             "temperature": a.temperature, "timeout_s": a.timeout, "max_retries": 0,
-            "platform": world.PLATFORM_PARAMS, "actions": [x.value for x in world.ACTIONS],
+            "platform": world.PLATFORM_PARAMS, "oasis_patches": world.OASIS_PATCHES, "actions": [x.value for x in world.ACTIONS],
             "oasis_db_path": os.environ.get("OASIS_DB_PATH"),
             "recsys_globals": "unused (RANDOM recsys)", "pid": os.getpid(),
             "wall_start": time.time()}

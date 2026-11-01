@@ -8,12 +8,14 @@ of the DB, re-attaches agents without signing them up again, and rewrites their 
 import copy
 import csv
 import hashlib
+import inspect
 import json
 import os
 import pickle
 import random
 import shutil
 import sqlite3
+import textwrap
 
 from camel.memories import MemoryRecord
 
@@ -22,6 +24,7 @@ from oasis import ActionType, Platform, generate_twitter_agent_graph
 from oasis.social_agent.agents_generator import connect_platform_channel
 from oasis.social_platform import recsys
 from oasis.social_platform.channel import Channel
+from oasis.social_platform.platform_utils import PlatformUtils
 from oasis.social_platform.typing import RecsysType
 
 RECSYS_GLOBALS = ["user_previous_post_all", "user_previous_post", "user_profiles", "t_items",
@@ -32,6 +35,32 @@ ACTIONS = [ActionType.CREATE_POST, ActionType.LIKE_POST, ActionType.REPOST, Acti
            ActionType.DO_NOTHING, ActionType.QUOTE_POST, ActionType.CREATE_COMMENT]
 PLATFORM_PARAMS = {"recsys_type": "random", "refresh_rec_post_count": 3, "max_rec_post_len": 3,
                    "following_post_count": 3}
+
+
+def _patch_quote_reports():
+    """OASIS ca8caa5 bug: PlatformUtils._add_comments_to_posts sets num_reports only for common
+    posts and reposts, so a feed holding a quote post raises UnboundLocalError (the whole
+    refresh fails; 59 of 120 refreshes in smoke job 56941866, 13-22 of 60 per sim in timing
+    pilot 56915450), or, after another post in the same feed, shows that post's count. Fix:
+    read num_reports for every post first; reposts and common posts still overwrite it as
+    before. Patched in the source at import, so a changed OASIS fails here, not mid-run."""
+    f = PlatformUtils._add_comments_to_posts
+    src = textwrap.dedent(inspect.getsource(f))
+    old = """        if post_type_result is None:
+            continue
+"""
+    new = old + """        self.db_cursor.execute("SELECT num_reports FROM post WHERE post_id = ?", (post_id, ))
+        num_reports = self.db_cursor.fetchone()[0]
+"""
+    if src.count(old) != 1:
+        raise RuntimeError("OASIS _add_comments_to_posts changed; check the quote-post patch")
+    ns = {}
+    exec(compile(src.replace(old, new), inspect.getsourcefile(f), "exec"), f.__globals__, ns)
+    PlatformUtils._add_comments_to_posts = ns[f.__name__]
+
+
+_patch_quote_reports()
+OASIS_PATCHES = ["quote_post_num_reports"]  # recorded in each sim's meta
 
 
 def subset_profiles(src, n, dst):
