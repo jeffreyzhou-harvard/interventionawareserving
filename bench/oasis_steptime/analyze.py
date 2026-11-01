@@ -16,9 +16,14 @@ Per arm (from phases.jsonl and the block's records):
                 skew between concurrent branches (X3)
   server        time-weighted running/queued requests, retractions, queue time and inference
                 time per request (export, joined by rid), the policy actually applied (hook)
-  sharing       per call, the longest prefix shared with an earlier prompt of the same agent,
-                from the same branch or another one (upper bound on reuse, in characters of
-                the serialised request), against realised cached tokens (X4)
+  sharing       per call, the longest prefix (chat-template tokens, 16-token resolution,
+                rounded up) shared with any prompt that reached the server earlier since the
+                last flush, from any agent or branch: an upper bound on reuse, split into
+                own-branch and extra cross-branch parts, against realised cached tokens (X4).
+                Needs transformers and the model's tokenizer (run with the oasis venv); falls
+                back to characters, without the realised comparison. Fixed 2026-11-01: the
+                earlier per-agent, character-based version missed the header all agents share,
+                so realised hits exceeded it
   cpu           CPU seconds per role over the arm, busy cores per client process, event-loop
                 lag p99; client_bound when a client process nears one busy core over its step
                 span (None without >= 2 CPU samples in it). Lag is reported, not used: the
@@ -26,13 +31,14 @@ Per arm (from phases.jsonl and the block's records):
                 0.35 busy cores (stub), so it measures the longest block, not saturation (X3, R3)
   speculation   windows (astep return to the next call's send), pre-prefill on vs off (R3, R4.4)
   gain 2 bound  (Michelle, 2026-11-01, README decision 5: priority arms deferred) an offline upper
-                bound on what a perfect barrier-aware priority could save. Per branch-step, the
-                request that finished last could at best skip its server queue time and the
-                prefill it redid after retractions (export: queue_time, total_retractions,
-                prefill_finished_time - forward_entry_time); priority cannot speed the shared
-                decode. E_b sums that over branch b's steps, T_b is its step span, and
-                bound = max_b T_b / max_b (T_b - E_b). It also counts queueing a branch has
-                alone, so isolated arms give that floor; summary.json groups it by world and K
+                bound on what any request ordering could save: arm wall / time the server had
+                at least one request outstanding (union over calls). Reordering can only fill
+                server-idle time, not shorten busy time, if per-request cost is unchanged
+                (reordering's effect on batching and cache hits is gain 3). Isolated arms give
+                the client-side floor, which no server policy fills; summary.json groups it by
+                world and K. Fixed 2026-11-01: the earlier version counted the last request's
+                queue time as savable, but that time was spent on the branch's own other
+                requests, so it exceeded 1 even at K = 1
 Gains: each concurrent arm against the isolated (flush-each) runs of the same branches in the
 same job: gain_1 = summed isolated wall / concurrent wall. Walls are step-record spans (first
 step start to last step end), so client start-up is left out of both; concurrent clients also
@@ -50,6 +56,12 @@ import os
 import re
 import sys
 from datetime import datetime
+from zoneinfo import ZoneInfo
+
+# sglang.log stamps are the node's naive local time. Runs before run_meta recorded "tz"
+# ran on Cannon (America/New_York); parsing them in the analysing machine's zone (the VM is
+# UTC) put every log event 5 h outside its arm, so retractions and batch counts read 0.
+LOG_TZ_DEFAULT = "America/New_York"
 
 
 def jl(path):
@@ -58,12 +70,39 @@ def jl(path):
         return [json.loads(line) for line in f if line.strip()]
 
 
-def jl_dir(d, sims=None):
-    """One file per sim. A plain .jsonl wins over a .gz of the same sim: job.sh removes the
-    plain file only after its .gz is complete, so a .gz next to it may be partial."""
+def gz_whole(p):
+    """The .gz decompresses to its end (it is not one a killed job left half written)."""
+    try:
+        with gzip.open(p, "rb") as f:
+            while f.read(1 << 20):
+                pass
+        return True
+    except (OSError, EOFError):
+        return False
+
+
+def pick(paths):
+    """{key: path} from plain and .gz files of the same records. The .gz wins when it is whole:
+    job.sh removes the plain file only after its .gz tests whole, and a plain copy next to a
+    whole .gz is a stale one from a fetch made while the job ran (rsync keeps what Cannon
+    deleted), possibly cut mid-write. A plain file wins over a partial .gz (job killed while
+    compressing)."""
+    by = {}
+    for p in paths:
+        by.setdefault(p[:-3] if p.endswith(".gz") else p, []).append(p)
     out = {}
-    for p in glob.glob(os.path.join(d, "*.jsonl.gz")) + glob.glob(os.path.join(d, "*.jsonl")):
-        sim = os.path.basename(p).split(".jsonl")[0]
+    for k, ps in by.items():
+        gz = [p for p in ps if p.endswith(".gz")]
+        out[k] = gz[0] if gz and (len(ps) == 1 or gz_whole(gz[0])) else k
+    return out
+
+
+def jl_dir(d, sims=None):
+    """One file per sim (see pick)."""
+    out = {}
+    for k, p in pick(glob.glob(os.path.join(d, "*.jsonl.gz")) +
+                     glob.glob(os.path.join(d, "*.jsonl"))).items():
+        sim = os.path.basename(k).split(".jsonl")[0]
         if sims is None or sim in sims:
             out[sim] = jl(p)
     return out
@@ -102,11 +141,125 @@ def tw(rows, col, t0, t1):
     return {"mean": r(area / tot, 2), "peak": max(v for _, v in pts)}
 
 
-def lcp(a, b):
-    n, i = min(len(a), len(b)), 0
-    while i < n and a[i] == b[i]:
-        i += 1
-    return i
+def union_len(iv):
+    tot, end = 0.0, None
+    for a, b in sorted(x for x in iv if x[1] > x[0]):
+        if end is None or a > end:
+            tot += b - a
+            end = b
+        elif b > end:
+            tot += b - end
+            end = b
+    return tot
+
+
+_TOK = {}
+
+
+def tokenizer(model):
+    """The served model's HF tokenizer, or None (transformers missing or model not cached)."""
+    if model not in _TOK:
+        try:
+            from transformers import AutoTokenizer
+            _TOK[model] = AutoTokenizer.from_pretrained(model)
+        except Exception:
+            _TOK[model] = None
+    return _TOK[model]
+
+
+def prompt_seq(c, tk):
+    """The prompt as the server sees it: chat-template tokens when the tokenizer is available,
+    else characters of the serialised messages."""
+    q = c["request"]
+    if tk is not None:
+        return tk.apply_chat_template(q["messages"], tools=q.get("tools"),
+                                      add_generation_prompt=True, tokenize=True)
+    return json.dumps(q["messages"], sort_keys=True)
+
+
+SHARE_BLOCK = 16  # prefix resolution of the sharing bound, in tokens (or chars)
+
+
+def prefix_hashes(seq, blk=SHARE_BLOCK):
+    """Hashes of seq's prefixes of length blk, 2*blk, ... (block-aligned keeps memory at about
+    1/blk of one hash per token: 111-agent K = 8 arms have ~28M prompt tokens)."""
+    h, out = 0, []
+    for i in range(0, len(seq) - len(seq) % blk, blk):
+        h = hash((h, tuple(seq[i:i + blk])))
+        out.append(h)
+    return out
+
+
+def longest_seen(hs, seen, n, blk=SHARE_BLOCK):
+    """Upper bound on the longest prefix (of a length-n sequence with block hashes hs) present
+    in seen. seen holds every block-aligned prefix of each sequence added, so membership is
+    monotone and a binary search finds the longest matched block count m. The true match is
+    m*blk plus fewer than blk tokens of the next block, so add blk - 1 unless the match is
+    already the whole aligned part and the prompt ends there."""
+    lo, hi = 0, len(hs)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if hs[mid - 1] in seen:
+            lo = mid
+        else:
+            hi = mid - 1
+    return min(n, lo * blk + (blk - 1))
+
+
+def sharing_bound(ph, sims, b):
+    """Upper bound on prefix-cache reuse (X4). For each call, the longest prefix it shares with
+    any prompt that reached the server before it since the last cache flush: from any agent and
+    any branch, preprefill requests included. A cache of unlimited size could reuse no more,
+    since the radix cache matches whole prefixes only, and never the last prompt token. Split
+    into the part available from the call's own branch and the extra from other branches.
+    Realised cached tokens above the bound mean the bound is wrong: they are counted."""
+    allc = sorted((c for s in sims for c in b.calls.get(s, []) if c.get("request")
+                   and c.get("m_up_send")), key=lambda c: c["m_up_send"])
+    if not allc:
+        return {}
+    tk = tokenizer(allc[0]["request"].get("model"))
+    per_sim = ph["item"].get("flush") == "each"  # each sequential sim starts on an empty cache
+    seen_all, seen_sim = {}, {}
+    same = cross = total = cached = 0
+    viol, offsets, per_step = 0, {}, {}
+    for c in allc:
+        scope = c["sim"] if per_sim else "arm"
+        sa = seen_all.setdefault(scope, set())
+        ss = seen_sim.setdefault(c["sim"], set())
+        seq = prompt_seq(c, tk)
+        hs = prefix_hashes(seq)
+        if c["kind"] == "call" and c.get("usage"):
+            u = c["usage"]
+            n = u.get("prompt_tokens", 0) if tk is not None else len(seq)
+            cap = max(0, n - 1)
+            best_any = min(cap, longest_seen(hs, sa, len(seq)))
+            best_same = min(cap, longest_seen(hs, ss, len(seq)))
+            k = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+            same += best_same
+            cross += best_any - best_same
+            total += n
+            cached += k
+            # the template rendering differs from the server's by a fixed few tokens (7 for
+            # Qwen3-4B-Instruct-2507, in the tools header), so allow that much slack
+            off = len(seq) - u.get("prompt_tokens", 0) if tk is not None else None
+            offsets[off] = offsets.get(off, 0) + 1
+            if tk is not None and k > best_any + max(0, off or 0):
+                viol += 1
+            per_step.setdefault(c["step"], []).append((best_any - best_same) / max(1, n))
+        sa.update(hs)
+        ss.update(hs)
+    unit = "tokens" if tk is not None else "chars"
+    return {"unit": unit,
+            "bound_frac": r((same + cross) / total) if total else None,
+            "bound_same_branch_frac": r(same / total) if total else None,
+            "bound_extra_cross_branch_frac": r(cross / total) if total else None,
+            "realised_cached_frac": r(cached / total) if total and unit == "tokens" else None,
+            "realised_over_bound": r(cached / (same + cross)) if same + cross and unit == "tokens"
+            else None,
+            "calls_above_bound": viol if unit == "tokens" else None,
+            "template_token_offset": offsets if unit == "tokens" else None,
+            "extra_cross_branch_frac_by_step": {k: r(sum(v) / len(v)) for k, v in
+                                                sorted(per_step.items())}}
 
 
 class Block:
@@ -130,11 +283,7 @@ class Block:
                     except (ValueError, TypeError, KeyError):
                         continue
         self.export = {}
-        exp_files = {}
-        for p in glob.glob(os.path.join(d, "server_requests", "*")):
-            k = p[:-3] if p.endswith(".gz") else p
-            if k not in exp_files or not p.endswith(".gz"):  # plain wins over a partial .gz
-                exp_files[k] = p
+        exp_files = pick(glob.glob(os.path.join(d, "server_requests", "*")))
         for p in exp_files.values():
             for x in jl(p):
                 rid = x.get("id")
@@ -150,10 +299,12 @@ class Block:
             self.policy += jl(p)
         cfg = os.path.join(d, "server_config.json")
         self.config = json.load(open(cfg)) if os.path.exists(cfg) else {}
-        self.log_events = self._parse_log(os.path.join(d, "sglang.log"))
+        rm = os.path.join(os.path.dirname(d.rstrip("/")), "run_meta.json")
+        tz = (json.load(open(rm)).get("tz") if os.path.exists(rm) else None) or LOG_TZ_DEFAULT
+        self.log_events = self._parse_log(os.path.join(d, "sglang.log"), ZoneInfo(tz))
 
     @staticmethod
-    def _parse_log(path):
+    def _parse_log(path, tz):
         ev = []
         if not os.path.exists(path):
             return ev
@@ -164,7 +315,8 @@ class Block:
                 continue
             ts, msg = m.groups()
             fmt = "%Y-%m-%d %H:%M:%S.%f" if "." in ts else "%Y-%m-%d %H:%M:%S"
-            wall = datetime.strptime(ts, fmt).timestamp()
+            # naive local time of the server node, not of the machine running this script
+            wall = datetime.strptime(ts, fmt).replace(tzinfo=tz).timestamp()
             if msg.startswith("Decode batch"):
                 n = re.search(r"#running-req: (\d+)", msg)
                 ev.append((wall, "decode", int(n.group(1)) if n else None))
@@ -288,28 +440,7 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
         "requests_retracted": sum(1 for x in exp if (x.get("total_retractions") or 0) > 0),
         "policy_applied": pol or None}
 
-    # prefix sharing: upper bound (chars of serialised messages) vs realised cached tokens
-    by_agent = {}
-    for c in sorted(calls, key=lambda c: c["m_in"]):
-        by_agent.setdefault(c["agent"], []).append(c)
-    same, cross, n_chars = 0, 0, 0
-    per_step = {}
-    for agent, cs in by_agent.items():
-        texts = [json.dumps(c["request"]["messages"], sort_keys=True) for c in cs]
-        for i, c in enumerate(cs):
-            best_same = max([lcp(texts[i], texts[j]) for j in range(i) if cs[j]["sim"] == c["sim"]]
-                            or [0])
-            best_cross = max([lcp(texts[i], texts[j]) for j in range(i) if cs[j]["sim"] != c["sim"]]
-                             or [0])
-            same += best_same
-            cross += max(0, best_cross - best_same)
-            n_chars += len(texts[i])
-            per_step.setdefault(c["step"], []).append(best_cross / max(1, len(texts[i])))
-    out["sharing"] = {"bound_same_branch_frac": r(same / n_chars) if n_chars else None,
-                      "bound_extra_cross_branch_frac": r(cross / n_chars) if n_chars else None,
-                      "realised_cached_frac": out["work"]["cache_hit"],
-                      "cross_branch_prefix_frac_by_step": {k: r(sum(v) / len(v)) for k, v in
-                                                           sorted(per_step.items())}}
+    out["sharing"] = sharing_bound(ph, sims, b)
 
     # cpu per role over the arm
     first, last = {}, {}
@@ -382,32 +513,27 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
                     step_s_off=r(pct([x["step_s"] for x in srows if x["step"] not in pre_steps], 0.5), 2))
     out["speculation"] = spec
 
-    # gain 2 upper bound: critical (last-finishing) request per branch-step
-    save, crit_q, crit_r, n_crit, n_untimed = {}, 0.0, 0.0, 0, 0
-    for sm in sims:
-        cs = [c for c in b.calls.get(sm, []) if c["kind"] == "call"]
-        for st in b.steps.get(sm, []):
-            mine = [c for c in cs if c["step"] == st["step"]]
-            if not st["n_llm"] or not mine:
-                continue
-            last = max(mine, key=lambda c: c["m_out"])
-            x = b.export.get(last.get("rid"))
-            if not x:
-                continue
-            if not has_sched_times(x):
-                n_untimed += 1
-                continue
-            q = x.get("queue_time") or 0.0
-            pf = max(0.0, (x.get("prefill_finished_time") or 0) - (x.get("forward_entry_time") or 0))
-            rt = (x.get("total_retractions") or 0) * pf
-            save[sm] = save.get(sm, 0.0) + q + rt
-            crit_q, crit_r, n_crit = crit_q + q, crit_r + rt, n_crit + 1
-    lo = [max(1e-6, spans[sm] - save.get(sm, 0.0)) for sm in spans]
+    # gain 2 upper bound: wall / time the server had work outstanding. Reordering requests
+    # (any priority rule) can only fill time when no request is outstanding; it cannot shorten
+    # time the server is already working, assuming per-request cost is unchanged (changes to
+    # batching or cache hits from reordering are gain 3, not counted here).
+    if ph["item"].get("layout", "sequential") == "sequential":
+        windows = [(min(x["m_start"] for x in b.steps[sm]), max(x["m_end"] for x in b.steps[sm]),
+                    [sm]) for sm in sims if b.steps.get(sm)]
+    else:
+        windows = [(min(x["m_start"] for x in st_all), max(x["m_end"] for x in st_all), sims)
+                   ] if st_all else []
+    span_s = busy_s = 0.0
+    for a0, a1, sms in windows:
+        iv = [(max(a0, c["m_up_send"]), min(a1, c["m_up_recv"])) for sm in sms
+              for c in b.calls.get(sm, []) if c.get("m_up_send") and c.get("m_up_recv")]
+        span_s += a1 - a0
+        busy_s += union_len(iv)
     out["gain2_bound"] = {
-        "upper_bound": (r(max(spans.values()) / max(lo), 3)
-                        if spans and lo and n_crit and not n_untimed else None),
-        "critical_requests": n_crit, "critical_without_sched_times": n_untimed, "critical_queue_s": r(crit_q, 2),
-        "critical_retraction_s": r(crit_r, 2)}
+        "upper_bound": r(span_s / busy_s, 3) if busy_s else None,
+        "method": "wall / server-busy time (union of outstanding requests)",
+        "span_s": r(span_s, 2), "busy_s": r(busy_s, 2), "idle_s": r(span_s - busy_s, 2),
+        "idle_frac": r((span_s - busy_s) / span_s) if span_s else None}
     out["_sim_wall"] = spans
     out["_prompts"] = {s: {(c["agent"], c["step"], c.get("call")): prompt_sha(c)
                            for c in b.calls.get(s, []) if c["kind"] == "call" and c.get("request")}

@@ -159,6 +159,13 @@ change with size. Plans read `$PROFILES_DIR/profiles_<n>.csv`; `job.sh` needs `P
   floor per branch: concurrent branches run in their own processes, so it does not grow with K while cores last
   (12 client cores on the `gpu` job). The big world's client binds if the A100's step time for one branch is
   near this floor.
+- **Timing pilots on the A100 (2026-11-01).** 56900853 measured the NFS home, not the GPU: OASIS's sqlite commits
+  took 0.1–0.3 s per platform action and forward passes filled 21–40% of arm walls. With the DBs on node-local
+  disk (56915450) they fill 77–96%, arm walls fell 2–4×, and deterministic mode costs 1.5–1.7× over normal
+  (prefill 1.4×, decode 2.3×). Start-up was then 54% of the job: ~5 min of imports before the first server logged,
+  ~200 s per later server, ~47 s per client launch, all from the NFS envs and HF cache. `pack_stage.sh` unpacks
+  packed copies to node-local disk at job start; `stage_check.sh` times it. `analyze.py` reads sglang.log stamps in
+  the node's time zone (they are naive local time; read in UTC every event fell outside its arm).
 - **Size.** Proposed to Michelle with its fairshare cost once the 30- and 111-agent timing pilots give seconds
   per branch-step; the persona set (1500) covers up to 1500 agents.
 
@@ -181,6 +188,7 @@ hook records it per scheduling decision.
 | `replay_check.py`, `render_check.py`, `spec_cost.py` | Offline checks: action-log replay (R1.3), byte-exact prompt rendering and prompt anatomy (R2.5), speculation CPU cost (R4.6). |
 | `analyze.py` | Per-arm summary, gain_1 and the same-work check → `summary.json`. |
 | `job.sh`, `setup_client_env.sh` | Cannon wrappers: run one plan, and build the client env. |
+| `pack_stage.sh`, `stage_check.sh` | Pack the envs and model weights once (netscratch); unpack them to node-local disk in `job.sh` (NFS fallback, recorded in `stage.jsonl`); time staged vs NFS imports and server start-up. |
 
 ## Requirement map
 
@@ -241,9 +249,14 @@ hook records it per scheduling decision.
 5. **Barrier priority: deferred (Michelle, 2026-11-01).** The admission-time rule (1000 − calls in flight) gives a
    new branch's first requests the highest priority, so they can preempt another branch's stragglers; the `prio`
    arms are removed from every plan (the proxy code stays, unused). `analyze.py` gives instead an offline upper
-   bound on gain 2 per world size and K (`gain2_upper_bound_by_world_K`): per branch-step the last-finishing
-   request's queue time plus re-prefill after retractions, bound = max_b T_b / max_b (T_b − E_b). A real rule
-   (static oldest-step-first, or dynamic calls-left) gets built only if the bound is worth it.
+   bound on gain 2 per world size and K (`gain2_upper_bound_by_world_K`): arm wall / time the server had a
+   request outstanding, since no ordering can shorten time the server is already busy. A real rule
+   (static oldest-step-first, or dynamic calls-left) gets built only if the bound is worth it. (2026-11-01:
+   replaced the first version, max_b T_b / max_b (T_b − E_b) with the last request's queue time as E_b, which
+   gave 1.08–1.44 on timing pilot 56915450 and exceeded 1 even at K = 1, where no reordering can help. The
+   new bound there: 1.03–1.08 for concurrent arms, 1.06–1.29 for isolated ones, which is client time.)
+   The sharing bound was also fixed the same day (per-agent and character-based, it was exceeded by the
+   realised hits); it is now in tokens over all earlier prompts, and realised hits reach 99% of it at fcfs.
 
 ## Before the first real job
 
