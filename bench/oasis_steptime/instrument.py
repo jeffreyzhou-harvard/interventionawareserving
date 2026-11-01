@@ -283,6 +283,9 @@ class Telemetry:
         async def receive_from():
             message_id, data = await recv()
             agent_id, message, action = data
+            # OASIS sends quote_post as the ActionType itself, every other action as its value;
+            # log the value, so the log reads "quote_post" and replay_check can dispatch it
+            action = getattr(action, "value", action)
             self.platform_seq += 1
             self.inflight_action = {"seq": self.platform_seq, "step": self.step,
                                     "agent": agent_id, "action": action, "args": message,
