@@ -104,9 +104,11 @@ def main():
     rid = r1.get("id")
     hit = [x for x in recs if x.get("id") == rid or rid and rid in str(x.get("request_parameters"))]
     keys = sorted(hit[0].keys()) if hit else []
-    res["rid_in_export"] = {"ok": bool(hit), "rid": rid, "n_export_records": len(recs),
+    res["rid_in_export"] = {"ok": bool(hit) and bool(hit[0].get("forward_entry_time")), "rid": rid, "n_export_records": len(recs),
                             "fields": keys,
-                            "time_stats": all(k in keys for k in ("queue_time",
+                            # forward_entry_time, not queue_time: stock 0.5.10 exports
+                            # queue_time 0.0 with the scheduler times lost (sglang_hooks)
+                            "time_stats": all(k in keys for k in ("forward_entry_time",
                                                                   "request_received_ts"))}
 
     log = open(os.path.join(a.block_dir, "sglang.log"), errors="replace").read()

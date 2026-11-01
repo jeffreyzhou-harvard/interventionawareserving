@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import random
+import shutil
 import time
 
 os.makedirs("log", exist_ok=True)  # OASIS writes ./log/*.log at import
@@ -59,6 +60,8 @@ def parse_args():
     p.add_argument("--temperature", type=float, default=0.7)
     p.add_argument("--timeout", type=float, default=3600.0)
     p.add_argument("--start-gate", help="dir: write <sim>.ready once built, then wait for go")
+    p.add_argument("--local-dir",
+                   help="node-local dir for the sim DB and DB snapshots, copied to --out at the end")
     p.add_argument("--out", required=True)
     return p.parse_args()
 
@@ -91,7 +94,7 @@ async def main(a):
         a.out, ids, apply_order=a.apply_order, rng_mode=a.rng, rng_key=a.rng_key,
         world_seed=a.world_seed, log_rng=a.log_rng, db_snapshots=a.db_snapshots,
         log_contexts=a.log_contexts or a.preprefill != "off", preprefill_steps=pre,
-        proxy_base=a.url,
+        proxy_base=a.url, db_root=a.local_dir,
         channel=a.channel or ("event" if a.apply_order == "fixed" else "poll"))
     model = ModelFactory.create(
         model_platform=ModelPlatformType.OPENAI_COMPATIBLE_MODEL, model_type=a.model,
@@ -99,8 +102,12 @@ async def main(a):
         timeout=a.timeout, max_retries=0)  # X0.2: no silent retries
     model._async_client = tele.model_client(a.url + "/v1", a.sim, a.timeout)
 
-    os.makedirs(os.path.join(a.out, "db"), exist_ok=True)
-    db = os.path.join(a.out, "db", f"{a.sim}.db")
+    # OASIS commits to sqlite on every platform action; on Cannon's NFS home each commit took
+    # 0.1-0.3 s (w30 timing pilot, job 56900853: about 12 s of platform time per 30-agent step),
+    # so the sim DB lives on node-local disk and is copied to --out after the last step
+    db_dir = os.path.join(a.local_dir or a.out, "db")
+    os.makedirs(db_dir, exist_ok=True)
+    db = os.path.join(db_dir, f"{a.sim}.db")
     if os.path.exists(db):
         os.remove(db)
     if a.mode == "branch":
@@ -165,6 +172,12 @@ async def main(a):
             "warmup_sim": a.sim})
     await env.close()
     tele.close()
+    if a.local_dir:  # outside every timing: after the last step and the snapshot
+        os.makedirs(os.path.join(a.out, "db"), exist_ok=True)
+        shutil.copy(db, os.path.join(a.out, "db", f"{a.sim}.db"))
+        snaps = os.path.join(a.local_dir, "db_snaps", a.sim)
+        if os.path.isdir(snaps):
+            shutil.copytree(snaps, os.path.join(a.out, "db_snaps", a.sim), dirs_exist_ok=True)
 
 
 if __name__ == "__main__":

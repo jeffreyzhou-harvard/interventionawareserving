@@ -8,6 +8,12 @@ Chat completions
   seed keyed on (world seed, RNG key, agent, step, call) unless the request has one, and a
   request id `rid` that SGLang echoes in its per-request metrics export, so client, proxy and
   server records join.
+- Tool-call ids: SGLang makes each one random (`call_<uuid>`), ignoring the seed, and OASIS
+  writes it into the agent's history, so every later prompt would differ between runs of the
+  same branch (seen in the w30 timing pilot, job 56900853: step t*+1 identical, t*+2 not one
+  prompt alike) and cross-branch prefixes would stop matching. Keyed calls get the id
+  `call_` + sha256(RNG key, agent, step, call, index)[:24] instead; the upstream ids are kept
+  in the record (`upstream_tool_call_ids`).
 - --priority barrier: sets `priority` = 1000 - (this sim's calls in flight when the request
   arrives), so a branch near its barrier (few calls left) is served first (X1.5). Needs
   SGLang --enable-priority-scheduling.
@@ -55,6 +61,25 @@ def parse_args():
 
 def mono():
     return time.monotonic()
+
+
+def tool_call_id(rng_key, agent, step, call, j):
+    h = hashlib.sha256(json.dumps([rng_key, agent, step, call, j]).encode()).hexdigest()
+    return f"call_{h[:24]}"
+
+
+def rekey_tool_calls(out, s):
+    """The response with deterministic tool-call ids, and the upstream ids it replaced."""
+    try:
+        resp = json.loads(out)
+    except ValueError:
+        return out, None
+    old = []
+    for ch in resp.get("choices") or []:
+        for j, tc in enumerate((ch.get("message") or {}).get("tool_calls") or []):
+            old.append(tc.get("id"))
+            tc["id"] = tool_call_id(json.loads(s["rng_key"]), s["agent"], s["step"], s["call"], j)
+    return (json.dumps(resp).encode(), old) if old else (out, None)
 
 
 def call_seed(rng_key, agent, step, call):
@@ -132,8 +157,11 @@ class Proxy:
                 "POST", "/v1/chat/completions", json.dumps(req).encode())
         finally:
             self.inflight[s["sim"]] -= 1
+        upstream_ids = None
+        if status == 200 and s["kind"] == "call" and s["rng_key"] is not None:
+            out, upstream_ids = rekey_tool_calls(out, s)
         self.record(s, seq, req, status, out, m_in, wall_in, t_send, t_recv, n_inflight,
-                    request.headers.get("x-stainless-retry-count"))
+                    request.headers.get("x-stainless-retry-count"), upstream_ids)
         return web.Response(body=out, status=status, content_type="application/json")
 
     async def preprefill(self, request):
@@ -155,7 +183,7 @@ class Proxy:
         return web.json_response({"ok": status == 200})
 
     def record(self, s, seq, req, status, out, m_in, wall_in, t_send, t_recv, n_inflight,
-               retry):
+               retry, upstream_ids=None):
         try:
             resp = json.loads(out)
         except ValueError:
@@ -167,6 +195,7 @@ class Proxy:
                "m_in": m_in, "wall_in": wall_in, "m_up_send": t_send, "m_up_recv": t_recv,
                "m_out": mono(), "retry_count": retry, "status": status,
                "reasoning": msg.get("reasoning_content"), "usage": resp.get("usage"),
+               "upstream_tool_call_ids": upstream_ids,
                "request": req, "response": resp}
         f = self.sink(s["sim"])
         f.write(json.dumps(rec) + "\n")

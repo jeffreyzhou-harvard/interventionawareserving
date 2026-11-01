@@ -95,7 +95,7 @@ Per agent and step, on one monotonic clock shared by driver, proxy and server (s
 - **Event-loop lag**: a 10 ms ticker recording its lateness. Everything (all agents, 100 ms polling, synchronous
   sqlite, DEBUG logging of every observation) runs on one asyncio loop.
 - **Server-side times [changed 2026-11-01, verified]**: `--export-metrics-to-file` gives received, queue,
-  prefill-finished and finished times per request; time to first token is not reported for non-streaming calls.
+  prefill-finished and finished times per request. Stock 0.5.10 loses the scheduler's queue, forward-entry and prefill times on the way to the export (they cross the detokenizer, whose copy re-pickles as empty; timing pilot 56900853 had queue_time 0.0 throughout), so `sglang_hooks/sitecustomize.py` restores them [corrected 2026-11-01, verified on Cannon]. Time to first token is not reported for non-streaming calls.
 
 ### R4. Server capacity and the cost of extra requests
 

@@ -270,6 +270,7 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
     # server
     ev = [e for e in b.log_events if w0 <= e[0] <= w1]
     exp = [b.export[c["rid"]] for c in calls if c.get("rid") in b.export]
+    timed = [x for x in exp if has_sched_times(x)]
     pol = {}
     for p in b.policy:
         if w0 <= p["wall"] <= w1:
@@ -280,10 +281,10 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
         "retractions": sum(e[2] or 0 for e in ev if e[1] == "retract"),
         "decode_iters": sum(1 for e in ev if e[1] == "decode"),
         "prefill_iters": sum(1 for e in ev if e[1] == "prefill"),
-        "export_joined": len(exp),
-        "queue_time_p50_s": r(pct([x.get("queue_time") for x in exp], 0.5)),
-        "queue_time_p90_s": r(pct([x.get("queue_time") for x in exp], 0.9)),
-        "inference_time_p50_s": r(pct([x.get("inference_time") for x in exp], 0.5)),
+        "export_joined": len(exp), "export_with_sched_times": len(timed),
+        "queue_time_p50_s": r(pct([x.get("queue_time") for x in timed], 0.5)),
+        "queue_time_p90_s": r(pct([x.get("queue_time") for x in timed], 0.9)),
+        "inference_time_p50_s": r(pct([x.get("inference_time") for x in timed], 0.5)),
         "requests_retracted": sum(1 for x in exp if (x.get("total_retractions") or 0) > 0),
         "policy_applied": pol or None}
 
@@ -382,7 +383,7 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
     out["speculation"] = spec
 
     # gain 2 upper bound: critical (last-finishing) request per branch-step
-    save, crit_q, crit_r, n_crit = {}, 0.0, 0.0, 0
+    save, crit_q, crit_r, n_crit, n_untimed = {}, 0.0, 0.0, 0, 0
     for sm in sims:
         cs = [c for c in b.calls.get(sm, []) if c["kind"] == "call"]
         for st in b.steps.get(sm, []):
@@ -393,6 +394,9 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
             x = b.export.get(last.get("rid"))
             if not x:
                 continue
+            if not has_sched_times(x):
+                n_untimed += 1
+                continue
             q = x.get("queue_time") or 0.0
             pf = max(0.0, (x.get("prefill_finished_time") or 0) - (x.get("forward_entry_time") or 0))
             rt = (x.get("total_retractions") or 0) * pf
@@ -400,14 +404,23 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
             crit_q, crit_r, n_crit = crit_q + q, crit_r + rt, n_crit + 1
     lo = [max(1e-6, spans[sm] - save.get(sm, 0.0)) for sm in spans]
     out["gain2_bound"] = {
-        "upper_bound": r(max(spans.values()) / max(lo), 3) if spans and lo else None,
-        "critical_requests": n_crit, "critical_queue_s": r(crit_q, 2),
+        "upper_bound": (r(max(spans.values()) / max(lo), 3)
+                        if spans and lo and n_crit and not n_untimed else None),
+        "critical_requests": n_crit, "critical_without_sched_times": n_untimed, "critical_queue_s": r(crit_q, 2),
         "critical_retraction_s": r(crit_r, 2)}
     out["_sim_wall"] = spans
     out["_prompts"] = {s: {(c["agent"], c["step"], c.get("call")): prompt_sha(c)
                            for c in b.calls.get(s, []) if c["kind"] == "call" and c.get("request")}
                        for s in sims}
     return out
+
+
+def has_sched_times(x):
+    """Export record carries the scheduler's per-request times. Runs before the
+    sglang_hooks time-stats patch (e.g. timing pilot 56900853) lost them between the
+    detokenizer and the tokenizer: queue_time 0.0, no forward_entry_time, and inference_time
+    equal to the finish timestamp. Such records must not count as zero queueing."""
+    return bool(x.get("forward_entry_time"))
 
 
 def same_work(arms):

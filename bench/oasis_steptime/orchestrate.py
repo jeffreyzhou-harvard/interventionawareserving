@@ -289,6 +289,8 @@ class Runner:
                 cmd += ["--rng-key", spec["rng_key"]]
             if mode == "branch":
                 cmd += ["--snapshot", self.snap_dir(world)]
+        if os.environ.get("MW_LOCAL_DIR"):  # job.sh: node-local disk for the sim DBs
+            cmd += ["--local-dir", os.path.join(os.environ["MW_LOCAL_DIR"], os.path.basename(bdir))]
         for k, v in c.items():
             if v is True:
                 cmd.append(f"--{k}")

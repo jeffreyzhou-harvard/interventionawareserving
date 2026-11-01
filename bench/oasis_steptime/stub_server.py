@@ -15,6 +15,7 @@ import os
 import random
 import re
 import time
+import uuid
 from datetime import datetime
 
 from aiohttp import web
@@ -82,7 +83,8 @@ async def chat(request):
         "choices": [{"index": 0, "finish_reason": "tool_calls", "logprobs": None,
                      "message": {"role": "assistant", "content": None,
                                  "reasoning_content": None,
-                                 "tool_calls": [{"id": f"call_{pick.getrandbits(32):x}",
+                                 # random like SGLang's (call_<uuid>), not from the seed
+                                 "tool_calls": [{"id": f"call_{uuid.uuid4().hex[:24]}",
                                                  "type": "function",
                                                  "function": {"name": name,
                                                               "arguments": json.dumps(args)}}]}}],

@@ -183,10 +183,11 @@ class ApplyGate:
 class Telemetry:
     def __init__(self, out, ids, apply_order="stock", rng_mode="global", rng_key=None,
                  world_seed=7, log_rng=False, db_snapshots=False, log_contexts=True,
-                 preprefill_steps=(), proxy_base=None, channel="poll"):
+                 preprefill_steps=(), proxy_base=None, channel="poll", db_root=None):
         self.ids = ids  # sim, arm, repeat, branch: stamped on every record
         self.sink = Sink(out, ids["sim"])
         self.out = out
+        self.db_root = db_root or out  # where DB snapshots go (node-local disk on Cannon)
         self.gate = ApplyGate(apply_order == "fixed")
         self.apply_order, self.rng_mode = apply_order, rng_mode
         self.rng_key = rng_key if rng_key is not None else ids["branch"]
@@ -324,7 +325,7 @@ class Telemetry:
 
     def snapshot_db(self, label):
         t0 = mono()
-        d = os.path.join(self.out, "db_snaps", self.ids["sim"])
+        d = os.path.join(self.db_root, "db_snaps", self.ids["sim"])
         os.makedirs(d, exist_ok=True)
         self.platform.db.commit()
         dst = sqlite3.connect(os.path.join(d, f"{label}.db"))

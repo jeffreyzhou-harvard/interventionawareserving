@@ -127,7 +127,7 @@ measures prompt lengths per step. Every result is reported against the working-s
 - **A request id** set by the proxy that encodes those fields and is passed to SGLang (`rid`), so client, proxy and
   server records join.
 - **Server per request** (verified in 0.5.10): `--export-metrics-to-file` gives received and finished times, queue
-  time, prefill-finished time, inference time, cached tokens and retractions per request. Time to first token is not
+  time, prefill-finished time, inference time, cached tokens and retractions per request. Stock 0.5.10 loses the scheduler's queue, forward-entry and prefill times on the way to the export (they cross the detokenizer, whose copy re-pickles as empty; timing pilot 56900853 had queue_time 0.0 throughout), so `sglang_hooks/sitecustomize.py` restores them [corrected 2026-11-01, verified on Cannon]. Time to first token is not
   reported for non-streaming calls. (`--enable-request-time-stats-logging` is unused in 0.5.10's code.)
 - **Per-iteration batch log**: `--decode-log-interval 1` with millisecond timestamps, giving new and cached tokens,
   running and queued requests and token usage per scheduler iteration.

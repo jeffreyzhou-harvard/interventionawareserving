@@ -20,6 +20,11 @@ export PROFILES_DIR=$(realpath "$PROFILES_DIR")   # clients run from their block
 STAGE=$(basename "$(dirname "$PLAN")")
 RUN=outputs/pilot/${STAGE}_$(basename "$PLAN" .json)_${SLURM_JOB_ID:-local}
 mkdir -p "$RUN"
+# Sim DBs on node-local disk: OASIS commits to sqlite on every platform action, and on the NFS
+# home each commit took 0.1-0.3 s (timing pilot 56900853). run_sim.py copies each DB to $RUN.
+export MW_LOCAL_DIR=$( [ -d /scratch ] && echo /scratch || echo "${TMPDIR:-/tmp}" )/$USER/mw_${SLURM_JOB_ID:-local}
+mkdir -p "$MW_LOCAL_DIR"
+trap 'rm -rf "$MW_LOCAL_DIR"' EXIT
 
 # Toolchain for SGLang's JIT kernels (the same sm80 kernels serve the full A100) (ManyWorldSim manyworlds/smallville/cluster/sglang_env.sh,
 # BUILD_LOG 2026-09-30): ninja from the venv, gcc 12 from Lmod, CUDA 12.9 nvcc without
