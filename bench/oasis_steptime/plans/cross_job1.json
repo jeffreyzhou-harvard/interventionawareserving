@@ -1,0 +1,196 @@
+{
+ "name": "cross_job1",
+ "model": "Qwen/Qwen3-4B-Instruct-2507",
+ "server_python": "$HOME/envs/mw-smallville/bin/python",
+ "proxy_python": "$HOME/envs/mw-smallville/bin/python",
+ "client_python": "$HOME/envs/oasis-client/bin/python",
+ "profiles": "$OASIS_DIR/data/twitter_dataset/anonymous_topic_200_1h/False_Business_0.csv",
+ "steps": 8,
+ "warmup_steps": 3,
+ "worlds": {
+  "w111": {
+   "n_agents": 111,
+   "seed": 7
+  },
+  "w30": {
+   "n_agents": 30,
+   "seed": 7
+  }
+ },
+ "branches": {
+  "b1": {
+   "seed_agent": 1
+  },
+  "b2": {
+   "seed_agent": 2
+  },
+  "b3": {
+   "seed_agent": 3
+  },
+  "b4": {
+   "seed_agent": 4
+  },
+  "b5": {
+   "seed_agent": 5
+  },
+  "b6": {
+   "seed_agent": 6
+  },
+  "b7": {
+   "seed_agent": 7
+  },
+  "rep": {
+   "seed_agent": -1
+  }
+ },
+ "client": {
+  "apply-order": "fixed",
+  "rng": "keyed"
+ },
+ "cpu": {
+  "server": 2,
+  "proxy": 1
+ },
+ "server": {
+  "attention-backend": "triton",
+  "mem-fraction-static": 0.88,
+  "context-length": 32768,
+  "chunked-prefill-size": 4096,
+  "cuda-graph-max-bs": 64,
+  "tool-call-parser": "qwen25",
+  "random-seed": 0,
+  "enable-metrics": true,
+  "enable-cache-report": true,
+  "decode-log-interval": 1,
+  "schedule-policy": "fcfs"
+ },
+ "deadline_margin_s": 900,
+ "blocks": [
+  {
+   "id": "fcfs",
+   "items": [
+    {
+     "do": "warmup",
+     "world": "w111"
+    },
+    {
+     "do": "arm",
+     "name": "iso",
+     "world": "w111",
+     "branches": [
+      "b1",
+      "b2",
+      "b3",
+      "rep"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4",
+     "world": "w111",
+     "branches": [
+      "b1",
+      "b2",
+      "b3",
+      "rep"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k2",
+     "world": "w111",
+     "branches": [
+      "b1",
+      "rep"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k8",
+     "world": "w111",
+     "branches": [
+      "b1",
+      "b2",
+      "b3",
+      "b4",
+      "b5",
+      "b6",
+      "b7",
+      "rep"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "iso_rest",
+     "world": "w111",
+     "branches": [
+      "b4",
+      "b5",
+      "b6",
+      "b7"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "seq_noflush",
+     "world": "w111",
+     "branches": [
+      "b1",
+      "b2",
+      "b3",
+      "rep"
+     ],
+     "layout": "sequential",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "k4",
+     "world": "w111",
+     "branches": [
+      "b1",
+      "b2",
+      "b3",
+      "rep"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 1
+    },
+    {
+     "do": "arm",
+     "name": "iso",
+     "world": "w111",
+     "branches": [
+      "b1",
+      "b2",
+      "b3",
+      "rep"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 1
+    },
+    {
+     "do": "calibrate"
+    }
+   ]
+  }
+ ]
+}

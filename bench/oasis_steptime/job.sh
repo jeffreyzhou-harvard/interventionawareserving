@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Cannon GPU job (one gpu_test MIG 3g.20gb slice): runs one pilot plan with orchestrate.py.
+# Plans (make_plans.py): timing_pilot (run first), cross_job1, cross_job2, speculation.
+#
+# Needs setup_client_env.sh first. Run from the repo root, e.g.:
+#   FAS_NODEPS=1 FAS_EXEMPT_ONLY=1 fas gpu env GIT_REV=$(git rev-parse HEAD) \
+#       bash bench/oasis_steptime/job.sh bench/oasis_steptime/plans/timing_pilot.json
+# Request 7 cores (gpu_test allows under 8 per MIG slice): 2 for SGLang, 1 for the proxy,
+# the rest for the OASIS clients (plan "cpu").
+set -euo pipefail
+PLAN=${1:?usage: job.sh PLAN.json}
+HERE=bench/oasis_steptime
+ENV=${ENV:-$HOME/envs/mw-smallville}          # sglang 0.5.10.post1, torch 2.9.1+cu128, aiohttp
+export OASIS_DIR=${OASIS_DIR:-$HOME/src/oasis-ca8caa5}
+RUN=outputs/pilot/$(basename "$PLAN" .json)_${SLURM_JOB_ID:-local}
+mkdir -p "$RUN"
+
+# Toolchain for SGLang's JIT kernels (ManyWorldSim manyworlds/smallville/cluster/sglang_env.sh,
+# BUILD_LOG 2026-09-30): ninja from the venv, gcc 12 from Lmod, CUDA 12.9 nvcc without
+# `module load cuda`, kernel caches shared with ManyWorldSim's runs of the same SGLang.
+export PATH="$ENV/bin:$PATH"
+set +u; source /etc/profile.d/lmod.sh 2>/dev/null || true; module load gcc/12.2.0-fasrc01; set -u
+export CC=$(command -v gcc) CXX=$(command -v g++)
+export CUDA_HOME=/n/sw/helmod-rocky8/apps/Core/cuda/12.9.1-fasrc01/cuda
+export PATH="$PATH:$CUDA_HOME/bin"
+C=$HOME/.cache/mw-smallville
+export TVM_FFI_CACHE_DIR=$C/tvm-ffi TRITON_CACHE_DIR=$C/triton TORCHINDUCTOR_CACHE_DIR=$C/inductor
+export MAX_JOBS=${SLURM_CPUS_PER_TASK:-4} HF_HUB_OFFLINE=1
+
+# Time left in the allocation, so orchestrate.py drops items that would not finish.
+DEADLINE=""
+if [ -n "${SLURM_JOB_ID:-}" ]; then
+  left=$(squeue -h -j "$SLURM_JOB_ID" -o %L 2>/dev/null || true)   # [D-]HH:MM:SS or MM:SS
+  DEADLINE=$(python3 -c "
+import sys; s = sys.argv[1].strip()
+d, _, s = s.rpartition('-'); p = [int(x) for x in s.split(':')]
+while len(p) < 3: p.insert(0, 0)
+print(int(d or 0) * 86400 + p[0] * 3600 + p[1] * 60 + p[2])" "$left" 2>/dev/null || true)
+fi
+echo "[job] plan $PLAN -> $RUN, deadline ${DEADLINE:-none} s"
+"$ENV/bin/python" "$HERE/orchestrate.py" --plan "$PLAN" --out "$RUN" \
+  ${DEADLINE:+--deadline-s "$DEADLINE"}
+
+echo "[job] compressing per-call records"
+find "$RUN" \( -path "*/calls/*.jsonl" -o -path "*/contexts/*.jsonl" \
+  -o -path "*/platform_actions/*.jsonl" -o -path "*/server_requests/*" \) -type f \
+  ! -name "*.gz" -exec gzip -f {} +
+du -sh "$RUN"
+echo "[job] done"
