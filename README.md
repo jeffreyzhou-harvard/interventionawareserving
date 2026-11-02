@@ -66,11 +66,14 @@ the vendored engine is mounted over it, so engine edits need no rebuild.
 modal run scripts/modal_run.py --smoke        # pull the image, import the engine, parse the configs
 modal run scripts/modal_run.py                # plain + SIBLING phases, Track A analysis, equality report
 modal run scripts/modal_run.py --agents 10 --steps 2 --phases plain
+modal run --detach scripts/modal_run.py --run-id suite7 --policy prefix,ngram   # both draft policies, one container
 IASERVE_MODAL_GPU=A100-40GB modal run scripts/modal_run.py --num-steps 8 --policy ngram
 ```
 
 Results are copied back to `runs/modal/<run_id>/` (`suite.json` is the cross-run report; see the
-docstring of `scripts/modal_run.py` for the phases and runs).
+docstring of `scripts/modal_run.py` for the phases and runs). Use `--detach`: a killed local client
+otherwise stops the remote app. Re-running with the same `--run-id` resumes a suite. Compare timings
+within one suite only; the same run differs by up to 19% between L4 containers.
 
 ## How the pieces fit
 
@@ -87,15 +90,17 @@ docstring of `scripts/modal_run.py` for the phases and runs).
 
 ## Status
 
-- Engine: SIBLING runs end to end on a GPU (Modal L4, `scripts/modal_run.py`): lineage pushed,
-  drafts proposed, 91% of them accepted, no crashes. CUDA graphs stay disabled for SIBLING until
-  `CudaGraphRunner` learns to capture verify batches for it. Two fork crashes were fixed on the
-  way (`engine/UPSTREAM.md`).
+- Engine: SIBLING runs end to end on a GPU (Modal L4, `scripts/modal_run.py`) with both draft
+  policies. Prefix drafts: 91% accepted but only 14% fewer request-forwards. N-gram drafts: 63%
+  accepted, 30% fewer request-forwards, 12.5% less wall time than the same server without drafts.
+  CUDA graphs stay disabled for SIBLING until `CudaGraphRunner` learns to capture verify batches
+  for it. Two fork crashes were fixed on the way (`engine/UPSTREAM.md`).
 - Greedy decoding is **not reproducible** on this engine version: 89-93% of 96-token outputs
   differ between runs of the same workload (batch composition changes bf16 numerics). SIBLING
   sits inside that noise floor; exact-equality claims need deterministic inference first.
-- Track A on the toy world (two replicates) triggers the pre-registered pivot: changed-input
-  agents accept 0.08-0.34 prefix drafts per forward (threshold 3); the n-gram proposer is the
-  column still worth pursuing. Details and the comparison table: `docs/plan.md`.
+- Track A on the toy world (three replicates) triggers the pre-registered pivot: changed-input
+  agents accept 0.08-0.34 prefix drafts per forward (threshold 3). The n-gram proposer's oracle
+  (27-34% fewer forwards) is confirmed by the live run above. Details and the comparison tables:
+  `docs/plan.md`.
 - Scheduler policy exists as pure functions; the runner implements donor-first ordering only.
 - ScaleSim's own experiment scripts are not in the public repo; see `docs/upstream_request.md`.

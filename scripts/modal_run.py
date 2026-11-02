@@ -4,6 +4,7 @@
     modal run scripts/modal_run.py --smoke                  # pull the image, import the engine, parse configs
     modal run scripts/modal_run.py                          # full suite: plain phase, Track A, SIBLING phase
     modal run scripts/modal_run.py --agents 10 --steps 2 --phases plain
+    modal run --detach scripts/modal_run.py --run-id suite7 --policy prefix,ngram   # one SIBLING phase per policy
     IASERVE_MODAL_GPU=A100-40GB modal run scripts/modal_run.py --num-steps 8 --policy ngram
 
 Results land in the Modal volume ``iaserve-runs`` under ``<run_id>/`` and are copied back to
@@ -14,12 +15,15 @@ logs.
 Phases (each launches the engine once with a config from ``configs/server``):
 
 * ``plain``    target-only server. Runs: ``plain_seq`` (reference outputs, Track A donor and
-               receiver logs), ``plain_seq_c4`` (same workload at concurrency 4, the batch-composition
-               noise floor for output equality), ``plain_sdf`` and ``plain_sdf_exact_cache``
-               (step-donor-first scheduling without / with the client-side exact cache).
-* ``sibling``  ``--speculative-algorithm SIBLING``. Runs: ``sibling_nolineage_seq`` (no drafts: the
-               verify path alone must reproduce the reference), ``sibling_lineage_seq`` (branches 1..n
-               draft from branch 0 after it finishes) and ``sibling_lineage_sdf`` (donor-first per step).
+               receiver logs), ``plain_seq_rep`` (identical replicate: timing and output noise floor),
+               ``plain_seq_c4`` (same workload at concurrency 4, the batch-composition noise floor
+               for output equality), ``plain_sdf`` and ``plain_sdf_exact_cache`` (step-donor-first
+               scheduling without / with the client-side exact cache).
+* ``sibling``  ``--speculative-algorithm SIBLING``, one phase per ``--policy`` entry (named
+               ``sibling`` for a single policy, ``sibling_<policy>`` for several). Runs:
+               ``<tag>_nolineage_seq`` (no drafts: the verify path alone must reproduce the reference),
+               ``<tag>_lineage_seq`` (branches 1..n draft from branch 0 after it finishes) and its
+               replicate ``<tag>_lineage_seq_rep``, and ``<tag>_lineage_sdf`` (donor-first per step).
 
 Every run is compared to the reference run's outputs per (branch, agent, step).
 
@@ -102,6 +106,9 @@ def build_plan(
     unknown = set(phases) - {"plain", "sibling"}
     if unknown:
         raise SystemExit(f"unknown phases {sorted(unknown)}; choose from plain,sibling")
+    policies = [p.strip() for p in policy.split(",") if p.strip()]
+    if "sibling" in phases and not policies:
+        raise SystemExit("--policy needs at least one SIBLING draft policy (prefix, position, ngram)")
     plan_phases: List[Dict[str, Any]] = []
     if "plain" in phases:
         plan_phases.append(
@@ -111,6 +118,9 @@ def build_plan(
                 "extra_args": [],
                 "runs": [
                     {"name": "plain_seq", "mode": "sequential"},
+                    # Back-to-back replicate of the reference: the timing and output-equality noise
+                    # floor under identical settings on the same server.
+                    {"name": "plain_seq_rep", "mode": "sequential"},
                     {"name": "plain_seq_c4", "mode": "sequential", "concurrency": 4},
                     {"name": "plain_sdf", "mode": "step-donor-first"},
                     {"name": "plain_sdf_exact_cache", "mode": "step-donor-first", "exact_cache": True},
@@ -119,18 +129,23 @@ def build_plan(
             }
         )
     if "sibling" in phases:
-        plan_phases.append(
-            {
-                "name": "sibling",
-                "config": SIBLING_CONFIG,
-                "extra_args": ["--speculative-num-steps", str(num_steps), "--sibling-draft-policy", policy],
-                "runs": [
-                    {"name": "sibling_nolineage_seq", "mode": "sequential", "push_lineage": False},
-                    {"name": "sibling_lineage_seq", "mode": "sequential", "push_lineage": True},
-                    {"name": "sibling_lineage_sdf", "mode": "step-donor-first", "push_lineage": True},
-                ],
-            }
-        )
+        # One server launch per draft policy, all in the same container, so the policies are
+        # compared on the same GPU instance (between-container spread on L4 was 15-20%).
+        for pol in policies:
+            tag = "sibling" if len(policies) == 1 else f"sibling_{pol}"
+            plan_phases.append(
+                {
+                    "name": tag,
+                    "config": SIBLING_CONFIG,
+                    "extra_args": ["--speculative-num-steps", str(num_steps), "--sibling-draft-policy", pol],
+                    "runs": [
+                        {"name": f"{tag}_nolineage_seq", "mode": "sequential", "push_lineage": False},
+                        {"name": f"{tag}_lineage_seq", "mode": "sequential", "push_lineage": True},
+                        {"name": f"{tag}_lineage_seq_rep", "mode": "sequential", "push_lineage": True},
+                        {"name": f"{tag}_lineage_sdf", "mode": "step-donor-first", "push_lineage": True},
+                    ],
+                }
+            )
     return {
         "run_id": run_id,
         "model": model,
@@ -301,31 +316,12 @@ class _Server:
 
 
 def _run_counts(run_out: Path, n_branches: int) -> Dict[str, Any]:
-    from iaserve.overlap.schema import read_jsonl
+    # One record per (branch, agent, step); ``duplicate_records`` > 0 means the directory still
+    # held an interrupted attempt's records (two resumed runs of suite5/suite6 did, which inflated
+    # their tok/s until the runner learned to clear a run directory before writing to it).
+    from iaserve.bench.compare import run_counts
 
-    n = 0
-    completion = prompt = cached = 0
-    latencies: List[float] = []
-    finish: Dict[str, int] = {}
-    for i in range(n_branches):
-        path = run_out / f"branch_{i}.jsonl"
-        if not path.exists():
-            continue
-        for r in read_jsonl(path):
-            n += 1
-            completion += r.completion_tokens or 0
-            prompt += r.prompt_tokens or 0
-            cached += r.cached_tokens or 0
-            latencies.append(r.latency_s)
-            finish[str(r.finish_reason)] = finish.get(str(r.finish_reason), 0) + 1
-    return {
-        "requests": n,
-        "completion_tokens": completion,
-        "prompt_tokens": prompt,
-        "cached_prompt_tokens": cached,
-        "mean_latency_s": (sum(latencies) / len(latencies)) if latencies else None,
-        "finish_reasons": finish,
-    }
+    return run_counts(run_out, n_branches)
 
 
 def _compact(summary: Dict[str, Any], run_out: Path, n_branches: int) -> Dict[str, Any]:

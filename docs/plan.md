@@ -1,6 +1,6 @@
 # Working plan
 
-Last updated 2026-11-01 (first GPU results). The proposal is in [proposal.md](proposal.md); the
+Last updated 2026-11-01 (first GPU results, both draft policies). The proposal is in [proposal.md](proposal.md); the
 engine reading that this plan relies on is in [engine_notes.md](engine_notes.md).
 
 ## Where we are
@@ -12,7 +12,10 @@ change exists (`engine/kvflow/.../speculative/sibling_*.py`) and **runs end to e
 (Modal L4, `scripts/modal_run.py`): lineage is pushed, drafts are proposed and 91% of them are
 accepted, nothing crashes. The first measurements, below, answer Track A's question for the toy
 world and surface a second problem we had not planned for: greedy decoding is not reproducible on
-this engine version, so "outputs must match" has to be judged against a noise floor.
+this engine version, so "outputs must match" has to be judged against a noise floor. The pivot the
+decision rule pointed to, n-gram drafts from the sibling branch, has also run live: 30% fewer
+request-forwards and 12.5% less wall time than the same server without drafts, in line with the
+oracle, so the gain is real but modest on this workload.
 
 ## The next-steps checklist, mapped to the repo
 
@@ -23,9 +26,9 @@ this engine version, so "outputs must match" has to be judged against a noise fl
 | Run one baseline world and three intervention worlds, controlled model and initial conditions | runner supports N branches, seeds, greedy, three modes; 2 interventions implemented (`warning_label`, `remove_post`), add a third once the platform is chosen | `iaserve/sim/run_branches.py`, `iaserve/sim/world.py` |
 | Record prompts, outputs, runtime, GPU memory for every branch | JSONL per branch + `summary.json` + nvidia-smi monitor | `iaserve/overlap/schema.py`, `iaserve/sim/gpu_monitor.py` |
 | Measure reuse beyond exact caching: accepted draft tokens, how fast overlap disappears | measured twice on the toy world (§First GPU results): identical inputs exist only at step 0; changed-input agents share a 7-14 token prefix, then 25-28% of trigrams | `iaserve/overlap/metrics.py`, `analyze.py`, `runs/modal/*/track_a` |
-| Implement cross-branch drafting and verification using only drafts already available | SIBLING worker + registry + `/v1/branches` lineage, exercised live: 4.5k drafts proposed per run, 91% accepted, 15% fewer forwards per request | `engine/kvflow/python/sglang/srt/speculative/sibling_*.py` |
+| Implement cross-branch drafting and verification using only drafts already available | SIBLING worker + registry + `/v1/branches` lineage, exercised live with both policies: prefix 4.5k drafts, 91% accepted, 14% fewer request-forwards; n-gram 13.3k drafts, 63% accepted, 30% fewer request-forwards, 12.5% less wall time | `engine/kvflow/python/sglang/srt/speculative/sibling_*.py` |
 | Add the scheduler deciding when branches generate, reuse drafts, or briefly wait | pure policy (`decide`, `schedule_tick`, `plan_order`) + `step-donor-first` mode in the runner; not yet driven by live server stats | `iaserve/sched/policy.py` |
-| Compare batching, ScaleSim, ScaleSim + exact caching, and ours on identical workloads/hardware | first table below (plain, exact cache, SIBLING with/without lineage, two schedules); ScaleSim's hierarchical-cache config not yet run | `scripts/modal_run.py`, `iaserve/bench/compare.py`, `configs/server/` |
+| Compare batching, ScaleSim, ScaleSim + exact caching, and ours on identical workloads/hardware | tables below (plain, exact cache, SIBLING with/without lineage, two schedules, two draft policies); ScaleSim's hierarchical-cache config not yet run; timings comparable within one container only | `scripts/modal_run.py`, `iaserve/bench/compare.py`, `configs/server/` |
 | Verify matching outputs and world states; report completion time, GPU-seconds, memory | implemented, but **greedy outputs are not reproducible on this engine version** (89-93% of 96-token outputs differ between two runs of the same workload); SIBLING sits inside that noise floor, which is the strongest statement possible until deterministic inference is available | `scripts/modal_run.py` (`suite.json`), `iaserve/bench/compare.py` |
 | Ask ScaleSim's authors for the experiment scripts and configs | draft written, not sent | `docs/upstream_request.md` |
 
@@ -35,7 +38,16 @@ this engine version, so "outputs must match" has to be judged against a noise fl
 Setup: Qwen2.5-1.5B-Instruct in bf16 on one L4, the toy feed world with 30 agents, 4 steps,
 three branches (`baseline`, `warning_label`, `remove_post`), 96 max tokens, greedy; 357
 requests and about 29.5k generated tokens per run. `modal run scripts/modal_run.py`; raw data in
-`runs/modal/suite4` and `runs/modal/suite5` (not committed), cross-run report in `suite.json`.
+`runs/modal/suite4`, `suite5` (prefix policy) and `suite6_ngram` (n-gram policy), not committed;
+the cross-run report is each suite's `suite.json`.
+
+Timing caveat: the suites ran in different containers, and the same run differs by up to 19%
+between L4 instances when the GPU is not saturated (plain step-donor-first 26.1 s in suite5 vs
+21.2 s in suite6 at 80-89% utilisation; the GPU-bound concurrency-4 run reproduces to 1%). The
+host, not the GPU, sets that spread, so rows are comparable within one suite only; every suite now
+also runs identical replicates (`plain_seq_rep`, `*_lineage_seq_rep`) to put a number on it.
+
+**Prefix policy (suite5).**
 
 | Configuration | wall (s) | tok/s | peak MiB | outputs differing from reference |
 | --- | --- | --- | --- | --- |
@@ -45,14 +57,42 @@ requests and about 29.5k generated tokens per run. `modal run scripts/modal_run.
 | plain server, step-donor-first + exact response cache | 20.7 | 908 | 6000 | 206 / 213 (144 cache hits) |
 | SIBLING server, no lineage (verify path, no drafts) | 41.4 | 714 | 6032 | 316 / 357 |
 | SIBLING server, lineage 1←0, 2←0, sequential | 39.8 | 737 | 6164 | 316 / 357 |
-| SIBLING server, lineage, step-donor-first (earlier suite) | 38.2 | 768 | 6388 | 322 / 357 |
+| SIBLING server, lineage, step-donor-first (resumed in a second container) | 38.9 | 764 | 6420 | 324 / 357 |
 
-SIBLING counters for the lineage runs: 4.5-4.8k draft tokens proposed, 91% accepted, 0.16-0.17
-accepted drafts per request-forward averaged over all requests (the donor branch gets none),
-69.7 verify forwards per request against 81.8 without lineage. Under step-donor-first the
-receivers run in a bigger batch than the donor and acceptance drops (2.5k drafted, 82%
-accepted, 0.08 per forward). CUDA graphs are off for SIBLING, and every request pays for a
-6-token verify chain whether or not it has a draft, which is the 714 vs 842 tok/s gap.
+SIBLING counters, prefix policy: the sequential lineage run proposed 4.5k draft tokens, 91% were
+accepted, 0.16 accepted drafts per request-forward averaged over all requests (the donor branch
+gets none), 24.9k request-forwards for 29.0k tokens against 29.2k without lineage (14% fewer).
+Under step-donor-first the receivers run in a bigger batch than the donor, their numerics shift
+and the donor's tokens stop matching earlier: 3.3k drafted, 86% accepted, 0.11 per
+request-forward, 10% fewer request-forwards. The SIBLING server without drafts ran 15% slower
+than the plain server in this container (714 vs 842 tok/s; CUDA graphs are off for SIBLING and
+every request rides a 6-token verify chain whether or not it has a draft) but level with it in
+suite6 (830 vs 810 tok/s, different containers), so that overhead needs a same-container A/B
+before it counts as a bottleneck.
+
+**N-gram policy (suite6, `--sibling-draft-policy ngram`).** The reference row came from the
+first, cancelled invocation's container; the other six rows share one container.
+
+| Configuration | wall (s) | tok/s | peak MiB | outputs differing from reference |
+| --- | --- | --- | --- | --- |
+| plain server, sequential, concurrency 32 (reference; earlier container) | 36.3 | 810 | 6012 | 0 / 357 |
+| plain server, sequential, concurrency 4 | 118.9 | 250 | 6080 | 324 / 357 |
+| plain server, step-donor-first | 21.2 | 1376 | 6052 | 320 / 357 |
+| plain server, step-donor-first + exact response cache | 17.1 | 1178 | 6000 | 213 / 227 (130 cache hits) |
+| SIBLING server, no lineage (verify path, no drafts) | 35.9 | 830 | 6050 | 328 / 357 |
+| SIBLING server, lineage 1←0, 2←0, sequential | 31.4 | 938 | 6122 | 325 / 357 |
+| SIBLING server, lineage, step-donor-first | 30.8 | 947 | 6374 | 326 / 357 |
+
+N-gram drafts are proposed three times as often as prefix drafts and accepted less often: the
+sequential lineage run proposed 13.3k draft tokens, 63% accepted, 0.41 accepted per
+request-forward, 20.7k request-forwards for 29.1k tokens, 30% fewer than the same server without
+lineage, which is what Track A's oracle predicted for this proposer (27-34%). Batch forwards fell
+only 9% (1038 vs 1140) because the donor branch gains nothing; the receiver branches ran 15-19%
+faster (11.5 to 9.3 s and 11.8 to 10.1 s) while the donor did not, for 12.5% less wall time
+overall (31.4 vs 35.9 s). Step-donor-first again loses acceptance to batch-dependent numerics
+(10.5k drafted, 50% accepted, 0.22 per request-forward, 18% fewer request-forwards) and stays
+45% slower than the plain server's step-donor-first run, whose 60-request batches it cannot match
+with 6-token verify chains and no CUDA graphs.
 
 **Finding 1: greedy decoding is not reproducible on this engine.** The same plain server, the
 same prompts, greedy: concurrency 32 vs 4 changes 331 of 357 outputs; two runs with identical
@@ -76,17 +116,25 @@ replicates:
 
 From step 1 on, every agent's input has changed (the intervention touches every feed). For that
 population prefix-aligned drafting accepts 0.08-0.34 drafts per forward against the threshold of
-3: it will not beat plain decoding, and the engine confirms it (15% fewer forwards, 3% wall-clock
-gain). The `ngram` proposer is the one column worth pursuing (27-34% fewer forwards in the oracle;
-a live run with `--policy ngram` is queued). Caveat: 96-token social posts are a high-entropy
-workload; a structured simulation platform with longer, more templated outputs could overlap more.
+3: it will not beat plain decoding, and the engine confirms it (14% fewer request-forwards, 3%
+wall-clock gain). The `ngram` proposer is the one column worth pursuing: the oracle says 27-34%
+fewer forwards and the live `--sibling-draft-policy ngram` run delivered 30% fewer
+request-forwards and 12.5% less wall time on the same server. The gain is bounded by the overlap
+the oracle measured, not by the engine, and three Track A replicates agree on it (suite4, suite5,
+suite6: changed-input n-gram reduction 27-34% every time). Caveat: 96-token social posts are a
+high-entropy workload; a structured simulation platform with longer, more templated outputs
+could overlap more.
 
 **What this changes.** Determinism first: either rebase the fork onto an SGLang release with
 `--enable-deterministic-inference`, or backport its batch-invariant kernels, before any
 "outputs match" claim or a clean acceptance measurement. Then evaluate the pivot options on the
 real platform: retrieval-style (`ngram`) sibling drafts, and KV-sharing-only via ScaleSim's
 hierarchical cache. Engine work that still pays: CUDA graphs for the verify path and not padding
-draft-less requests into verify chains (serve the donor on a plain server, open decision 2).
+draft-less requests into verify chains (serve the donor on a plain server, open decision 2); the
+n-gram run shows the receivers' forwards can be cut by 30%, so making a verify forward cost what a
+decode forward costs is what turns that into wall time. Measurement: one container per comparison
+(`modal run --detach scripts/modal_run.py --run-id <id> --policy prefix,ngram` runs both policies
+in one container with replicates).
 
 ## Tracks (independent; one person each)
 
@@ -119,8 +167,10 @@ draft-less requests into verify chains (serve the donor on a plain server, open 
    server with and without lineage sits inside the plain-vs-plain noise floor, and `sibling_stats`
    shows accepted tokens only with lineage set. A bit-exact check needs deterministic inference
    (rebase the fork or backport SGLang's batch-invariant kernels); that is now the first engine task.
-3. Instrument accepted tokens per forward (already counted) and confirm the numbers agree with
-   Track A's oracle simulation on the same logs.
+3. Instrument accepted tokens per forward (counted) and confirm the numbers agree with Track A's
+   oracle simulation on the same logs: done for the n-gram policy (live 30% fewer request-forwards
+   against the oracle's 27-34%); the prefix policy's 14% sits below its oracle because
+   nondeterminism breaks the donor's prefix earlier than the oracle's offline logs do.
 4. Then: CUDA graph capture for `TARGET_VERIFY` under SIBLING (`CudaGraphRunner` keys on
    `is_eagle()`); the batching problem (today draft-less requests ride along in the verify batch
    as 1-token chains; measure the overhead, then either split batches or cap chain length when
@@ -159,7 +209,9 @@ draft-less requests into verify chains (serve the donor on a plain server, open 
 2. **Nondeterministic greedy decoding** on SGLang `0.5.2rc1` (batch-composition-dependent
    numerics). Blocks exact-equality claims and erodes draft acceptance.
 3. **Batching**: SGLang runs a whole decode batch in one forward mode; requests without drafts
-   are padded into the verify batch (measured cost: 714 vs 842 tok/s) or must be split out.
+   are padded into the verify batch (measured cost 714 vs 842 tok/s in one container, nil in
+   another; a same-container A/B is pending) or must be split out. The donor branch gains nothing
+   from drafts, so the receivers' 15-19% speed-up dilutes to 12.5% end to end.
 4. **Engineering drag**: SGLang `0.5.2rc1` pins, LoRA-per-agent assumptions in ScaleSim's
    prefetch path, hardcoded ports, A100/H100 needed for the paper setup (a 1.5B Qwen on a 24 GB
    card is fine for development). Details in `engine_notes.md` §4.

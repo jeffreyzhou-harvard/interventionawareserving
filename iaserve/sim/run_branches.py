@@ -105,8 +105,26 @@ def _make_llm(client: ChatClient, branch_id: str, cfg: ExperimentConfig, cache: 
     return llm
 
 
+def _clear_run_outputs(out: Path) -> int:
+    """Remove a previous attempt's records from a run directory; returns the number of files removed.
+
+    ``JsonlWriter`` appends (so an interrupted run keeps what it logged), but a run directory
+    belongs to one run: restarting into a directory that still holds an interrupted attempt's
+    records would put those records in front of the new ones and inflate every per-run count.
+    """
+    removed = 0
+    for p in list(out.glob("branch_*.jsonl")) + [out / "summary.json"]:
+        if p.exists():
+            p.unlink()
+            removed += 1
+    return removed
+
+
 async def run_experiment(cfg: ExperimentConfig) -> Dict[str, Any]:
     cfg.out.mkdir(parents=True, exist_ok=True)
+    stale = _clear_run_outputs(cfg.out)
+    if stale:
+        print(f"removed {stale} file(s) left by an earlier attempt in {cfg.out}", file=sys.stderr)
     cache = ExactCache() if cfg.exact_cache else None
     logs: Dict[str, JsonlWriter] = {}
     clients: Dict[str, ChatClient] = {}

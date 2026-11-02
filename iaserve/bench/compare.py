@@ -26,9 +26,9 @@ import asyncio
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from iaserve.overlap.schema import read_jsonl
+from iaserve.overlap.schema import GenRecord, read_jsonl
 from iaserve.sim.run_branches import ExperimentConfig, run_experiment
 
 BASELINES = ("independent", "exact_cache", "sibling")
@@ -44,12 +44,51 @@ def _cfg_for(name: str, base: ExperimentConfig, out: Path) -> ExperimentConfig:
     return ExperimentConfig(**d)
 
 
-def _outputs(run_dir: Path, n_branches: int) -> Dict[tuple, str]:
-    out: Dict[tuple, str] = {}
+def run_records(run_dir: Path, n_branches: int) -> Tuple[Dict[tuple, GenRecord], int]:
+    """Latest record per (branch, agent, step) in a run directory, plus the number of raw lines.
+
+    A directory that was restarted before ``run_experiment`` cleared old files can hold an
+    interrupted attempt's records in front of the real ones; the last record per key wins and the
+    caller can report ``lines - len(records)`` duplicates.
+    """
+    out: Dict[tuple, GenRecord] = {}
+    lines = 0
     for i in range(n_branches):
-        for r in read_jsonl(run_dir / f"branch_{i}.jsonl"):
-            out[(r.branch, r.agent, r.step)] = r.output
-    return out
+        path = run_dir / f"branch_{i}.jsonl"
+        if not path.exists():
+            continue
+        for r in read_jsonl(path):
+            lines += 1
+            out[(r.branch, r.agent, r.step)] = r
+    return out, lines
+
+
+def _outputs(run_dir: Path, n_branches: int) -> Dict[tuple, str]:
+    records, _ = run_records(run_dir, n_branches)
+    return {k: r.output for k, r in records.items()}
+
+
+def run_counts(run_dir: Path, n_branches: int) -> Dict[str, Any]:
+    """Token, latency and finish-reason totals over one record per (branch, agent, step)."""
+    records, lines = run_records(run_dir, n_branches)
+    completion = prompt = cached = 0
+    latencies: List[float] = []
+    finish: Dict[str, int] = {}
+    for r in records.values():
+        completion += r.completion_tokens or 0
+        prompt += r.prompt_tokens or 0
+        cached += r.cached_tokens or 0
+        latencies.append(r.latency_s)
+        finish[str(r.finish_reason)] = finish.get(str(r.finish_reason), 0) + 1
+    return {
+        "requests": len(records),
+        "duplicate_records": lines - len(records),
+        "completion_tokens": completion,
+        "prompt_tokens": prompt,
+        "cached_prompt_tokens": cached,
+        "mean_latency_s": (sum(latencies) / len(latencies)) if latencies else None,
+        "finish_reasons": finish,
+    }
 
 
 def equality_report(ref: Dict[tuple, str], other: Dict[tuple, str]) -> Dict[str, Any]:
