@@ -23,6 +23,8 @@ from oasis import Platform  # noqa: E402
 from oasis.social_platform.channel import Channel  # noqa: E402
 from oasis.social_platform.typing import RecsysType  # noqa: E402
 
+import world  # noqa: E402,F401  applies OASIS_PATCHES, as the live run does
+
 
 async def one(src, clock, params, agents):
     tmp = tempfile.mkdtemp()

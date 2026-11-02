@@ -24,6 +24,7 @@ from oasis.social_platform.channel import Channel  # noqa: E402
 from oasis.social_platform.typing import RecsysType  # noqa: E402
 
 import instrument  # noqa: E402
+import world  # noqa: E402,F401  applies OASIS_PATCHES, as the live run does
 
 TABLES = ["user", "post", "follow", "mute", "like", "dislike", "report", "trace", "rec",
           "comment", "comment_like", "comment_dislike", "product", "chat_group",
