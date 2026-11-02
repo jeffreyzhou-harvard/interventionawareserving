@@ -23,6 +23,10 @@ Phases (each launches the engine once with a config from ``configs/server``):
 
 Every run is compared to the reference run's outputs per (branch, agent, step).
 
+A suite is resumable: re-running with the same ``--run-id`` reuses every run that already has a
+``summary.json`` on the volume (pass ``--rerun`` to redo them). If the remote call dies, the
+partial results are pulled from the volume into ``runs/modal/<run_id>/``.
+
 The image is the official SGLang release image for the fork's upstream version. The vendored
 engine is mounted at ``/repo`` and put first on ``PYTHONPATH``, so it shadows the sglang bundled
 with the image and engine edits need no image rebuild. Model weights are cached in the volume
@@ -515,6 +519,13 @@ def run_suite(plan: Dict[str, Any]) -> bytes:
                     f"lineage={cfg.push_lineage} exact_cache={cfg.exact_cache}",
                     flush=True,
                 )
+                prior = cfg.out / "summary.json"
+                if prior.exists() and not plan.get("rerun"):
+                    # Resume: an earlier invocation with this run_id already completed this run.
+                    summary = json.loads(prior.read_text())
+                    results[rname] = {"phase": pname, **_compact(summary, cfg.out, n_branches), "resumed": True}
+                    print(f"=== [{pname}] {rname} reused from an earlier invocation", flush=True)
+                    continue
                 t0 = time.time()
                 try:
                     summary = asyncio.run(run_experiment(cfg))
@@ -615,6 +626,7 @@ def main(
     model: str = MODEL,
     seed: int = 0,
     run_id: str = "",
+    rerun: bool = False,
 ) -> None:
     if smoke:
         res = smoke_check.remote()
@@ -642,15 +654,25 @@ def main(
         policy=policy,
         seed=seed,
     )
+    plan["rerun"] = rerun
     print(f"plan: {json.dumps({k: v for k, v in plan.items() if k != 'phases'})}")
     print(f"phases: {[p['name'] for p in plan['phases']]}; runs: {[r['name'] for p in plan['phases'] for r in p['runs']]}")
-    data = run_suite.remote(plan)
-
     out_root = REPO / "runs" / "modal"
     out_root.mkdir(parents=True, exist_ok=True)
+    local = out_root / run_id
+    try:
+        data = run_suite.remote(plan)
+    except Exception as e:
+        # The container was cancelled or crashed. Everything committed so far is on the volume;
+        # pull it so the partial runs are inspectable, then re-run with the same --run-id to resume.
+        import subprocess
+
+        print(f"!!! remote suite failed: {e!r}\n    pulling partial results from volume iaserve-runs/{run_id}", flush=True)
+        subprocess.run(["modal", "volume", "get", "--force", "iaserve-runs", run_id, str(out_root)], check=False)
+        print(f"partial results (if any) in {local}; resume with: modal run --detach scripts/modal_run.py --run-id {run_id}")
+        raise SystemExit(1)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
         tf.extractall(out_root, filter="data")
-    local = out_root / run_id
     suite = json.loads((local / "suite.json").read_text())
     print_suite(suite)
     print(f"\nresults copied to {local}")

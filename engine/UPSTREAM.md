@@ -46,6 +46,14 @@ Edited files:
   `TokenizedGenerateReqInput`; `UpdateBranchLineageReq`.
 - `managers/tokenizer_manager.py`: pass-through of the new fields; `update_branch_lineage`.
 - `entrypoints/http_server.py`: `POST /v1/branches`.
+- `mem_cache/radix_cache.py`, `mem_cache/lora_radix_cache.py`: `reset()` drops the agent
+  manager's per-agent "last node" references (they pointed into the old tree after
+  `flush_cache`, which the fork's own `/v1/init` triggers at startup, and the next request
+  crashed walking past the old root); the walks in `_update_agent_to_last_nodes` stop at
+  `None` and drop stale nodes; `_update_leaf_node_priority` ignores `last_node is None`.
+- `utils.py` (`configure_logger`): the fork wrote its log file to a directory hardcoded for
+  the authors' machine (`/home/yipeng/PF_back/python/logs/`), which made every launch crash
+  elsewhere. Now logs to stdout like upstream; set `SGLANG_LOG_DIR` to also get a file.
 - `entrypoints/openai/protocol.py`, `serving_chat.py`, `serving_completions.py`: the new fields
   on the OpenAI-compatible request bodies.
 

@@ -973,14 +973,17 @@ def configure_logger(server_args, prefix: str = ""):
         logging.config.dictConfig(custom_config)
         return
     format = f"[%(asctime)s{prefix}] %(levelname)s %(message)s"
-    log_dir = "/home/yipeng/PF_back/python/logs/"
-    log_filename = datetime.datetime.now().strftime("log_%Y%m%d_%H%M%S.log")
-    log_path = os.path.join(log_dir, log_filename)
-    # Write to both file and stdout
-    handlers = [
-        logging.FileHandler(log_path, encoding="utf-8"),
-        logging.StreamHandler(sys.stdout)
-    ]
+    # [iaserve] The fork wrote a log file to a directory hardcoded for its authors' machine
+    # (/home/yipeng/PF_back/python/logs/), which crashes the launch anywhere else. Log to
+    # stdout like upstream SGLang; if SGLANG_LOG_DIR is set, also write a timestamped file there.
+    handlers = [logging.StreamHandler(sys.stdout)]
+    log_dir = os.getenv("SGLANG_LOG_DIR")
+    if log_dir:
+        os.makedirs(log_dir, exist_ok=True)
+        log_filename = datetime.datetime.now().strftime("log_%Y%m%d_%H%M%S.log")
+        handlers.insert(
+            0, logging.FileHandler(os.path.join(log_dir, log_filename), encoding="utf-8")
+        )
     logging.basicConfig(
         level=getattr(logging, server_args.log_level.upper()),
         format=format,

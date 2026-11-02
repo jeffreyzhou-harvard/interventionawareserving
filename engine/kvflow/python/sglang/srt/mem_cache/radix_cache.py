@@ -222,6 +222,17 @@ class RadixCache(BasePrefixCache):
         self.evictable_size_ = 0
         self.protected_size_ = 0
         self._record_all_cleared_event()
+        self._forget_agent_nodes()
+
+    def _forget_agent_nodes(self):
+        """[iaserve] Drop the agent manager's node references after a reset.
+
+        They point into the old tree (flush_cache runs at startup via the fork's /v1/init and
+        before every experiment run), and walking up from them crashed the scheduler.
+        """
+        am = getattr(self, "agent_manager", None)
+        if am is not None and hasattr(am, "agent_to_last_nodes"):
+            am.agent_to_last_nodes.clear()
 
     def match_prefix(self, key: List[int], **kwargs) -> MatchResult:
         """Find the matching prefix from the radix tree.
@@ -638,28 +649,39 @@ class RadixCache(BasePrefixCache):
             self.agent_manager.agent_to_last_nodes[agent_id] = set()
             
         current_last_nodes = self.agent_manager.agent_to_last_nodes[agent_id]
+        if last_node is None:  # [iaserve] e.g. a retracted request; nothing to record
+            return
+        # [iaserve] Walks stop at None as well as at the root. A node recorded before a
+        # flush_cache() belongs to a tree whose root is gone; walking past that old root crashed
+        # the scheduler on the first request after the fork's own /v1/init flush at startup.
         n = last_node
-        # if(n == self.root_node):
-        #     print("damn here's the bug")
-        while n != self.root_node:
+        while n is not None and n != self.root_node:
             if n in current_last_nodes and n != last_node:
                 current_last_nodes.remove(n)
                 break
             n = n.parent
         should_add = True
-        for n in current_last_nodes:
-            while n != self.root_node:
+        stale = []
+        for m in current_last_nodes:
+            n = m
+            while n is not None and n != self.root_node:
                 if n == last_node:
                     should_add = False
                     break
                 n = n.parent
+            if n is None:
+                stale.append(m)
             if not should_add:
                 break
+        for m in stale:
+            current_last_nodes.discard(m)
         if should_add:
             current_last_nodes.add(last_node)
 
     def _update_leaf_node_priority(self, req: Req, last_node: TreeNode):
         agent_id = req.agent_id
+        if last_node is None:  # [iaserve] e.g. a retracted request; nothing to record
+            return
         self._update_agent_to_last_nodes(req, last_node)
         n = last_node
         if agent_id not in n.agents:
