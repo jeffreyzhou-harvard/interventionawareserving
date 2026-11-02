@@ -87,8 +87,15 @@ docstring of `scripts/modal_run.py` for the phases and runs).
 
 ## Status
 
-- Engine: SIBLING skeleton imports and is unit tested on CPU; **not yet run on a GPU**. CUDA
-  graphs are disabled for SIBLING until `CudaGraphRunner` learns to capture verify batches for it.
-- Track A tooling complete for the toy world; the real simulator is an open decision.
+- Engine: SIBLING runs end to end on a GPU (Modal L4, `scripts/modal_run.py`): lineage pushed,
+  drafts proposed, 91% of them accepted, no crashes. CUDA graphs stay disabled for SIBLING until
+  `CudaGraphRunner` learns to capture verify batches for it. Two fork crashes were fixed on the
+  way (`engine/UPSTREAM.md`).
+- Greedy decoding is **not reproducible** on this engine version: 89-93% of 96-token outputs
+  differ between runs of the same workload (batch composition changes bf16 numerics). SIBLING
+  sits inside that noise floor; exact-equality claims need deterministic inference first.
+- Track A on the toy world (two replicates) triggers the pre-registered pivot: changed-input
+  agents accept 0.08-0.34 prefix drafts per forward (threshold 3); the n-gram proposer is the
+  column still worth pursuing. Details and the comparison table: `docs/plan.md`.
 - Scheduler policy exists as pure functions; the runner implements donor-first ordering only.
 - ScaleSim's own experiment scripts are not in the public repo; see `docs/upstream_request.md`.

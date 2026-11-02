@@ -497,6 +497,19 @@ def run_suite(plan: Dict[str, Any]) -> bytes:
                 )
             }
             hf_cache.commit()
+            # Warm the server before anything is timed: the first requests after start pay for
+            # flashinfer JIT compilation and other lazy initialisation (the first measured run of
+            # the first suite ran at less than half the throughput of the later ones).
+            warm = ExperimentConfig(
+                server=server.url, model=plan["model"], out=run_dir / f"warmup_{pname}",
+                branches=list(plan["branches"]), agents=min(4, plan["agents"]), steps=1,
+                max_tokens=plan["max_tokens"], seed=plan["seed"], mode="sequential",
+                flush_cache=True, concurrency=plan["concurrency"],
+            )
+            t0 = time.time()
+            asyncio.run(run_experiment(warm))
+            phase_rec["warmup_s"] = time.time() - t0
+            print(f"=== [{pname}] warmup done in {phase_rec['warmup_s']:.1f}s", flush=True)
             for run in phase["runs"]:
                 rname = run["name"]
                 cfg = ExperimentConfig(
@@ -578,7 +591,7 @@ def print_suite(suite: Dict[str, Any]) -> None:
     print(f"\nrun_id={suite['run_id']} gpu={suite['env'].get('gpu')} suite_wall={_fmt(suite.get('suite_wall_s'))}s")
     for pname, ph in suite["phases"].items():
         extra = f" error={ph['error']}" if ph.get("error") else ""
-        print(f"phase {pname}: {ph['config']} {' '.join(ph.get('extra_args', []))} startup={_fmt(ph.get('startup_s'))}s{extra}")
+        print(f"phase {pname}: {ph['config']} {' '.join(ph.get('extra_args', []))} startup={_fmt(ph.get('startup_s'))}s warmup={_fmt(ph.get('warmup_s'))}s{extra}")
     hdr = f"{'run':28} {'wall_s':>7} {'tok/s':>7} {'peakMiB':>8} {'vs ' + ref:>14} {'acc/req':>8} {'acc%':>6} {'drafted':>8}"
     print(hdr)
     print("-" * len(hdr))
