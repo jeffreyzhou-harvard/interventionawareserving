@@ -45,7 +45,11 @@ Timing caveat: the suites ran in different containers, and the same run differs 
 between L4 instances when the GPU is not saturated (plain step-donor-first 26.1 s in suite5 vs
 21.2 s in suite6 at 80-89% utilisation; the GPU-bound concurrency-4 run reproduces to 1%). The
 host, not the GPU, sets that spread, so rows are comparable within one suite only; every suite now
-also runs identical replicates (`plain_seq_rep`, `*_lineage_seq_rep`) to put a number on it.
+also runs identical replicates (`plain_seq_rep`, `*_lineage_seq_rep`) to put a number on it. The
+first single-container run of both policies (`suite7`) was cancelled by Modal while its first
+server was starting, as three earlier launches were ("cancelled by user or a failure", no reason in
+the logs); it resumes with `modal run --detach scripts/modal_run.py --run-id suite7 --policy prefix,ngram`
+once the cause of the stops is known.
 
 **Prefix policy (suite5).**
 
@@ -198,7 +202,9 @@ in one container with replicates).
   peak GPU memory, accepted tokens per target forward, and the output check: with deterministic
   inference, every branch's output equals independent greedy decoding (`identical: true`);
   without it, mismatch rate and divergence depth must equal the plain-vs-plain noise floor
-  measured in the same suite (`plain_seq_c4`).
+  measured in the same suite (`plain_seq_rep` for identical settings, `plain_seq_c4` for a
+  different batch composition). Timings: same container, with the replicate's spread as the
+  error bar.
 - **Report the two populations separately** (identical-input agents vs changed-input agents).
   Exact caching already handles the first; "sub-linear in interventions" rests on the second.
 
