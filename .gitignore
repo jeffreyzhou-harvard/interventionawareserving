@@ -17,6 +17,8 @@ venv-*/
 # Experiment outputs (keep the directory, not the data)
 runs/*
 !runs/.gitkeep
+outputs/
+log/
 
 # Editors / OS
 .DS_Store

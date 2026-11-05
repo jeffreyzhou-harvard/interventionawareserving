@@ -1,0 +1,524 @@
+"""Runs one pilot plan on a GPU node: server blocks, worlds, arms, flushes, CPU telemetry.
+
+A plan (written by make_plans.py) is a list of blocks. A block is one SGLang server launch
+(flags = plan defaults + block overrides) with one proxy in front of it, and a list of items:
+  warmup     build world W, run its warm-up steps, snapshot at t* (reused if it exists)
+  arm        run branches of world W from its snapshot (or a stock world), laid out as
+             sequential (one after another), concurrent (all at once) or staggered (branch j
+             starts once branch j-1 has finished `stagger_steps` LLM steps); flush the prefix
+             cache never, before the arm, or before each branch
+  calibrate  calibrate.py through the proxy (X5, R4.5)
+  replay     replay_requests.py: logprob-overhead side arm (R5.5)
+  probe      probe.py: checks the SGLang features the pilot relies on
+Writes under --out: plan.json, run_meta.json, phases.jsonl (one line per item: times, flush
+results, exit codes), cpu.jsonl (per-process CPU every second), and one directory per block
+with the server log and config, the proxy's call records and metrics, the server's
+per-request export and every client's records.
+
+Usage: python orchestrate.py --plan plans/X.json --out outputs/pilot/<job> [--stub] [--dry-run]
+"""
+import argparse
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TICK = os.sysconf("SC_CLK_TCK")
+
+
+def mono():
+    return time.monotonic()
+
+
+def http(method, url, body=None, timeout=10):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")
+    except Exception as e:  # noqa: BLE001
+        return None, repr(e)
+
+
+def branch_steps(item, plan):
+    if item["do"] == "warmup":
+        return plan["worlds"][item["world"]].get("warmup_steps", plan["warmup_steps"])
+    if item["do"] == "arm":
+        return len(item["branches"]) * item.get("steps", plan["steps"])
+    return 0
+
+
+def node_tz():
+    """IANA name of this node's time zone, or None."""
+    if os.environ.get("TZ"):
+        return os.environ["TZ"].lstrip(":")
+    try:
+        return os.path.realpath("/etc/localtime").split("zoneinfo/", 1)[1]
+    except (OSError, IndexError):
+        return None
+
+
+class CpuSampler(threading.Thread):
+    """Per-process CPU time, RSS and current core for every descendant of this process,
+    labelled by the role of the top-level child it descends from (X3)."""
+
+    def __init__(self, path, roles):
+        super().__init__(daemon=True)
+        self.f, self.roles, self.stop = open(path, "a"), roles, threading.Event()
+
+    def run(self):
+        while not self.stop.wait(1.0):
+            procs = {}
+            for d in os.listdir("/proc"):
+                if not d.isdigit():
+                    continue
+                try:
+                    with open(f"/proc/{d}/stat") as f:
+                        raw = f.read()
+                except OSError:
+                    continue
+                comm = raw[raw.index("(") + 1:raw.rindex(")")]
+                fld = raw[raw.rindex(")") + 2:].split()
+                procs[int(d)] = (int(fld[1]), comm, int(fld[11]), int(fld[12]),
+                                 int(fld[21]), int(fld[36]))
+            me, now = os.getpid(), mono()
+
+            def role(pid):
+                seen = 0
+                while pid in procs and seen < 64:
+                    if pid in self.roles:
+                        return self.roles[pid]
+                    if procs[pid][0] == me or pid == me:
+                        return "orchestrator" if pid == me else None
+                    pid, seen = procs[pid][0], seen + 1
+                return None
+            for pid, (ppid, comm, ut, st, rss, cpu) in procs.items():
+                r = role(pid)
+                if r is None and pid != me:
+                    continue
+                self.f.write(json.dumps({"m": round(now, 3), "pid": pid, "ppid": ppid,
+                                         "comm": comm, "role": r or "orchestrator",
+                                         "utime_s": ut / TICK, "stime_s": st / TICK,
+                                         "rss_mb": round(rss * 4096 / 2**20, 1),
+                                         "cpu": cpu}) + "\n")
+            self.f.flush()
+
+
+def expand(x):
+    """$VARS in plan strings (paths that differ between the VM and Cannon)."""
+    if isinstance(x, str):
+        return os.path.expandvars(x)
+    if isinstance(x, list):
+        return [expand(v) for v in x]
+    if isinstance(x, dict):
+        return {k: expand(v) for k, v in x.items()}
+    return x
+
+
+class Runner:
+    def __init__(self, a):
+        self.a = a
+        with open(a.plan) as f:
+            self.plan = expand(json.load(f))
+        self.out = os.path.abspath(a.out)
+        self.roles = {}
+        self.spbs = None  # measured seconds per branch-step
+        self.t0 = mono()
+        self.server_info = {}
+
+    # ---- setup ----
+    def cpus(self):
+        allowed = sorted(os.sched_getaffinity(0))
+        c = self.plan.get("cpu", {"server": 2, "proxy": 1})
+        ns, np_ = c.get("server", 2), c.get("proxy", 1)
+        if len(allowed) < ns + np_ + 1:
+            return {"allowed": allowed, "server": allowed, "proxy": allowed, "clients": allowed,
+                    "note": "too few cores to pin; all processes share them"}
+        return {"allowed": allowed, "server": allowed[:ns], "proxy": allowed[ns:ns + np_],
+                "clients": allowed[ns + np_:]}
+
+    def spawn(self, cmd, log, role, cpus, env=None, cwd=None):
+        e = dict(os.environ, **(env or {}))
+        fh = open(log, "a")
+        p = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, env=e, cwd=cwd,
+                             preexec_fn=lambda: os.sched_setaffinity(0, set(cpus)),
+                             start_new_session=True)
+        self.roles[p.pid] = role
+        return p
+
+    @staticmethod
+    def kill(p):
+        if p and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+                p.wait(30)
+            except Exception:  # noqa: BLE001
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    p.wait(30)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    @staticmethod
+    def wait_port_free(port, timeout_s=180):
+        """The previous block's server can hold its port (and GPU memory) for a while after
+        SIGTERM; starting the next one too early fails it. Returns the seconds waited."""
+        t = mono()
+        while True:
+            with socket.socket() as sk:
+                try:
+                    sk.bind(("127.0.0.1", port))
+                    return round(mono() - t, 1)
+                except OSError:
+                    if mono() - t > timeout_s:
+                        raise RuntimeError(f"port {port} still in use after {timeout_s} s")
+            time.sleep(1)
+
+    # ---- server and proxy per block ----
+    def server_flags(self, block):
+        flags = dict(self.plan["server"])
+        flags.update(block.get("server", {}))
+        frac = flags.pop("max_total_tokens_frac", None)
+        if frac is not None:
+            base = self.server_info.get("max_total_num_tokens")
+            if base is None:
+                raise RuntimeError("max_total_tokens_frac needs an earlier block's server info")
+            flags["max-total-tokens"] = int(base * frac)
+        return flags
+
+    def start_server(self, block, bdir, cpus):
+        port = self.plan.get("port", 30000)
+        flags = self.server_flags(block)
+        export = os.path.join(bdir, "server_requests")
+        if self.a.stub:
+            cmd = [sys.executable, os.path.join(HERE, "stub_server.py"), "--port", str(port),
+                   "--export-dir", export]
+            env = {}
+        else:
+            cmd = [self.plan["server_python"], "-m", "sglang.launch_server",
+                   "--model-path", self.plan["model"], "--host", "127.0.0.1", "--port", str(port),
+                   "--export-metrics-to-file", "--export-metrics-to-file-dir", export]
+            for k, v in flags.items():
+                if v is False or v is None:
+                    continue
+                cmd += [f"--{k}"] if v is True else [f"--{k}", str(v)]
+            env = {"SGLANG_LOG_MS": "1", "SGLANG_LOG_FORWARD_ITERS": "1",
+                   "MW_SGL_HOOK_DIR": os.path.join(bdir, "policy_hook"),
+                   **({"HF_HUB_CACHE": os.environ["MW_HF_HUB_CACHE"]}  # pack_stage.sh
+                      if os.environ.get("MW_HF_HUB_CACHE") else {}),
+                   "PYTHONPATH": os.path.join(HERE, "sglang_hooks") +
+                   (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
+        os.makedirs(export, exist_ok=True)
+        port_wait_s = self.wait_port_free(port)
+        t = mono()
+        p = self.spawn(cmd, os.path.join(bdir, "sglang.log"), "server", cpus, env=env)
+        base = f"http://127.0.0.1:{port}"
+        while True:
+            if p.poll() is not None:
+                raise RuntimeError(f"server exited with {p.returncode}; see {bdir}/sglang.log")
+            if http("GET", base + "/health", timeout=5)[0] == 200:
+                break
+            if mono() - t > self.plan.get("server_start_timeout_s", 1800):
+                raise RuntimeError("server did not come up")
+            time.sleep(2)
+        info = {"startup_s": round(mono() - t, 1), "port_wait_s": port_wait_s, "cmd": cmd, "env": env, "flags": flags}
+        for path in ("/get_server_info", "/server_info", "/get_model_info", "/model_info"):
+            st, body = http("GET", base + path)
+            if st == 200:
+                try:
+                    info[path.strip("/")] = json.loads(body)
+                except ValueError:
+                    info[path.strip("/")] = body
+        si = info.get("get_server_info") or info.get("server_info") or {}
+        for k in ("max_total_num_tokens", "max_running_requests"):
+            v = si.get(k)
+            if v is None and isinstance(si.get("internal_states"), list) and si["internal_states"]:
+                v = si["internal_states"][0].get(k)
+            if v is not None:
+                self.server_info[k] = v
+        info["capacity"] = dict(self.server_info)
+        with open(os.path.join(bdir, "server_config.json"), "w") as f:
+            json.dump(info, f, indent=1, default=str)
+        return p, base
+
+    def start_proxy(self, block, bdir, upstream, cpus):
+        port = self.plan.get("proxy_port", 30010)
+        self.wait_port_free(port)
+        cmd = [self.plan.get("proxy_python", sys.executable), os.path.join(HERE, "proxy.py"),
+               "--upstream", upstream, "--port", str(port), "--out", bdir,
+               "--priority", block.get("proxy_priority", "none")]
+        p = self.spawn(cmd, os.path.join(bdir, "proxy.log"), "proxy", cpus)
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(100):
+            if http("GET", base + "/health")[0] == 200:
+                return p, base
+            time.sleep(0.2)
+        raise RuntimeError("proxy did not come up")
+
+    def flush(self, server, deadline_s=120):
+        """Flush the prefix cache once the server is idle; SGLang returns 400 while requests
+        run (http_server.py:718). Returns every attempt's status."""
+        attempts, t = [], mono()
+        while mono() - t < deadline_s:
+            st, body = http("POST", server + "/flush_cache", timeout=30)
+            attempts.append({"m": round(mono(), 3), "status": st, "body": body[:200]})
+            if st == 200:
+                break
+            time.sleep(1)
+        return {"ok": bool(attempts) and attempts[-1]["status"] == 200, "attempts": attempts}
+
+    # ---- items ----
+    def client_cmd(self, item, world, sim, branch, mode, bdir, proxy):
+        w = self.plan["worlds"][world]
+        c = dict(self.plan.get("client", {}))
+        c.update(w.get("client", {}))
+        c.update(item.get("client", {}))
+        cmd = [self.plan.get("client_python", sys.executable),
+               os.path.join(HERE, "run_sim.py"), "--mode", mode,
+               "--profiles", w.get("profiles", self.plan["profiles"]), "--n-agents", str(w["n_agents"]),
+               "--url", proxy, "--model", self.plan["model"], "--sim", sim,
+               "--arm", item.get("name", item["do"]), "--repeat", str(item.get("repeat", 0)),
+               "--branch", branch, "--world-seed", str(w.get("seed", 7)), "--out", bdir]
+        if mode == "warmup":
+            cmd += ["--steps", str(w.get("warmup_steps", self.plan["warmup_steps"])),
+                    "--snapshot", self.snap_dir(world)]
+        else:
+            spec = self.plan["branches"][branch]
+            cmd += ["--steps", str(item.get("steps", self.plan["steps"])),
+                    "--seed-agent", str(spec["seed_agent"])]
+            if spec.get("rng_key"):  # shared key = common random numbers across branches
+                cmd += ["--rng-key", spec["rng_key"]]
+            if mode == "branch":
+                cmd += ["--snapshot", self.snap_dir(world)]
+        if os.environ.get("MW_LOCAL_DIR"):  # job.sh: node-local disk for the sim DBs
+            cmd += ["--local-dir", os.path.join(os.environ["MW_LOCAL_DIR"], os.path.basename(bdir))]
+        for k, v in c.items():
+            if v is True:
+                cmd.append(f"--{k}")
+            elif v not in (False, None):
+                cmd += [f"--{k}", str(v)]
+        return cmd
+
+    def snap_dir(self, world):
+        return os.path.join(self.out, "worlds", world, "snap")
+
+    def run_clients(self, item, bdir, proxy, server, cpus):
+        layout = item.get("layout", "sequential")
+        flush = item.get("flush", "before")
+        mode = "stock" if item.get("stock") else "branch"
+        sims = [(f"{item['name']}.r{item.get('repeat', 0)}.{b}", b) for b in item["branches"]]
+        flushes, codes, gate_wait = [], {}, None
+        if flush == "before":
+            flushes.append(self.flush(server))
+
+        def start(sim, b, gate=None):
+            cmd = self.client_cmd(item, item["world"], sim, b, mode, bdir, proxy)
+            if gate:
+                cmd += ["--start-gate", gate]
+            return self.spawn(cmd, os.path.join(bdir, "clients", f"{sim}.log"),
+                              f"client:{sim}", cpus["clients"], cwd=bdir)
+        os.makedirs(os.path.join(bdir, "clients"), exist_ok=True)
+        if layout == "sequential":
+            for sim, b in sims:
+                if flush == "each":
+                    flushes.append(self.flush(server))
+                p = start(sim, b)
+                codes[sim] = p.wait()
+        else:
+            procs = []
+            gate = None
+            if layout == "concurrent":
+                gate = os.path.join(bdir, "gates", f"{item['name']}.r{item.get('repeat', 0)}")
+                shutil.rmtree(gate, ignore_errors=True)
+                os.makedirs(gate)
+            for i, (sim, b) in enumerate(sims):
+                if layout == "staggered" and i:
+                    prev = os.path.join(bdir, "steps", f"{sims[i - 1][0]}.jsonl")
+                    need = 1 + item.get("stagger_steps", 1)  # intervention step + LLM steps
+                    while not (os.path.exists(prev) and sum(1 for _ in open(prev)) >= need):
+                        if procs[-1][1].poll() is not None:
+                            break
+                        time.sleep(0.5)
+                procs.append((sim, start(sim, b, gate)))
+            if gate:
+                t = mono()
+                while not all(os.path.exists(os.path.join(gate, f"{sim}.ready")) for sim, _ in procs):
+                    if any(p.poll() is not None for _, p in procs) or mono() - t > 1800:
+                        break
+                    time.sleep(0.05)
+                open(os.path.join(gate, "go"), "w").close()
+                gate_wait = round(mono() - t, 2)
+            for sim, p in procs:
+                codes[sim] = p.wait()
+        return {"sims": [s for s, _ in sims], "flushes": flushes, "exit_codes": codes,
+                "gate_wait_s": gate_wait,
+                "ok": all(c == 0 for c in codes.values()) and all(f["ok"] for f in flushes)}
+
+    def run_item(self, item, block, bdir, proxy, server, cpus):
+        rec = {"block": block["id"], "do": item["do"], "name": item.get("name", item["do"]),
+               "item": item, "m_start": mono(), "wall_start": time.time()}
+        if item["do"] == "warmup":
+            world = item["world"]
+            if os.path.exists(os.path.join(self.snap_dir(world), "state.pkl")):
+                rec.update(skipped="snapshot exists", ok=True)
+            else:
+                rec["flushes"] = [self.flush(server)]
+                sim = f"warmup.{world}"
+                cmd = self.client_cmd({"do": "warmup", "name": "warmup"}, world, sim, "warmup",
+                                      "warmup", bdir, proxy)
+                os.makedirs(os.path.join(bdir, "clients"), exist_ok=True)
+                p = self.spawn(cmd, os.path.join(bdir, "clients", f"{sim}.log"),
+                               f"client:{sim}", cpus["clients"], cwd=bdir)
+                rec["exit_codes"] = {sim: p.wait()}
+                rec["ok"] = rec["exit_codes"][sim] == 0
+        elif item["do"] == "arm":
+            rec.update(self.run_clients(item, bdir, proxy, server, cpus))
+        elif item["do"] == "calibrate":
+            cmd = [self.plan.get("proxy_python", sys.executable), os.path.join(HERE, "calibrate.py"),
+                   "--proxy", proxy, "--server", server, "--model", self.plan["model"],
+                   "--out", bdir] + [str(x) for x in item.get("args", [])]
+            p = self.spawn(cmd, os.path.join(bdir, "calibrate.log"), "calibrate", cpus["clients"])
+            rec["exit_codes"] = {"calibrate": p.wait()}
+            rec["ok"] = rec["exit_codes"]["calibrate"] == 0
+        elif item["do"] == "replay":
+            cmd = [self.plan.get("proxy_python", sys.executable),
+                   os.path.join(HERE, "replay_requests.py"), "--proxy", proxy, "--server", server,
+                   "--calls", os.path.join(bdir, "calls"), "--out", bdir,
+                   "--n", str(item.get("n", 200))]
+            p = self.spawn(cmd, os.path.join(bdir, "replay.log"), "replay", cpus["clients"])
+            rec["exit_codes"] = {"replay": p.wait()}
+            rec["ok"] = rec["exit_codes"]["replay"] == 0
+        elif item["do"] == "probe":
+            cmd = [self.plan.get("proxy_python", sys.executable), os.path.join(HERE, "probe.py"),
+                   "--proxy", proxy, "--server", server, "--model", self.plan["model"],
+                   "--block-dir", bdir]
+            p = self.spawn(cmd, os.path.join(bdir, "probe.log"), "probe", cpus["clients"])
+            rec["exit_codes"] = {"probe": p.wait()}
+            rec["ok"] = rec["exit_codes"]["probe"] == 0
+        elif item["do"] == "proxy_config":
+            st, body = http("POST", proxy + "/mw/config", item["config"])
+            rec.update(ok=st == 200, response=body)
+        rec.update(m_end=mono(), wall_end=time.time())
+        # deadline estimate: the slowest seconds per branch-step seen in a one-at-a-time
+        # item (warm-up or sequential arm), so concurrent arms are over-, not under-estimated
+        bs = branch_steps(item, self.plan)
+        one_at_a_time = item["do"] == "warmup" or item.get("layout", "sequential") == "sequential"
+        if bs and one_at_a_time and rec.get("ok") and not rec.get("skipped"):
+            s = (rec["m_end"] - rec["m_start"]) / bs
+            self.spbs = s if self.spbs is None else max(self.spbs, s)
+        return rec
+
+    def budget_ok(self, item):
+        if self.a.deadline_s is None or self.spbs is None:
+            return True
+        need = branch_steps(item, self.plan) * self.spbs
+        left = self.a.deadline_s - (mono() - self.t0) - self.plan.get("deadline_margin_s", 900)
+        return need <= left
+
+    # ---- main ----
+    def run(self):
+        os.makedirs(self.out, exist_ok=True)
+        shutil.copy(self.a.plan, os.path.join(self.out, "plan.json"))
+        cpus = self.cpus()
+        meta = {"plan": self.plan.get("name"), "stub": self.a.stub, "cpus": cpus,
+                "host": os.uname().nodename, "slurm_job": os.environ.get("SLURM_JOB_ID"),
+                "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
+                "git_rev": os.environ.get("GIT_REV"), "wall_start": time.time(),
+                "mono_start": mono(), "python": sys.version,
+                "tz": node_tz()}  # sglang.log stamps are naive local time (analyze.py)
+        for k, cmd in (("nvidia_smi", ["nvidia-smi", "-L"]),):
+            try:
+                meta[k] = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout
+            except Exception as e:  # noqa: BLE001
+                meta[k] = repr(e)
+        with open(os.path.join(self.out, "run_meta.json"), "w") as f:
+            json.dump(meta, f, indent=1)
+        sampler = CpuSampler(os.path.join(self.out, "cpu.jsonl"), self.roles)
+        sampler.start()
+        phases = open(os.path.join(self.out, "phases.jsonl"), "a")
+        try:
+            for block in self.plan["blocks"]:
+                bdir = os.path.join(self.out, block["id"])
+                os.makedirs(bdir, exist_ok=True)
+                srv = prx = None
+                done = set()
+                try:
+                    srv, server = self.start_server(block, bdir, cpus["server"])
+                    prx, proxy = self.start_proxy(block, bdir, server, cpus["proxy"])
+                    print(f"[orchestrate] block {block['id']} up", flush=True)
+                    for i, item in enumerate(block["items"]):
+                        done.add(i)
+                        if not self.budget_ok(item):
+                            rec = {"block": block["id"], "do": item["do"],
+                                   "name": item.get("name"), "skipped": "deadline",
+                                   "spbs": self.spbs, "m_start": mono()}
+                        else:
+                            rec = self.run_item(item, block, bdir, proxy, server, cpus)
+                        phases.write(json.dumps(rec, default=str) + "\n")
+                        phases.flush()
+                        print(f"[orchestrate] {block['id']}/{rec.get('name')}: ok={rec.get('ok')} "
+                              f"skipped={rec.get('skipped')} "
+                              f"{round(rec.get('m_end', mono()) - rec['m_start'], 1)} s", flush=True)
+                except Exception as e:  # noqa: BLE001
+                    # one failed block (server or proxy start, a crashed item) must not end the
+                    # job: record it and every item it did not reach, then go on to the next block
+                    err = f"{type(e).__name__}: {e}"
+                    print(f"[orchestrate] block {block['id']} failed: {err}", flush=True)
+                    for i, item in enumerate(block["items"]):
+                        if i not in done or i == max(done, default=-1):
+                            phases.write(json.dumps({
+                                "block": block["id"], "do": item["do"],
+                                "name": item.get("name", item["do"]),
+                                "skipped": "block_failed", "error": err,
+                                "m_start": mono()}) + "\n")
+                    phases.flush()
+                finally:
+                    self.kill(prx)
+                    self.kill(srv)
+        finally:
+            sampler.stop.set()
+            phases.close()
+
+
+def dry_run(plan):
+    total = 0
+    for b in plan["blocks"]:
+        print(f"block {b['id']}: server {b.get('server', {})} proxy_priority "
+              f"{b.get('proxy_priority', 'none')}")
+        for it in b["items"]:
+            n = branch_steps(it, plan)
+            total += n
+            print(f"  {it['do']:9} {it.get('name', it.get('world', '')):24} "
+                  f"{it.get('layout', ''):10} flush={it.get('flush', '-'):6} "
+                  f"branches={it.get('branches', '')} branch-steps={n}")
+    print(f"total branch-steps: {total}")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--plan", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--stub", action="store_true", help="stub_server.py instead of SGLang")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--deadline-s", type=float, help="skip items that would not finish in time")
+    a = p.parse_args()
+    if a.dry_run:
+        with open(a.plan) as f:
+            dry_run(json.load(f))
+        return
+    Runner(a).run()
+
+
+if __name__ == "__main__":
+    main()

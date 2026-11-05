@@ -1,0 +1,256 @@
+"""One OASIS process of a pilot arm, instrumented by instrument.py.
+
+Modes
+  warmup  fresh world: step 0 is a seed post by agent 0 (manual, no model call), then
+          --steps LLM steps; then a snapshot at t* into --snapshot (cross-branch X1.1).
+  branch  restore --snapshot, then the intervention step (agent --seed-agent posts a seed
+          message; --seed-agent -1 is the no-intervention replicate, which still takes the
+          step so step indices stay aligned), then --steps LLM steps.
+  stock   fresh world, seed post by --seed-agent, then --steps LLM steps (speculation run).
+Every LLM step: all agents act. The sim id, arm, repeat, branch, agent, step and call
+index go to the proxy as X-MW-* headers on each request.
+
+Usage (see orchestrate.py for real arms):
+  python run_sim.py --mode stock --profiles P.csv --n-agents 111 --url http://127.0.0.1:30010 \
+      --model M --sim s0 --branch b0 --steps 8 --out DIR
+"""
+import argparse
+import asyncio
+import json
+import os
+import random
+import re
+import shutil
+import time
+
+os.makedirs("log", exist_ok=True)  # OASIS writes ./log/*.log at import
+
+from camel.models import ModelFactory  # noqa: E402
+from camel.types import ModelPlatformType  # noqa: E402
+
+from oasis import ActionType, LLMAction, ManualAction  # noqa: E402
+
+import instrument  # noqa: E402
+import world  # noqa: E402
+
+
+def parse_args():
+    p = argparse.ArgumentParser()
+    p.add_argument("--mode", choices=["warmup", "branch", "stock"], required=True)
+    p.add_argument("--profiles", required=True)
+    p.add_argument("--n-agents", type=int, default=111)
+    p.add_argument("--url", required=True, help="proxy base URL, without /v1")
+    p.add_argument("--model", required=True)
+    p.add_argument("--sim", required=True)
+    p.add_argument("--arm", default="none")
+    p.add_argument("--repeat", type=int, default=0)
+    p.add_argument("--branch", default="b0")
+    p.add_argument("--seed-agent", type=int, default=0)
+    p.add_argument("--snapshot")
+    p.add_argument("--steps", type=int, default=8)
+    p.add_argument("--world-seed", type=int, default=7)
+    p.add_argument("--apply-order", choices=["stock", "fixed"], default="stock")
+    p.add_argument("--channel", choices=["poll", "event"],
+                   help="platform reply wake-up (default: event with fixed order, else poll)")
+    p.add_argument("--rng", choices=["global", "keyed"], default="global")
+    p.add_argument("--rng-key", help="branch part of the RNG key (default: --branch)")
+    p.add_argument("--stable-ids", action="store_true",
+                   help="branch mode: after the fork, ids of rows agents see come from per-agent "
+                        "blocks, so they match across branches (see StableIds)")
+    p.add_argument("--stable-sample", action="store_true",
+                   help="keyed RNG: insertion-stable sampling (lowest keyed hash wins)")
+    p.add_argument("--log-rng", action="store_true")
+    p.add_argument("--db-snapshots", action="store_true")
+    p.add_argument("--log-contexts", action="store_true")
+    p.add_argument("--preprefill", choices=["off", "alt"], default="off")
+    p.add_argument("--temperature", type=float, default=0.7)
+    p.add_argument("--timeout", type=float, default=3600.0)
+    p.add_argument("--start-gate", help="dir: write <sim>.ready once built, then wait for go")
+    p.add_argument("--local-dir",
+                   help="node-local dir for the sim DB and DB snapshots, copied to --out at the end")
+    p.add_argument("--out", required=True)
+    return p.parse_args()
+
+
+def preprefill_steps(llm_steps, a):
+    """R4.4: of each consecutive pair of LLM steps, one (chosen by a keyed coin) gets its
+    prompts' known prefixes pre-filled during the previous step's tail. Only steps whose
+    previous step was an LLM step qualify (the prefix comes from that step's astep)."""
+    eligible = [s for s in llm_steps if s - 1 in llm_steps]
+    rng = random.Random(instrument.key_int(a.world_seed, "preprefill", a.branch))
+    return sorted(rng.choice(eligible[i:i + 2]) for i in range(0, len(eligible), 2))
+
+
+# the AUTOINCREMENT tables whose ids reach agents (feeds and tool results), with primary keys
+ID_TABLES = {"post": "post_id", "comment": "comment_id", "like": "like_id",
+             "dislike": "dislike_id", "follow": "follow_id", "mute": "mute_id",
+             "comment_like": "comment_like_id", "comment_dislike": "comment_dislike_id",
+             "report": "report_id"}
+ID_BLOCK = 1000  # ids per (table, owner) after the fork
+INSERT_RE = re.compile(r"\s*INSERT INTO '?(\w+)'?\s*\(")
+
+
+class StableIds:
+    """Stable ids across branches. OASIS ids come from global AUTOINCREMENT counters, and
+    agents see them: post and comment ids in feeds, and like_id, follow_id, ... in tool
+    results kept in memory. With global counters, the intervention post shifts every later
+    post id by one, and one action that differs between branches shifts the ids of every
+    later action of that kind, by any agent, so prompts differ for reasons that are not
+    the intervention's effect. After the fork, each row instead gets an explicit id from a
+    block owned by whoever inserted it: block 0 for the fork step (the intervention),
+    block 1 + i for agent i. An agent's ids then depend only on its own actions."""
+
+    def __init__(self, platform, tele, fork_step):
+        self.tele, self.fork = tele, fork_step
+        cur = platform.db.cursor()
+        self.base = {t: (cur.execute("SELECT seq FROM sqlite_sequence WHERE name = ?",
+                                     (t,)).fetchone() or [0])[0] + 1 for t in ID_TABLES}
+        self.used = {}
+        pu = platform.pl_utils
+        execute = pu._execute_db_command
+
+        def with_ids(command, args=(), commit=False):
+            m = INSERT_RE.match(command)
+            if m and m.group(1) in ID_TABLES:
+                command, args = self.rewrite(m, command, args)
+            return execute(command, args, commit)
+        pu._execute_db_command = with_ids
+
+    def rewrite(self, m, command, args):
+        t = m.group(1)
+        if self.tele.step == self.fork:
+            owner = 0
+        else:
+            act = self.tele.inflight_action
+            if act is None:
+                raise RuntimeError(f"insert into {t} outside an agent action")
+            owner = 1 + int(act["agent"])
+        n = self.used.get((t, owner), 0)
+        if n >= ID_BLOCK:
+            raise RuntimeError(f"{t} ids of owner {owner} exceed ID_BLOCK={ID_BLOCK}")
+        self.used[(t, owner)] = n + 1
+        i = m.end()
+        command = command[:i] + f"{ID_TABLES[t]}, " + command[i:]
+        command = command.replace("VALUES (", "VALUES (?, ", 1)
+        return command, (self.base[t] + owner * ID_BLOCK + n, *args)
+
+    def meta(self):
+        return {"block": ID_BLOCK, "base": self.base, "fork_step": self.fork,
+                "rows": {f"{t}/{o}": n for (t, o), n in sorted(self.used.items())}}
+
+
+async def main(a):
+    os.makedirs(a.out, exist_ok=True)
+    if a.stable_sample and a.rng != "keyed":
+        raise SystemExit("--stable-sample needs --rng keyed")
+    profiles = os.path.join(a.out, f"profiles_{a.n_agents}.csv")
+    profile_hash = world.subset_profiles(a.profiles, a.n_agents, profiles)
+    ids = {"sim": a.sim, "arm": a.arm, "repeat": a.repeat, "branch": a.branch}
+
+    if a.mode == "branch":
+        with open(os.path.join(a.snapshot, "snapshot.json")) as f:
+            snap_meta = json.load(f)
+        first = snap_meta["next_step"]
+    else:
+        snap_meta, first = None, 0
+    # step `first` is manual (seed post or intervention); the LLM steps follow it
+    llm_steps = list(range(first + 1, first + 1 + a.steps))
+    pre = preprefill_steps(llm_steps, a) if a.preprefill == "alt" else []
+    tele = instrument.Telemetry(
+        a.out, ids, apply_order=a.apply_order, rng_mode=a.rng, rng_key=a.rng_key,
+        world_seed=a.world_seed, log_rng=a.log_rng, db_snapshots=a.db_snapshots,
+        log_contexts=a.log_contexts or a.preprefill != "off", preprefill_steps=pre,
+        proxy_base=a.url, db_root=a.local_dir,
+        channel=a.channel or ("event" if a.apply_order == "fixed" else "poll"),
+        stable_sample=a.stable_sample)
+    model = ModelFactory.create(
+        model_platform=ModelPlatformType.OPENAI_COMPATIBLE_MODEL, model_type=a.model,
+        url=a.url + "/v1", api_key=a.sim, model_config_dict={"temperature": a.temperature},
+        timeout=a.timeout, max_retries=0)  # X0.2: no silent retries
+    model._async_client = tele.model_client(a.url + "/v1", a.sim, a.timeout)
+
+    # OASIS commits to sqlite on every platform action; on Cannon's NFS home each commit took
+    # 0.1-0.3 s (w30 timing pilot, job 56900853: about 12 s of platform time per 30-agent step),
+    # so the sim DB lives on node-local disk and is copied to --out after the last step
+    db_dir = os.path.join(a.local_dir or a.out, "db")
+    os.makedirs(db_dir, exist_ok=True)
+    db = os.path.join(db_dir, f"{a.sim}.db")
+    if os.path.exists(db):
+        os.remove(db)
+    if a.mode == "branch":
+        env, _ = await world.restore(profiles, a.snapshot, db, model)
+    else:
+        random.seed(a.world_seed)
+        env = await world.build_env(profiles, db, model)
+    tele.attach_platform(env.platform)
+    tele.attach_agents(env)
+    if a.mode == "branch":
+        env.platform_task = asyncio.create_task(env.platform.running())
+    else:
+        await env.reset()
+
+    meta = {**ids, "mode": a.mode, "n_agents": a.n_agents, "profile_sha": profile_hash,
+            "world_seed": a.world_seed, "rng_key": tele.rng_key, "seed_agent": a.seed_agent,
+            "snapshot": a.snapshot, "snapshot_meta": snap_meta, "first_step": first,
+            "llm_semaphore": getattr(env, "mw_semaphore", None),
+            "llm_steps": llm_steps, "preprefill_steps": pre, "apply_order": a.apply_order,
+            "rng": a.rng, "stable_sample": a.stable_sample, "channel": tele.channel_mode, "log_rng": a.log_rng, "db_snapshots": a.db_snapshots,
+            "temperature": a.temperature, "timeout_s": a.timeout, "max_retries": 0,
+            "platform": world.PLATFORM_PARAMS, "oasis_patches": world.OASIS_PATCHES, "actions": [x.value for x in world.ACTIONS],
+            "oasis_db_path": os.environ.get("OASIS_DB_PATH"),
+            "recsys_globals": "unused (RANDOM recsys)", "pid": os.getpid(),
+            "wall_start": time.time()}
+    os.makedirs(os.path.join(a.out, "sim_meta"), exist_ok=True)
+    with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
+        json.dump(meta, f, indent=1)
+
+    if a.start_gate:
+        # concurrent arms: every client builds its world first and all start step `first`
+        # together, so client start-up skew stays out of the concurrent wall
+        open(os.path.join(a.start_gate, f"{a.sim}.ready"), "w").close()
+        go = os.path.join(a.start_gate, "go")
+        while not os.path.exists(go):
+            await asyncio.sleep(0.02)
+        meta["m_gate_open"] = time.monotonic()
+        with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
+            json.dump(meta, f, indent=1)
+    stable = StableIds(env.platform, tele, first) if a.stable_ids and a.mode == "branch" else None
+    lag = asyncio.create_task(tele.loop_lag())
+    agents = [ag for _, ag in env.agent_graph.get_agents()]
+    for step in [first] + llm_steps:
+        if step == first:
+            k = a.seed_agent if a.mode != "warmup" else 0
+            actions = {} if k < 0 else {env.agent_graph.get_agent(k): ManualAction(
+                action_type=ActionType.CREATE_POST,
+                action_args={"content": f"Breaking: rumour seeded by agent {k}"})}
+            tele.begin_step(step, [])
+        else:
+            actions = {ag: LLMAction() for ag in agents}
+            tele.begin_step(step, [ag.social_agent_id for ag in agents])
+        await env.step(actions)
+        r = tele.end_step()
+        print(json.dumps({"sim": a.sim, "step": step,
+                          "step_s": round(r["m_end"] - r["m_start"], 2)}), flush=True)
+    await tele.drain()
+    lag.cancel()
+    if stable:
+        meta["stable_ids"] = stable.meta()
+        with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
+            json.dump(meta, f, indent=1)
+    if a.mode == "warmup":
+        world.snapshot(env, a.snapshot, extra={
+            "next_step": llm_steps[-1] + 1, "world_seed": a.world_seed, "n_agents": a.n_agents,
+            "profile_sha": profile_hash, "apply_order": a.apply_order, "rng": a.rng,
+            "warmup_sim": a.sim})
+    await env.close()
+    tele.close()
+    if a.local_dir:  # outside every timing: after the last step and the snapshot
+        os.makedirs(os.path.join(a.out, "db"), exist_ok=True)
+        shutil.copy(db, os.path.join(a.out, "db", f"{a.sim}.db"))
+        snaps = os.path.join(a.local_dir, "db_snaps", a.sim)
+        if os.path.isdir(snaps):
+            shutil.copytree(snaps, os.path.join(a.out, "db_snaps", a.sim), dirs_exist_ok=True)
+
+
+if __name__ == "__main__":
+    asyncio.run(main(parse_args()))
