@@ -24,6 +24,10 @@ mkdir -p "$RUN"
 export MW_LOCAL_DIR=$( [ -d /scratch ] && echo /scratch || echo "${TMPDIR:-/tmp}" )/$USER/mw_${SLURM_JOB_ID:-local}
 mkdir -p "$MW_LOCAL_DIR"
 trap 'rm -rf "$MW_LOCAL_DIR"' EXIT
+# Keep generated tokens out of the server's radix cache (sglang_hooks; docs/oasis_rumour_and_determinism.md):
+# in deterministic mode, decoded KV reused as a cache prefix changes later outputs, which broke
+# sequential-vs-concurrent same-work from the fifth step. No measurable cost.
+export MW_SGL_NO_OUTPUT_INSERT=1
 # Envs and model weights on node-local disk too (pack_stage.sh; falls back to NFS with a warning).
 # MW_SGL_ENV: sglang 0.5.10.post1, torch 2.9.1+cu128, aiohttp. MW_CLIENT_ENV: OASIS client.
 source "$HERE/pack_stage.sh"

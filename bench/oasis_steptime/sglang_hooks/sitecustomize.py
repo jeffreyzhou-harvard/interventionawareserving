@@ -31,6 +31,15 @@ what happens when the KV pool overflows), to $MW_SGL_HOOK_DIR/kv_<pid>.jsonl:
              protected (in use by running requests) tokens.
 Every scheduler process also writes "loaded" once, naming the patched classes, so the probe can
 tell a hook that loaded but saw no pressure from one that never loaded.
+
+MW_SGL_NO_OUTPUT_INSERT=1 (2026-11-06, docs/oasis_rumour_and_determinism.md): keeps generated
+tokens out of the radix cache. In deterministic mode (SGLang 0.5.10 and 0.5.23) KV written by the
+decode kernel is not interchangeable with KV the prefill kernel writes for the same token, and a
+finished request's outputs are inserted into the tree, so a later prompt whose cache hit extends
+into a previous reply gets different logits than a cold prefill (cache_invariance.py). 0.5.10 has
+`CacheInitParams.disable_finished_insert` for exactly this, unwired; this sets it on every
+RadixCache, so only prefilled prompts are cached (the next step then recomputes the previous
+reply, ~200 tokens of a ~15k prompt). Logged as "RadixCache.disable_finished_insert" in "loaded".
 """
 import os
 import sys
@@ -133,7 +142,24 @@ if _DIR:
         _kv["loaded"].append(name)
         _kv_write({"kind": "loaded", "patched": _kv["loaded"]})
 
+    def _patch_no_output_insert(mod):
+        cls = getattr(mod, "RadixCache", None)
+        if cls is None or os.environ.get("MW_SGL_NO_OUTPUT_INSERT") != "1":
+            return
+        orig_init = cls.__init__
+
+        def __init__(self, *args, **kw):
+            orig_init(self, *args, **kw)
+            if not hasattr(self, "disable_finished_insert"):
+                sys.stderr.write("mw sglang hook: this RadixCache has no disable_finished_insert; "
+                                 "generated tokens stay cached\n")
+                return
+            self.disable_finished_insert = True
+        cls.__init__ = __init__
+        _loaded("RadixCache.disable_finished_insert")
+
     def _patch_evict(mod):
+        _patch_no_output_insert(mod)
         cls = getattr(mod, "RadixCache", None)
         if cls is None or not hasattr(cls, "evict") or not hasattr(cls, "_delete_leaf"):
             return

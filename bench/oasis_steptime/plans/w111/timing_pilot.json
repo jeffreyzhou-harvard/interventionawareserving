@@ -116,7 +116,7 @@
   "enable-deterministic-inference": true,
   "attention-backend": "triton",
   "mem-fraction-static": 0.88,
-  "context-length": 32768,
+  "context-length": 65536,
   "chunked-prefill-size": 4096,
   "cuda-graph-max-bs": 256,
   "tool-call-parser": "qwen25",
