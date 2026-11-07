@@ -37,8 +37,8 @@ tokens out of the radix cache. In deterministic mode (SGLang 0.5.10 and 0.5.23) 
 decode kernel is not interchangeable with KV the prefill kernel writes for the same token, and a
 finished request's outputs are inserted into the tree, so a later prompt whose cache hit extends
 into a previous reply gets different logits than a cold prefill (cache_invariance.py). 0.5.10 has
-`CacheInitParams.disable_finished_insert` for exactly this, unwired; this sets it on every
-RadixCache, so only prefilled prompts are cached (the next step then recomputes the previous
+`CacheInitParams.disable_finished_insert` for exactly this, unwired (removed in 0.5.21, so on
+0.5.21+ this hook warns and does nothing); this sets it on every RadixCache, so only prefilled prompts are cached (the next step then recomputes the previous
 reply, ~200 tokens of a ~15k prompt). Logged as "RadixCache.disable_finished_insert" in "loaded".
 """
 import os

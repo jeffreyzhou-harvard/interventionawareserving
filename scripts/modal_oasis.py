@@ -378,24 +378,60 @@ def build_plan(spec: Dict[str, Any], env_info: Dict[str, Any], profiles_dir: str
             "schedule-policy": "fcfs",
             # next step 2: with the prefix cache off, outputs cannot depend on cached-prefix length
             "disable-radix-cache": not spec.get("radix_cache", True),
-            # --server-extra: further flags for the plan server, e.g. disable-overlap-schedule
-            **{k: True for k in spec.get("server_extra", [])},
+            # --server-extra: further flags for every block's server, e.g. disable-overlap-schedule
+            **spec.get("server_extra", {}),
         },
         "port": SERVER_PORT,
         "proxy_port": PROXY_PORT,
         "deadline_margin_s": 0,
-        "blocks": [{"id": "fcfs", "items": [
-            {"do": "probe"},
-            {"do": "warmup", "world": world},
-            # "iso" prefix: analyze.py pairs concurrent arms with it (same_work, gain_1)
-            {"do": "arm", "name": "iso_int", "family": "iso", "workload": "intervention", "world": world,
-             "branches": list(spec["branches"]), "layout": "sequential", "flush": "each", "repeat": 0},
-            *([{"do": "arm", "name": f"k{len(spec['branches'])}_int", "family": f"k{len(spec['branches'])}",
-                "workload": "intervention", "world": world, "branches": list(spec["branches"]),
-                "layout": "concurrent", "flush": "before", "repeat": 0}]
-              if spec.get("concurrent") and len(spec["branches"]) > 1 else []),
-        ]}],
+        "blocks": [{"id": b["id"], **({"server": b["server"]} if b.get("server") else {}),
+                    "items": _block_items(spec, world, warmup=(i == 0))}
+                   for i, b in enumerate(spec.get("blocks") or [{"id": "fcfs"}])],
     }
+
+
+def _block_items(spec: Dict[str, Any], world: str, warmup: bool) -> List[Dict[str, Any]]:
+    """Probe, the warm-up (first block only: its snapshot is shared by the run, as in her
+    cross_job plans' fcfs2/fcfs3 blocks), the sequential arm, the concurrent arm."""
+    k = len(spec["branches"])
+    return [
+        {"do": "probe"},
+        *([{"do": "warmup", "world": world}] if warmup else []),
+        # "iso" prefix: analyze.py pairs concurrent arms with it (same_work, gain_1)
+        {"do": "arm", "name": "iso_int", "family": "iso", "workload": "intervention", "world": world,
+         "branches": list(spec["branches"]), "layout": "sequential", "flush": "each", "repeat": 0},
+        *([{"do": "arm", "name": f"k{k}_int", "family": f"k{k}", "workload": "intervention", "world": world,
+            "branches": list(spec["branches"]), "layout": "concurrent", "flush": "before", "repeat": 0}]
+          if spec.get("concurrent") and k > 1 else []),
+    ]
+
+
+def _parse_flags(text: str) -> Dict[str, Any]:
+    """'a-flag,other=3' -> {"a-flag": True, "other": "3"} (orchestrate.py renders values as strings)."""
+    out: Dict[str, Any] = {}
+    for item in text.split(","):
+        item = item.strip().lstrip("-")
+        if not item:
+            continue
+        k, _, v = item.partition("=")
+        out[k.strip()] = v.strip() if v else True
+    return out
+
+
+def _parse_blocks(text: str) -> List[Dict[str, Any]]:
+    """'lru;mru:radix-eviction-policy=mru;mru_lpm:radix-eviction-policy=mru,schedule-policy=lpm'
+    -> one block per ';' item, id before ':', that block's server flags after it."""
+    blocks: List[Dict[str, Any]] = []
+    for item in text.split(";"):
+        item = item.strip()
+        if not item:
+            continue
+        bid, _, flags = item.partition(":")
+        bid = bid.strip()
+        if not bid or any(c in bid for c in "/ \\.") or bid in {b["id"] for b in blocks}:
+            raise SystemExit(f"--blocks: bad or repeated block id {bid!r}")
+        blocks.append({"id": bid, "server": _parse_flags(flags)})
+    return blocks or [{"id": "fcfs", "server": {}}]
 
 
 def _gzip_file(p: Path) -> None:
@@ -499,7 +535,7 @@ def _server_cmd_args(flags: Dict[str, Any]) -> List[str]:
     return out
 
 
-@app.function(gpu=GPU, cpu=4.0, memory=16 * 1024, timeout=2 * 3600, volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol},
+@app.function(gpu=GPU, cpu=4.0, memory=16 * 1024, timeout=3 * 3600, volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol},
               secrets=secrets)
 def run_determinism_tests(spec: Dict[str, Any]) -> bytes:
     """Her deterministic server alone: SGLang's own determinism tests and cache_invariance.py."""
@@ -593,8 +629,13 @@ def run_pilot(spec: Dict[str, Any]) -> bytes:
     profiles_dir = _ensure_profiles(spec, run_dir, env_info)
     timings["profiles_s"] = round(time.time() - t0, 1)
 
+    r = subprocess.run([sys.executable, "-m", "sglang.check_env"], capture_output=True, text=True, timeout=600)
+    (run_dir / "sglang_check_env.txt").write_text(r.stdout + r.stderr)  # the upstream bug template asks for it
     plan = build_plan(spec, env_info, str(profiles_dir))
     plan["server"] = _adapt_flags(plan["server"], also=["export-metrics-to-file", "export-metrics-to-file-dir"])
+    for b in plan["blocks"]:
+        if b.get("server"):
+            b["server"] = _adapt_flags(b["server"])
     plan_path = run_dir / "plan.json"
     plan_path.write_text(json.dumps(plan, indent=1))
     pilot = run_dir / "pilot"
@@ -707,6 +748,7 @@ def main(
     fetch: bool = False,
     server_extra: str = "",
     no_output_cache: bool = False,
+    blocks: str = "",
 ) -> None:
     run_id = run_id or time.strftime("rumour_%Y%m%d_%H%M%S")
     spec = {
@@ -716,8 +758,11 @@ def main(
         "persona_seed": persona_seed, "embedder": embedder, "profiles_from": profiles_from,
         "context_length": context_length, "deterministic": deterministic, "keywords": keywords,
         "concurrent": concurrent, "radix_cache": radix_cache, "gpu": GPU,
-        "server_extra": [x.strip().lstrip("-") for x in server_extra.split(",") if x.strip()],
+        "server_extra": _parse_flags(server_extra),
         "no_output_cache": no_output_cache,
+        # --blocks: one server per block, each with its own flags on top of the plan's (e.g.
+        # "lru;mru:radix-eviction-policy=mru"); every block runs the same arms
+        "blocks": _parse_blocks(blocks),
         "base_image": BASE_IMAGE, "model": MODEL,
     }
     if smoke:

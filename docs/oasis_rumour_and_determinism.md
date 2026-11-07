@@ -191,8 +191,11 @@ wall, so there is no idle time to recover on the client side.
    not equivalent to prefilled KV; keeping generated tokens out of the radix cache
    (`MW_SGL_NO_OUTPUT_INSERT=1` via her `sglang_hooks`, `--no-output-cache` in the runner) gives
    exact sequential-vs-concurrent agreement with the cache on and no measurable cost. Disabling the
-   cache also works at 1.7x the time. Moving to 0.5.23 alone does not. Worth reporting upstream with
-   `cache_invariance.py` as the reproducer. `job.sh` now exports `MW_SGL_NO_OUTPUT_INSERT=1`
+   cache also works at 1.7x the time. Moving to 0.5.23 alone does not, and
+   `disable_finished_insert` was removed in 0.5.21 (0.5.23's `checkpoint()` inserts unconditionally), so
+   the hook warns and does nothing there. Worth reporting upstream with `cache_invariance.py` as the
+   reproducer (checked 2026-11-07: nothing exact is filed; issue #22819 and PR #22841, which wired the
+   switch, came close and were closed unmerged). `job.sh` now exports `MW_SGL_NO_OUTPUT_INSERT=1`
    (2026-11-07; the hook directory is already on the server's PYTHONPATH); the server's "loaded"
    hook line should name `RadixCache.disable_finished_insert`. Still to do on Cannon: one
    sequential-vs-concurrent pair at the K and world she will report, and a rerun of cross_job2's
