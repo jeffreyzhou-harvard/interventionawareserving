@@ -187,6 +187,10 @@ hook records it per scheduling decision.
 | `probe.py`, `calibrate.py`, `replay_requests.py` | Checks SGLang features, runs the cost-model sweep, and measures logprob overhead. |
 | `replay_check.py`, `render_check.py`, `spec_cost.py` | Offline checks: action-log replay (R1.3), byte-exact prompt rendering and prompt anatomy (R2.5), speculation CPU cost (R4.6). |
 | `analyze.py` | Per-arm summary, gain_1 and the same-work check → `summary.json`. |
+| `rumour_check.py` | Did a seeded rumour spread (2026-11-06): reply kinds (parsed tool call, unparsed `<tool_call>`, text only), action mix per step, feed exposure of the seed post and its reposts/quotes, engagement, keyword mentions, and the ctrl-vs-branch footprint per step. `run_sim.py --seed-text/--warmup-text` set the posts (defaults unchanged). |
+| `cache_invariance.py` | Is the deterministic server invariant to the prefix cache and to batch composition at 10k tokens: a long prompt cold, after warming prefixes of several lengths with 0/1/4 generated tokens, inside batches, cold again. Found the decoded-KV reuse defect (docs/oasis_rumour_and_determinism.md). |
+| `sglang_hooks/sitecustomize.py` + `MW_SGL_NO_OUTPUT_INSERT=1` | Keeps generated tokens out of the radix cache (sets 0.5.10's unwired `disable_finished_insert`); with it, same_work is 1.0 with the cache on. |
+| `../../scripts/modal_oasis.py` | The same harness on a Modal A100 (personas, plan, analyze, rumour_check; `--determinism-tests`, `--no-radix-cache`, `--no-output-cache`). |
 | `job.sh`, `setup_client_env.sh` | Cannon wrappers: run one plan, and build the client env. |
 | `pack_stage.sh`, `stage_check.sh` | Pack the envs and model weights once (netscratch); unpack them to node-local disk in `job.sh` (NFS fallback, recorded in `stage.jsonl`); time staged vs NFS imports and server start-up. |
 

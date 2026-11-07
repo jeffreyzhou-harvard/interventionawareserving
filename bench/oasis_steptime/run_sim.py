@@ -7,6 +7,10 @@ Modes
           message; --seed-agent -1 is the no-intervention replicate, which still takes the
           step so step indices stay aligned), then --steps LLM steps.
   stock   fresh world, seed post by --seed-agent, then --steps LLM steps (speculation run).
+The manual post's text is --seed-text (branch and stock) or --warmup-text (warmup); both
+default to "Breaking: rumour seeded by agent <k>", the placeholder of every run before
+2026-11-06. A rumour-spread check (rumour_check.py) wants a believable seed post and a
+neutral warm-up post, so the control world holds no rumour before the fork.
 Every LLM step: all agents act. The sim id, arm, repeat, branch, agent, step and call
 index go to the proxy as X-MW-* headers on each request.
 
@@ -46,6 +50,10 @@ def parse_args():
     p.add_argument("--repeat", type=int, default=0)
     p.add_argument("--branch", default="b0")
     p.add_argument("--seed-agent", type=int, default=0)
+    p.add_argument("--seed-text", help="the intervention post (branch and stock modes); "
+                   "default 'Breaking: rumour seeded by agent <k>'")
+    p.add_argument("--warmup-text", help="the fresh world's step-0 post by agent 0 (warmup "
+                   "mode); same default")
     p.add_argument("--snapshot")
     p.add_argument("--steps", type=int, default=8)
     p.add_argument("--world-seed", type=int, default=7)
@@ -146,6 +154,10 @@ async def main(a):
     profiles = os.path.join(a.out, f"profiles_{a.n_agents}.csv")
     profile_hash = world.subset_profiles(a.profiles, a.n_agents, profiles)
     ids = {"sim": a.sim, "arm": a.arm, "repeat": a.repeat, "branch": a.branch}
+    seed_k = 0 if a.mode == "warmup" else a.seed_agent
+    seed_text = a.warmup_text if a.mode == "warmup" else a.seed_text
+    if seed_text is None:
+        seed_text = f"Breaking: rumour seeded by agent {seed_k}"
 
     if a.mode == "branch":
         with open(os.path.join(a.snapshot, "snapshot.json")) as f:
@@ -191,6 +203,7 @@ async def main(a):
 
     meta = {**ids, "mode": a.mode, "n_agents": a.n_agents, "profile_sha": profile_hash,
             "world_seed": a.world_seed, "rng_key": tele.rng_key, "seed_agent": a.seed_agent,
+            "seed_text": seed_text if seed_k >= 0 else None,
             "snapshot": a.snapshot, "snapshot_meta": snap_meta, "first_step": first,
             "llm_semaphore": getattr(env, "mw_semaphore", None),
             "llm_steps": llm_steps, "preprefill_steps": pre, "apply_order": a.apply_order,
@@ -219,10 +232,8 @@ async def main(a):
     agents = [ag for _, ag in env.agent_graph.get_agents()]
     for step in [first] + llm_steps:
         if step == first:
-            k = a.seed_agent if a.mode != "warmup" else 0
-            actions = {} if k < 0 else {env.agent_graph.get_agent(k): ManualAction(
-                action_type=ActionType.CREATE_POST,
-                action_args={"content": f"Breaking: rumour seeded by agent {k}"})}
+            actions = {} if seed_k < 0 else {env.agent_graph.get_agent(seed_k): ManualAction(
+                action_type=ActionType.CREATE_POST, action_args={"content": seed_text})}
             tele.begin_step(step, [])
         else:
             actions = {ag: LLMAction() for ag in agents}

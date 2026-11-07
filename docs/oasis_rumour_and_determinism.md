@@ -1,0 +1,182 @@
+# OASIS on Modal: does a seeded rumour spread, and why deterministic mode was not reproducible (2026-11-06)
+
+Michelle's next steps (2026-11-06), in her order: (1) a one-branch run of the intervention to check that
+a seeded rumour actually spreads, and whether the 4B model uses the tools at all; (2) fix deterministic
+mode not being fully reproducible; (3) the KV cache capacity limit. This note reports what ran on Modal
+for (1) and (2) and what it says about (3). Runner: `scripts/modal_oasis.py` (her harness
+`bench/oasis_steptime` unchanged except two flags in `run_sim.py`; new scripts `rumour_check.py` and
+`cache_invariance.py`). Raw outputs: `runs/modal/rumour1*`, `runs/modal/det_*` (gitignored).
+
+## Setup
+
+| | Her Cannon pilots | This run (`rumour1`) |
+|---|---|---|
+| GPU | A100 80 GB (`gpu` partition) | A100 80 GB PCIe (Modal), KV pool 448,503 tokens (hers: 448,492) |
+| SGLang | 0.5.10.post1, deterministic triton, qwen25 tool parser | same image `lmsysorg/sglang:v0.5.10.post1`, same flags (`make_plans.base()`) |
+| Model | Qwen3-4B-Instruct-2507 | same |
+| Client | her venv recipe (`setup_client_env.sh`), OASIS ca8caa5 | same recipe, built into the image |
+| World | first 30 of her 1371-persona set (`gen_56898427`, on Cannon) | first 30 of a fresh 48-draw set made with her `gen_profiles.py`; retrieval fell back to the lexical embedder (the client env's torch 2.4.1 is refused by transformers' loader), so the RAG examples differ from hers; same prompt, model and names recipe |
+| Plan | `cross_job*` | probe, 3-step warm-up, `iso_int` (ctrl then b1, cache flushed before each), `k2_int` (ctrl and b1 concurrently) |
+| Seed post | placeholder "Breaking: rumour seeded by agent k" | a believable fictional rumour (water-reservoir contamination); warm-up post neutral, so the control world holds no rumour before the fork |
+
+The seed text and warm-up text are new `run_sim.py` flags (`--seed-text`, `--warmup-text`); the defaults
+are the old placeholder, so her plans are unchanged. The sequential arm is named `iso_int` so that her
+`analyze.py` pairs the concurrent arm with it (`same_work`, `gain_1`).
+
+## 1. The rumour spreads, and the 4B model uses the tools every time
+
+`rumour_check.py` over the run (`runs/modal/rumour1/rumour_check.json`):
+
+- **Tool use.** 900 LLM calls (warm-up and four branch runs): every one returned a parsed tool call.
+  No text-only replies, no unparsed `<tool_call>` text, no agent-step without a tool call, no reply
+  cut at max_tokens. The qwen25 parser and the model's function calling work; her worry is settled.
+- **Action mix** (branch runs, 240 agent-steps each): create_comment ~70%, quote_post ~16%, repost ~5%,
+  like_post ~2%, create_post ~2%, do_nothing ~2%, follow under 1% (1-2 per branch; it does occur).
+  Agents comment and quote far more than they like or follow. Her "agents do not follow/quote each
+  other much" holds for follow, not for quote.
+- **Reach of the seed post** (agent 1 posts it at the fork step; 8 LLM steps follow): its feed
+  exposure was 4, 6, 3, 5, 0, 3, 1, 5 agents per step; 18 of 30 agents saw it at least once; 17
+  engaged with it (15 commented on it, 2 reposted it, 3 liked it); 10 later posts or comments mention
+  its keywords, in character ("As someone with a background in transportation and infrastructure...",
+  "This water contamination alert is not just a technical issue, it's a crisis of trust"). Spread runs
+  through comments on the original post and the random recommender, not through follows.
+- **Intervention footprint.** With stable ids and a shared RNG key, the control and the seeded branch
+  differ only by the post. Agent-steps with an identical prompt in the two branches: 26/30 one step
+  after the fork, then 14/30, 2/30, 0/30. Four steps after the fork every agent's feed differs. The
+  intervention changes everything downstream; the worry that "our interventions aren't changing
+  anything meaningful" does not hold for this world.
+- **Same numbers in the concurrent arm** (`k2_int`): reach 18/30, 17 engaged, identical-prompt counts
+  26, 14, 2, 0, the same comments. The platform behaves the same under concurrency; what differs is
+  the model's outputs late in the run (section 2).
+
+Two problems the run exposed:
+
+- **Context overflow.** Prompts grow about 2.3k tokens per step on average (mean 5.5k at the first
+  branch step, 21k at the eighth; max 31.7k). Three chatty agents (18, 19, 23) exceeded the 32k context
+  at steps 11-12 and got HTTP 400 (2-4 per branch); her analyzer marks both arms rejected for it. Qwen3-4B
+  supports far longer contexts, so `--context-length 65536` fixes the next run (or a memory window in
+  the client). Her 8-step w30 pilots were just under the limit.
+- **Personas.** The lexical fallback changes which example profiles the generator saw, not the recipe;
+  restoring bge-m3 needs the retrieval phase in a torch >= 2.6 environment.
+
+## 2. Deterministic mode: the cause, the fix, the measurements
+
+Her finding (cross_job2): with `--enable-deterministic-inference`, outputs depend on the cached-prefix
+length (same prompt and seed, cache hit vs miss, different output), and 0.6-4% of calls diverged with
+equal cached lengths under KV pressure. The team's accuracy metric (sequential run vs concurrent run,
+exact match) needs this fixed.
+
+**Tests** (`modal_oasis.py --determinism-tests`): her deterministic server alone, then SGLang's own
+`sglang.test.test_deterministic` (single, prefix, radix_cache modes) and `cache_invariance.py`: a
+10,195-token prompt generated cold (64 tokens, temperature 0.7, seeded), then after warming the cache
+with the first ~57 / 1000 / 4096 / 10319 tokens of it (warm-up requests generating 0, 1 or 4 tokens),
+then inside batches of 8 and 32 other long prompts, then cold again; every variant compared with the
+cold baseline token by token and logprob by logprob.
+
+| SGLang | Batches 1-24 (T=0, T=0.7) | Prefix test | 10k prompt in batch 8 / 32 | 10k prompt after warming | Cold repeat |
+|---|---|---|---|---|---|
+| 0.5.10.post1, overlap on | identical | identical | bit-identical | **diverges** whenever the cache hit extends past the warm prompt (46, 806, 8637 cached) by even one token: text differs from token 19, logprobs by up to 0.14; identical when the hit stops at the prompt (3511) | bit-identical |
+| 0.5.10.post1, `--disable-overlap-schedule` | identical | identical | bit-identical | one-token warm-up now caches exactly the prompt and is bit-identical; four-token warm-up still diverges when the hit includes decoded tokens | bit-identical |
+| 0.5.23 (overlap on) | identical | identical | bit-identical | one-token warm-up caches exactly the prompt and is bit-identical; four-token warm-up still **diverges** when the hit includes decoded tokens (logprobs differ by up to 0.3 while the sampled tokens happen to agree) | bit-identical |
+| 0.5.10.post1 + `MW_SGL_NO_OUTPUT_INSERT=1` (fix 1 below) | identical | identical | bit-identical | **bit-identical at every length and warm-up**: the cache holds the prompt of a request that went on to decode (45, 805, 3511, 8636 cached) and never its outputs | bit-identical |
+
+SGLang's own radix test (100-token prefix, one decoded token) passes on both versions and misses this.
+
+**Mechanism.** Batch composition is not the problem: batch-invariant kernels work. The prefix cache
+is. In 0.5.10 the deterministic server still inserts finished requests, prompt and generated output,
+into the radix cache, and KV written by the decode kernel is not numerically interchangeable with KV
+the prefill kernel would write for the same token. Whenever a later prompt's cache hit extends into
+tokens that were generated (not prefilled), the result changes. The overlap scheduler adds one more
+such token: a request that finishes right after prefill still gets one decode step, and that token's
+KV is inserted too (`--disable-overlap-schedule` removes exactly that one). `CacheInitParams.disable_finished_insert`
+exists in 0.5.10 with a comment that deterministic mode should set it, but nothing does. 0.5.23
+fixed the ghost token only: it still caches decoded outputs, and reusing them still changes the
+logits. So the version bump is not the fix; upstream's radix test misses the case because it reuses
+one decoded token at a short position.
+
+This explains her data. Every OASIS reply is a decoded tool call ending in `<|im_end|>`, and the next
+step's prompt contains those tokens at the same positions. A cache hit reuses the decoded KV, an
+eviction recomputes it in prefill, so outputs depend on the cached length. Equal cached lengths can
+still differ when one run's hit came from the agent's own previous reply (decoded) and the other's
+from another branch's identical prompt (prefilled), which is why only the intervention workload, with
+its cross-branch sharing, showed the equal-cache divergence.
+
+**Fixes, in order of cost.**
+
+1. **Keep generated tokens out of the radix cache** (`MW_SGL_NO_OUTPUT_INSERT=1`, a few lines in her
+   `sglang_hooks/sitecustomize.py` that set 0.5.10's unwired `disable_finished_insert`; runner flag
+   `--no-output-cache`). The cache then holds only prefilled KV, which section 2's warm-up rows show is
+   bit-identical to a cold prefill at every length. The next step recomputes the previous reply, about
+   200 tokens of a 15k prompt, and keeps the ~60% prompt reuse. **Verified at the kernel level**
+   (`det_0510_noout`): all 12 warm-up variants, both batch sizes and the cold repeat are bit-identical,
+   and the hook reports itself in the server's "loaded" line. The prompt of a request that goes on to
+   decode is still cached (inserted after its prefill), so OASIS keeps its prompt reuse. **Verified in
+   the full plan** (`rumour1_noout`, 0.5.10, cache on, 64k context): `same_work` 1.0 at every one of
+   the 8 branch steps (480 of 480 prompts identical) under the same pressure as before (3.0M tokens
+   evicted, 340 admissions refused in the concurrent arm), cache hit 0.64 sequential and 0.41
+   concurrent (unfixed: 0.62 and 0.40), no failed calls, sequential arm 553 s (unfixed 630 s; cache
+   off 1068 s), concurrent 706 s (gain_1 0.78). Exact reproducibility at no measurable cost.
+2. `--disable-radix-cache` (`--no-radix-cache`): no reuse at all, so no dependence, at the cost of
+   prefilling the cached ~60%. **Verified** (`rumour1_nocache`, 0.5.10, same plan): `same_work` of the
+   concurrent arm against the sequential runs is 1.0 at every one of the 8 branch steps (480 of 480
+   prompts identical), with 466 admission refusals and nothing evicted; no failed calls. Cost: the
+   sequential arm took 1068 s against 630 s with the cache; the concurrent arm 984 s (gain_1 1.08).
+   This is the accuracy ground truth on her current version, today.
+3. SGLang 0.5.23 alone (`IASERVE_OASIS_IMAGE=lmsysorg/sglang:v0.5.23`): her flags, parser and hooks
+   work there, but it only removes the overlap ghost token, so it is not sufficient. **Confirmed by
+   the full plan** (`rumour1_0523`, cache on): `same_work` 1.0 for the first four branch steps, then
+   0.18, 0, 0, 0 (overall 0.52), the same collapse as 0.5.10 once the pool fills; cache hit 0.50
+   sequential vs 0.32 concurrent, gain_1 0.86. (This world's agents were chattier: 10-16 context
+   overflows per branch from step 10 at 32k.) 0.5.23 has no `disable_finished_insert`; fix 1 there
+   would need its `checkpoint` path changed instead.
+4. Upstream: report with `cache_invariance.py` as the reproducer (decoded KV reused as prefix under
+   `--enable-deterministic-inference` changes logits; both versions).
+
+**In the pilot itself** (`rumour1`, 0.5.10, cache on): `same_work` of `k2_int` against `iso_int` is
+1.0 for the first four branch steps and then 0.78, 0.17, 0, 0 (overall 0.62). The collapse starts at
+step 9, when eviction begins: the two branches' working set is 1.7x the pool, 3.3M tokens were evicted
+in the concurrent arm (1.5M even in the sequential one), and 353 admissions were refused. Until the
+pool fills, the cached prefixes are the same in both arms and outputs match; once evictions make the
+hits differ, the 0.5.10 defect shows.
+
+## 3. KV capacity, as seen here
+
+- One 30-agent branch needs about 30 x 21k = 630k tokens by its eighth step, more than the 448k pool;
+  two branches 1.7x. Pressure is the normal regime from about step 9 even at K = 2.
+- The concurrent arm was slower than the two sequential runs (`gain_1` 0.82; cache hit 0.40 vs 0.62;
+  mean step 93 s vs 39 s), as in her K = 4 results. Cross-branch prefix sharing adds only 3.5% to the
+  sharing bound: branches share the system prompt and little else once they diverge.
+- Prompt growth (2.3k tokens per step) is the lever: a memory window or summarisation in the client
+  would cut both the pool pressure and the context overflow; KV policy work (her item 3) only decides
+  what to evict.
+
+## Runner notes
+
+- `modal run --detach scripts/modal_oasis.py --run-id X` spawns the remote call and polls; a client
+  that loses its network no longer cancels the run (a DNS blip did exactly that to the first attempt,
+  and most likely to four of the seven KVFlow suite launches on 2026-11-01). `--fetch --run-id X`
+  pulls a finished run from the volume.
+- Default GPU is the A100-80GB (her regime); `IASERVE_MODAL_GPU=L4` reduces the memory settings.
+- `--determinism-tests`, `--no-radix-cache`, `--server-extra disable-overlap-schedule`,
+  `--profiles-from <run_id>` (reuse personas), `IASERVE_OASIS_IMAGE` (SGLang image).
+
+## Where this leaves her three items
+
+1. **Rumour spread: answered.** The platform produces sensible, in-character behaviour; the 4B model
+   uses the tools on every call; a seeded rumour reaches most of a 30-agent world within a few steps
+   and changes every agent's feed within four. Comments are the channel; follows barely happen. No
+   persona or tool edits are needed for the intervention to matter. Raise the context length to 64k
+   for 8-step runs (`--context-length 65536`), or add a memory window.
+2. **Deterministic mode: cause found and fixed on 0.5.10.** Decoded KV reused as a cache prefix is
+   not equivalent to prefilled KV; keeping generated tokens out of the radix cache
+   (`MW_SGL_NO_OUTPUT_INSERT=1` via her `sglang_hooks`, `--no-output-cache` in the runner) gives
+   exact sequential-vs-concurrent agreement with the cache on and no measurable cost. Disabling the
+   cache also works at 1.7x the time. Moving to 0.5.23 alone does not. Worth reporting upstream with
+   `cache_invariance.py` as the reproducer. For her Cannon jobs: export `MW_SGL_NO_OUTPUT_INSERT=1`
+   in `job.sh` (the hook directory is already on the server's PYTHONPATH).
+3. **KV capacity: unchanged in kind, now measurable exactly.** With same-work at 1.0, any KV policy
+   can be evaluated on wall time alone, which was the point of fixing item 2 first. Prompt growth
+   (2.3k tokens per step) is the lever that matters most.
+
+Every number above is from one world of 30 agents on one A100; the same-work results are exact
+counts, the reach numbers are one sample.

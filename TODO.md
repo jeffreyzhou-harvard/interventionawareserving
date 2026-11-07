@@ -10,6 +10,7 @@
 ## Paused
 
 ## Next
+- 2026-11-06 (Jeffrey, Modal A100, docs/oasis_rumour_and_determinism.md): next step 1 answered (the 4B model used a tool on 100% of 900 calls; a seeded rumour reached 18/30 agents and changed every agent's feed within 4 steps; comments are the channel, follows barely happen); next step 2 diagnosed and fixed on 0.5.10 (decoded KV reused as a cache prefix is not equivalent to prefilled KV; `export MW_SGL_NO_OUTPUT_INSERT=1` for the server via sglang_hooks keeps generated tokens out of the radix cache: same_work 1.0 at every step with the cache on, no cost; 0.5.23 alone does not fix it). To do: add the export to job.sh, raise `--context-length` to 65536 (3 agents overflowed 32k at steps 11-12), report upstream with `cache_invariance.py`.
 - After the w30 runs: write the outcome-to-optimization table (which result points to which build: e.g. large missed reuse at K = 8 → branch-aware KV eviction/admission; lpm closing the sharing gap → nothing to build there) (Michelle, 2026-11-01: after the runs).
 - Wait for the first commit on `origin/main`, then `git pull` (repo was empty when cloned, 2026-10-28).
 - Optional: finish venue check of OSDI/NSDI/ATC/EuroSys/ASPLOS 2025-26 by browser (blocked to automated fetch).

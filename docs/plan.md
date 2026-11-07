@@ -234,3 +234,9 @@ in one container with replicates).
 4. How to get deterministic inference: rebase the fork (41-file diff on `0.5.2rc1`) onto a
    release with `--enable-deterministic-inference`, or backport the batch-invariant ops and the
    fixed attention split sizes into the vendored tree.
+   Update 2026-11-06 (docs/oasis_rumour_and_determinism.md): on Michelle's stack (SGLang 0.5.10,
+   deterministic triton) the remaining non-reproducibility was decoded KV reused as a radix-cache
+   prefix; keeping generated tokens out of the cache (`MW_SGL_NO_OUTPUT_INSERT=1` via her
+   sglang_hooks) gives exact sequential-vs-concurrent agreement at no cost, and 0.5.23 alone does
+   not fix it. For our fork the choice stands, but the target is now 0.5.10+ with that hook, not
+   a bare release.
