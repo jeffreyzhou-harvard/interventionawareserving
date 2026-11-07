@@ -1,0 +1,111 @@
+"""Where does the concurrent arm stop beating the sequential one? Per block of a pilot directory:
+cumulative wall to finish each branch step, concurrent over sequential, with each arm's per-branch
+cache hit at that step, and the arm walls. Reads the steps records and the per-call records
+(plain or gzipped) that instrument.py wrote; needs no analyze.py output.
+
+Usage: python crossover.py PILOT_DIR [--json OUT]
+
+Sequential time through step t = the sum of both branches' step walls, in the arm whose name
+starts with "iso"; concurrent time = the latest end of step t over the branches of the arm
+whose name starts with "k", measured from the earliest start of its first branch step.
+"""
+import argparse
+import collections
+import glob
+import gzip
+import json
+import os
+
+
+def _rows(path):
+    op = gzip.open if path.endswith(".gz") else open
+    with op(path, "rt") as f:
+        for line in f:
+            if line.strip():
+                yield json.loads(line)
+
+
+def _steps(bdir):
+    """sim -> step -> (start, end) for steps with LLM calls."""
+    out = collections.defaultdict(dict)
+    for f in sorted(glob.glob(os.path.join(bdir, "steps", "*.jsonl*"))):
+        for r in _rows(f):
+            if r.get("n_llm", 0) and r.get("m_end") is not None:
+                out[r["sim"]][r["step"]] = (r["m_start"], r["m_end"])
+    return out
+
+
+def _hits(bdir):
+    """sim -> step -> (prompt tokens, cached tokens)."""
+    out = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0]))
+    for f in sorted(glob.glob(os.path.join(bdir, "calls", "*.jsonl*"))):
+        sim = os.path.basename(f).split(".jsonl")[0]
+        for r in _rows(f):
+            st = r.get("step")
+            if st is None:
+                continue
+            u = r.get("usage") or {}
+            pt = u.get("prompt_tokens") or r.get("prompt_tokens") or 0
+            ct = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or r.get("cached_tokens") or 0
+            out[sim][st][0] += pt
+            out[sim][st][1] += ct
+    return out
+
+
+def block_table(bdir):
+    steps, hits = _steps(bdir), _hits(bdir)
+    arms = collections.defaultdict(list)  # arm -> sims
+    for sim in steps:
+        arm = sim.split(".")[0]
+        arms[arm].append(sim)
+    seq = [a for a in arms if a.startswith("iso")]
+    con = [a for a in arms if a.startswith("k")]
+    if not seq or not con:
+        return None
+    sa, ca = seq[0], con[0]
+    common = sorted(set.intersection(*[set(steps[s]) for s in arms[sa] + arms[ca]]))
+    if not common:
+        return None
+    k0 = min(steps[s][common[0]][0] for s in arms[ca])
+    rows, cum_seq = [], 0.0
+    for st in common:
+        cum_seq += sum(steps[s][st][1] - steps[s][st][0] for s in arms[sa])
+        cum_con = max(steps[s][st][1] for s in arms[ca]) - k0
+
+        def hit(sims):
+            parts = []
+            for s in sorted(sims):
+                p, c = hits[s][st]
+                parts.append(round(c / p, 2) if p else None)
+            return parts
+
+        rows.append({"step": st, "seq_cum_s": round(cum_seq, 1), "con_cum_s": round(cum_con, 1),
+                     "ratio": round(cum_con / cum_seq, 2) if cum_seq else None,
+                     "hit_seq": hit(arms[sa]), "hit_con": hit(arms[ca])})
+    return {"sequential_arm": sa, "concurrent_arm": ca, "branches": sorted(s.split(".")[-1] for s in arms[ca]),
+            "rows": rows}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("pilot")
+    ap.add_argument("--json")
+    a = ap.parse_args()
+    out = {}
+    for bdir in sorted(d for d in glob.glob(os.path.join(a.pilot, "*")) if os.path.isdir(os.path.join(d, "steps"))):
+        t = block_table(bdir)
+        if t is None:
+            continue
+        out[os.path.basename(bdir)] = t
+        print(f"== block {os.path.basename(bdir)}: {t['concurrent_arm']} / {t['sequential_arm']}, branches {t['branches']}")
+        print("step | seq cum s | con cum s | ratio | hit seq (per branch) | hit con (per branch)")
+        for r in t["rows"]:
+            print(f"{r['step']:4d} | {r['seq_cum_s']:9.1f} | {r['con_cum_s']:9.1f} | {r['ratio']:5.2f} | "
+                  f"{' / '.join(str(x) for x in r['hit_seq']):20s} | {' / '.join(str(x) for x in r['hit_con'])}")
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump(out, f, indent=1)
+
+
+if __name__ == "__main__":
+    main()
