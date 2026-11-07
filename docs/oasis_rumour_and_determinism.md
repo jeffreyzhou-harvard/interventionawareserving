@@ -170,6 +170,44 @@ once per step, the cyclic scan that LRU serves worst when it exceeds the pool), 
 prompts, or reporting the crossover against pool size. Both arms' servers were busy 98-100% of the
 wall, so there is no idle time to recover on the client side.
 
+**Update 2026-11-07 evening, admission and eviction policies** (`evict1`: the fix on, 64k context, one
+server per block, the same two arms in each; same-work 1.0 in every block, so the timings compare
+cleanly). SGLang 0.5.10 implements seven eviction strategies in `mem_cache/radix_cache.py` (lru, lfu,
+fifo, mru, filo, priority, slru) but its CLI accepts only lru, lfu and slru, so the two MRU blocks of
+this run never started. `sglang_hooks` now extends the CLI's choices with the other four
+(`_patch_server_args`, through `server_args.add_radix_eviction_policy_choices`), and the runner's
+smoke check validates every flag value against the server's CLI with the hook loaded. The two blocks
+that ran:
+
+| Block | Server | Sequential | Concurrent | Concurrent / sequential | Concurrent ahead through | Worst point | Cache hit at step 12, sequential / concurrent |
+|---|---|---|---|---|---|---|---|
+| lru | her flags: FCFS admission, LRU eviction | 990 s | 1038 s | 1.05 | step 8 | 1.23 at step 11 | 0.16, 0.20 / 0.00, 0.03 |
+| lpm | `--schedule-policy lpm` | 766 s | 797 s | 1.04 | step 10 | 1.07 at step 11 | 0.54, 0.44 / 0.38, 0.38 |
+
+Longest-prefix-match admission made both arms 23% faster and kept the concurrent arm's cache hit at
+0.38 where FCFS let it fall to zero: with a full pool, LPM runs the requests whose prefix is still
+cached before that prefix is evicted, while FCFS lets a waiting request's prefix be evicted to make
+room for one that has to be prefilled anyway. It does not move the cap (the pool holds 1/1.62 of the
+working set), so concurrent still ends 4% behind sequential. Her servers should run with
+`--schedule-policy lpm` regardless; the hook's `policy_<pid>.jsonl` records whether LPM is really
+active (0.5.10 falls back to FCFS above 128 waiting requests, far above these runs). Cumulative
+concurrent / sequential wall per step:
+
+| Through step | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|
+| lru | 0.57 | 0.72 | 0.76 | 0.79 | 1.16 | 1.18 | 1.23 | 1.08 |
+| lpm | 0.63 | 0.79 | 0.70 | 0.86 | 0.90 | 0.98 | 1.07 | 1.04 |
+| `rumour1_noout`, same server as lru, earlier in the day | 0.75 | 0.74 | 0.67 | 0.89 | 0.92 | 1.41 | 1.48 | 1.28 |
+
+The two runs of the same configuration (lru and `rumour1_noout`) agree on the shape and differ in
+when the collapse starts (step 9 against 10) and how deep it goes (1.23 against 1.48): single runs
+near the overflow point are noisy, which is why `evict2` repeats both blocks. `evict2` (started the
+same evening: blocks mru, mru_lpm, lpm, lru) tests whether MRU eviction suits this access pattern.
+Every agent's prefix is reused exactly once per step, a cyclic scan over a working set 1.6x the pool;
+LRU then evicts exactly the entries about to be needed (the concurrent arm's hit rate of 0.00 at step
+12 is that pathology), while MRU evicts the entry just used, which is not needed until the next step,
+and should keep a stable fraction of the agents hitting.
+
 ## Runner notes
 
 - `modal run --detach scripts/modal_oasis.py --run-id X` spawns the remote call and polls; a client
@@ -179,6 +217,16 @@ wall, so there is no idle time to recover on the client side.
 - Default GPU is the A100-80GB (her regime); `IASERVE_MODAL_GPU=L4` reduces the memory settings.
 - `--determinism-tests`, `--no-radix-cache`, `--server-extra disable-overlap-schedule`,
   `--profiles-from <run_id>` (reuse personas), `IASERVE_OASIS_IMAGE` (SGLang image).
+- `--blocks "lru;mru:radix-eviction-policy=mru;lpm:schedule-policy=lpm"` runs one server per block
+  with those flags on top of the plan's, the same arms in each. `--smoke` checks every flag and value
+  against `launch_server --help` with the hook loaded; without that check `evict1` lost two blocks to a
+  value the CLI refuses.
+- Container memory (evict1): the scheduler (9 GB), tokenizer and detokenizer (6.6 GB each) and the
+  client (1 GB) summed to 35 GB resident at step 12, the 32 GB pilot container was killed twice, and
+  Modal re-ran the function from the start with no error on the client side (`cpu.jsonl` shows each
+  restart as the clock resetting). orchestrate then appended the new run to the same steps and calls
+  files; `crossover.py` keeps only the last run of each sim, `analyze.py` does not know about restarts
+  (its `cache_hit` for that arm mixes them). The pilot function now requests 48 GB with a 96 GB limit.
 
 ## Where this leaves her three items
 
@@ -202,8 +250,11 @@ wall, so there is no idle time to recover on the client side.
    K = 4 arms, whose same-work loss (0.25-0.69) this bug explains.
 3. **KV capacity: unchanged in kind, now measurable exactly.** With same-work at 1.0, any KV policy
    can be evaluated on wall time alone, which was the point of fixing item 2 first. Prompt growth
-   (2.3k tokens per step) is the lever that matters most. The crossover table in section 3 is the
-   target: concurrent already wins through step 9 and loses from the step the pool overflows.
+   (2.3k tokens per step) is the lever that matters most. The crossover tables in section 3 are the
+   target: concurrent wins until the pool overflows and loses after. First policy result (2026-11-07
+   evening): `--schedule-policy lpm` alone cuts both arms by 23% and shrinks the concurrent arm's
+   deficit over eight steps to 4%, with its cache hit at 0.38 instead of zero at step 12. MRU eviction,
+   which the CLI refused until the hook extended its choices, is in `evict2`.
 4. **The interventions in her plans (added 2026-11-07).** Branches b1-b7 of `plans/w30/cross_job*.json`
    differ only in which agent posts the placeholder "Breaking: rumour seeded by agent k". The follow
    graph is empty at the fork (0 follow rows at step 4) and feeds come from the recommender draw, so

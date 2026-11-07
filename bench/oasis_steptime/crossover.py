@@ -8,6 +8,10 @@ Usage: python crossover.py PILOT_DIR [--json OUT]
 Sequential time through step t = the sum of both branches' step walls, in the arm whose name
 starts with "iso"; concurrent time = the latest end of step t over the branches of the arm
 whose name starts with "k", measured from the earliest start of its first branch step.
+
+When the container restarts mid-run (evict1, 2026-11-07: Modal re-ran the function twice during
+the first block), orchestrate appends a fresh run of the same sim to the same steps and calls
+files. Only the last run counts here: a new run shows as the step number going backwards.
 """
 import argparse
 import collections
@@ -25,11 +29,29 @@ def _rows(path):
                 yield json.loads(line)
 
 
+DROPPED = collections.Counter()  # sim -> records from earlier, restarted runs (see the module docstring)
+
+
+def _last_run(path):
+    rows = list(_rows(path))
+    start, prev = 0, None
+    for i, r in enumerate(rows):
+        st = r.get("step")
+        if st is None:
+            continue
+        if prev is not None and st < prev:
+            start = i
+        prev = st
+    if start:
+        DROPPED[os.path.basename(path).split(".jsonl")[0]] += start
+    return rows[start:]
+
+
 def _steps(bdir):
     """sim -> step -> (start, end) for steps with LLM calls."""
     out = collections.defaultdict(dict)
     for f in sorted(glob.glob(os.path.join(bdir, "steps", "*.jsonl*"))):
-        for r in _rows(f):
+        for r in _last_run(f):
             if r.get("n_llm", 0) and r.get("m_end") is not None:
                 out[r["sim"]][r["step"]] = (r["m_start"], r["m_end"])
     return out
@@ -40,7 +62,7 @@ def _hits(bdir):
     out = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0]))
     for f in sorted(glob.glob(os.path.join(bdir, "calls", "*.jsonl*"))):
         sim = os.path.basename(f).split(".jsonl")[0]
-        for r in _rows(f):
+        for r in _last_run(f):
             st = r.get("step")
             if st is None:
                 continue
@@ -93,9 +115,13 @@ def main():
     a = ap.parse_args()
     out = {}
     for bdir in sorted(d for d in glob.glob(os.path.join(a.pilot, "*")) if os.path.isdir(os.path.join(d, "steps"))):
+        DROPPED.clear()
         t = block_table(bdir)
         if t is None:
             continue
+        if DROPPED:
+            t["dropped_records_from_restarted_runs"] = dict(DROPPED)
+            print(f"note: block {os.path.basename(bdir)} holds earlier, restarted runs; dropped records: {dict(DROPPED)}")
         out[os.path.basename(bdir)] = t
         print(f"== block {os.path.basename(bdir)}: {t['concurrent_arm']} / {t['sequential_arm']}, branches {t['branches']}")
         print("step | seq cum s | con cum s | ratio | hit seq (per branch) | hit con (per branch)")

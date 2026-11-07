@@ -3,6 +3,7 @@
 rumour-spread check (her next step 1, 2026-11-06).
 
     modal run scripts/modal_oasis.py --smoke                        # image, both envs, harness imports, plan dry run
+    modal run scripts/modal_oasis.py --run-id evict2 --no-output-cache --blocks "mru:radix-eviction-policy=mru;lpm:schedule-policy=lpm"  # one server per block
     modal run --detach scripts/modal_oasis.py --run-id rumour1      # personas, warm-up, ctrl + b1, checks
     modal run --detach scripts/modal_oasis.py --run-id rumour2 --profiles-from rumour1 --seed-text "..."
     IASERVE_MODAL_GPU=L4 modal run --detach scripts/modal_oasis.py --run-id rumour_l4   # sixth of the KV pool: eviction from step 1
@@ -478,6 +479,15 @@ def smoke_check(spec: Dict[str, Any]) -> Dict[str, Any]:
                        capture_output=True, text=True)
     checks["server_env"] = r.stdout.strip() if r.returncode == 0 else f"FAIL: {r.stderr[-400:]}"
     plan = build_plan(spec, {"gpu_mem_gib": 24}, "/x")
+    try:  # the server's CLI, with the hook: a wrong flag or value fails here, not after an hour on a GPU
+        _adapt_flags(plan["server"], also=["export-metrics-to-file", "export-metrics-to-file-dir"])
+        for b in plan["blocks"]:
+            if b.get("server"):
+                _adapt_flags(b["server"])
+        ev = sorted(_server_options()["choices"].get("--radix-eviction-policy", []))
+        checks["server_flags"] = f"ok; --radix-eviction-policy choices with the hook: {ev}"
+    except Exception as e:  # noqa: BLE001
+        checks["server_flags"] = f"FAIL: {e}"
     plan_path = Path("/tmp/smoke_plan.json")
     plan_path.write_text(json.dumps(plan))
     r = subprocess.run([sys.executable, f"{HARNESS}/orchestrate.py", "--plan", str(plan_path), "--out", "/tmp/smoke_out",
@@ -497,21 +507,34 @@ def smoke_check(spec: Dict[str, Any]) -> Dict[str, Any]:
 _SERVER_OPTS: Dict[str, Any] = {}
 
 
-def _server_options() -> set:
-    """Every --option the installed sglang.launch_server accepts (its --help), once per container."""
+def _server_options() -> Dict[str, Any]:
+    """What the installed sglang.launch_server accepts, from its --help with sglang_hooks loaded the
+    way orchestrate.py loads it (the hook extends --radix-eviction-policy's choices): "opts", every
+    --option; "choices", option -> the values it lists. Once per container."""
     import re
 
     if "opts" not in _SERVER_OPTS:
-        r = subprocess.run([sys.executable, "-m", "sglang.launch_server", "--help"], capture_output=True, text=True, timeout=900)
-        _SERVER_OPTS["opts"] = set(re.findall(r"--[a-z0-9][a-z0-9-]*", r.stdout + r.stderr))
-    return _SERVER_OPTS["opts"]
+        hook_dir = Path("/tmp/mw_help_hook")
+        hook_dir.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ, MW_SGL_HOOK_DIR=str(hook_dir),
+                   PYTHONPATH=f"{HARNESS}/sglang_hooks" + (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""))
+        r = subprocess.run([sys.executable, "-m", "sglang.launch_server", "--help"], capture_output=True, text=True, timeout=900,
+                           env=env)
+        text = r.stdout + r.stderr
+        _SERVER_OPTS["opts"] = set(re.findall(r"--[a-z0-9][a-z0-9-]*", text))
+        _SERVER_OPTS["choices"] = {k: {x.strip() for x in v.split(",")}
+                                   for k, v in re.findall(r"(--[a-z0-9][a-z0-9-]*) \{([^}]+)\}", text)}
+    return _SERVER_OPTS
 
 
 def _adapt_flags(flags: Dict[str, Any], also: List[str] = ()) -> Dict[str, Any]:
     """Plan flags against this SGLang's CLI: renamed flags are translated (0.5.23 split
-    --cuda-graph-max-bs into -decode and -prefill, so the old name is ambiguous), unknown ones
-    raise before the server is launched. `also` names flags orchestrate.py adds itself."""
-    opts = _server_options()
+    --cuda-graph-max-bs into -decode and -prefill, so the old name is ambiguous); unknown flags, and
+    values outside an option's listed choices, raise before the server is launched (evict1 lost two
+    blocks to `--radix-eviction-policy mru`, which 0.5.10's CLI refuses without the hook). `also`
+    names flags orchestrate.py adds itself."""
+    so = _server_options()
+    opts, choices = so["opts"], so["choices"]
     out = dict(flags)
     if "--cuda-graph-max-bs" not in opts and "--cuda-graph-max-bs-decode" in opts and "cuda-graph-max-bs" in out:
         out["cuda-graph-max-bs-decode"] = out.pop("cuda-graph-max-bs")
@@ -519,6 +542,10 @@ def _adapt_flags(flags: Dict[str, Any], also: List[str] = ()) -> Dict[str, Any]:
     missing = [k for k in out if f"--{k}" not in opts]
     if missing:
         raise RuntimeError(f"this SGLang has no option(s) {missing}; its CLI lists {len(opts)} options")
+    for k, v in out.items():
+        allowed = choices.get(f"--{k}")
+        if allowed and v is not True and str(v) not in allowed:
+            raise RuntimeError(f"this SGLang does not accept --{k} {v}; it lists {sorted(allowed)}")
     for k in also:
         if f"--{k}" not in opts:
             print(f"!!! this SGLang has no --{k}, which orchestrate.py passes; the block will fail", flush=True)
@@ -613,8 +640,11 @@ def run_determinism_tests(spec: Dict[str, Any]) -> bytes:
     return _tar_bytes(det)
 
 
-@app.function(gpu=GPU, cpu=8.0, memory=32 * 1024, timeout=4 * 3600, volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol},
-              secrets=secrets)
+# Memory: evict1 (2026-11-07) summed to 35 GB resident at step 12 (scheduler 9 GB, tokenizer and
+# detokenizer 6.6 GB each, client 1 GB) and the 32 GB container was killed twice; Modal re-ran it
+# from the start (35 min lost, and orchestrate appended the restarted runs to the same records).
+@app.function(gpu=GPU, cpu=8.0, memory=(48 * 1024, 96 * 1024), timeout=4 * 3600,
+              volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol}, secrets=secrets)
 def run_pilot(spec: Dict[str, Any]) -> bytes:
     run_dir = Path(RUNS_DIR) / spec["run_id"]
     run_dir.mkdir(parents=True, exist_ok=True)

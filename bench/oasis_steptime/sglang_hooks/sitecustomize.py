@@ -40,6 +40,12 @@ into a previous reply gets different logits than a cold prefill (cache_invarianc
 `CacheInitParams.disable_finished_insert` for exactly this, unwired (removed in 0.5.21, so on
 0.5.21+ this hook warns and does nothing); this sets it on every RadixCache, so only prefilled prompts are cached (the next step then recomputes the previous
 reply, ~200 tokens of a ~15k prompt). Logged as "RadixCache.disable_finished_insert" in "loaded".
+
+--radix-eviction-policy accepts fifo, mru, filo and priority as well (2026-11-07, eviction experiments in
+docs/oasis_rumour_and_determinism.md): 0.5.10's CLI lists only lru/lfu/slru (server_args.py
+RADIX_EVICTION_POLICY_CHOICES) while RadixCache maps all seven names to a strategy (radix_cache.py), and
+server_args.py offers add_radix_eviction_policy_choices for extending the list; _patch_server_args calls
+it. A version whose cache does not know the name fails at start-up with "Unknown eviction policy".
 """
 import os
 import sys
@@ -282,7 +288,19 @@ if _DIR:
         _patch_policy(mod)
         _patch_admit(mod)
 
-    _PATCHES = {"sglang.srt.managers.schedule_policy": _patch_schedule_policy,
+    def _patch_server_args(mod):
+        """Let --radix-eviction-policy take every name RadixCache implements, not only the three the
+        CLI lists (see the module docstring)."""
+        add = getattr(mod, "add_radix_eviction_policy_choices", None)
+        have = getattr(mod, "RADIX_EVICTION_POLICY_CHOICES", None)
+        if add is None or have is None:
+            return
+        extra = [p for p in ("fifo", "mru", "filo", "priority") if p not in have]
+        if extra:
+            add(extra)
+
+    _PATCHES = {"sglang.srt.server_args": _patch_server_args,
+                "sglang.srt.managers.schedule_policy": _patch_schedule_policy,
                 "sglang.srt.observability.req_time_stats": _patch_time_stats,
                 "sglang.srt.mem_cache.radix_cache": _patch_evict,
                 "sglang.srt.managers.schedule_batch": _patch_retract}
