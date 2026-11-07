@@ -698,7 +698,7 @@ def main(
     persona_seed: int = 7,
     embedder: str = "BAAI/bge-m3",
     profiles_from: str = "",
-    context_length: int = 32768,
+    context_length: int = 65536,
     deterministic: bool = True,
     keywords: str = KEYWORDS,
     concurrent: bool = True,

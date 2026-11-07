@@ -150,6 +150,26 @@ hits differ, the 0.5.10 defect shows.
   would cut both the pool pressure and the context overflow; KV policy work (her item 3) only decides
   what to evict.
 
+**Update 2026-11-07, from the fixed run** (`rumour1_noout`, same-work 1.0 throughout, so the timing
+comparison is clean): the concurrent arm is faster than the two sequential runs until the pool
+overflows, then slower. Cumulative wall to finish each branch step, concurrent over sequential, with
+each arm's cache hit at that step (ctrl / b1):
+
+| Through step | 7 | 9 | 10 | 12 |
+|---|---|---|---|---|
+| Concurrent / sequential wall | 0.67 | 0.92 | 1.41 | 1.28 |
+| Cache hit, concurrent | 0.84 / 0.80 | 0.38 / 0.66 | 0.29 / 0.37 | 0.01 / 0.00 |
+| Cache hit, sequential | 0.81 / 0.80 | 0.85 / 0.84 | 0.86 / 0.84 | 0.39 / 0.31 |
+
+Concurrent costs 0.204 s per 1k uncached prompt tokens against 0.263 sequential (bigger batches), so
+it wins while the cache holds and loses once two branches' prompts stop fitting in the pool (step 9
+at K = 2; one branch alone overflows at step 11). Cross-branch sharing is 3.4% of prompt tokens,
+nearly all at step 5, so the win is batching, not sharing. Making concurrent faster over all eight
+steps is therefore her item 3: a step-aware eviction policy (every agent's prefix is reused exactly
+once per step, the cyclic scan that LRU serves worst when it exceeds the pool), a memory window on
+prompts, or reporting the crossover against pool size. Both arms' servers were busy 98-100% of the
+wall, so there is no idle time to recover on the client side.
+
 ## Runner notes
 
 - `modal run --detach scripts/modal_oasis.py --run-id X` spawns the remote call and polls; a client
@@ -165,18 +185,30 @@ hits differ, the 0.5.10 defect shows.
 1. **Rumour spread: answered.** The platform produces sensible, in-character behaviour; the 4B model
    uses the tools on every call; a seeded rumour reaches most of a 30-agent world within a few steps
    and changes every agent's feed within four. Comments are the channel; follows barely happen. No
-   persona or tool edits are needed for the intervention to matter. Raise the context length to 64k
-   for 8-step runs (`--context-length 65536`), or add a memory window.
+   persona or tool edits are needed for the intervention to matter. The 8-step plans now set
+   `context-length` 65536 (2026-11-07); a memory window would be the real fix.
 2. **Deterministic mode: cause found and fixed on 0.5.10.** Decoded KV reused as a cache prefix is
    not equivalent to prefilled KV; keeping generated tokens out of the radix cache
    (`MW_SGL_NO_OUTPUT_INSERT=1` via her `sglang_hooks`, `--no-output-cache` in the runner) gives
    exact sequential-vs-concurrent agreement with the cache on and no measurable cost. Disabling the
    cache also works at 1.7x the time. Moving to 0.5.23 alone does not. Worth reporting upstream with
-   `cache_invariance.py` as the reproducer. For her Cannon jobs: export `MW_SGL_NO_OUTPUT_INSERT=1`
-   in `job.sh` (the hook directory is already on the server's PYTHONPATH).
+   `cache_invariance.py` as the reproducer. `job.sh` now exports `MW_SGL_NO_OUTPUT_INSERT=1`
+   (2026-11-07; the hook directory is already on the server's PYTHONPATH); the server's "loaded"
+   hook line should name `RadixCache.disable_finished_insert`. Still to do on Cannon: one
+   sequential-vs-concurrent pair at the K and world she will report, and a rerun of cross_job2's
+   K = 4 arms, whose same-work loss (0.25-0.69) this bug explains.
 3. **KV capacity: unchanged in kind, now measurable exactly.** With same-work at 1.0, any KV policy
    can be evaluated on wall time alone, which was the point of fixing item 2 first. Prompt growth
-   (2.3k tokens per step) is the lever that matters most.
+   (2.3k tokens per step) is the lever that matters most. The crossover table in section 3 is the
+   target: concurrent already wins through step 9 and loses from the step the pool overflows.
+4. **The interventions in her plans (added 2026-11-07).** Branches b1-b7 of `plans/w30/cross_job*.json`
+   differ only in which agent posts the placeholder "Breaking: rumour seeded by agent k". The follow
+   graph is empty at the fork (0 follow rows at step 4) and feeds come from the recommender draw, so
+   the seeder barely matters and the seven branches are near-replicates of one intervention. Distinct
+   messages (a rumour, a correction, a counter-rumour) would be distinct interventions; the placeholder
+   text itself is untested here (this run used a realistic post). Either way the intervention changes
+   every feed within four steps, so this workload is the worst case for cross-branch sharing, which
+   is fine for the system claim but should be stated.
 
 Every number above is from one world of 30 agents on one A100; the same-work results are exact
 counts, the reach numbers are one sample.
