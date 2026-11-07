@@ -201,12 +201,31 @@ concurrent / sequential wall per step:
 
 The two runs of the same configuration (lru and `rumour1_noout`) agree on the shape and differ in
 when the collapse starts (step 9 against 10) and how deep it goes (1.23 against 1.48): single runs
-near the overflow point are noisy, which is why `evict2` repeats both blocks. `evict2` (started the
-same evening: blocks mru, mru_lpm, lpm, lru) tests whether MRU eviction suits this access pattern.
-Every agent's prefix is reused exactly once per step, a cyclic scan over a working set 1.6x the pool;
-LRU then evicts exactly the entries about to be needed (the concurrent arm's hit rate of 0.00 at step
-12 is that pathology), while MRU evicts the entry just used, which is not needed until the next step,
-and should keep a stable fraction of the agents hitting.
+near the overflow point are noisy, so `evict2` repeated both blocks and added MRU eviction, the
+policy that suits a cyclic scan (every agent's prefix is reused once per step over a working set
+1.6x the pool, the pattern LRU serves worst). `evict2`, the same evening: four servers, no restart,
+same-work 1.0 in all four.
+
+| Block | Admission / eviction | Sequential | Concurrent | Concurrent / sequential | Concurrent ahead through step | Worst point | Cache hit at step 12, sequential / concurrent |
+|---|---|---|---|---|---|---|---|
+| lru | FCFS / LRU, her flags | 950 s | 1102 s | 1.16 | 7 (even at 8) | 1.37 at step 10 | 0.21, 0.19 / 0.00, 0.01 |
+| mru | FCFS / MRU | 1037 s | 1097 s | 1.06 | 8 | 1.31 at step 10 | 0.08, 0.04 / 0.00, 0.02 |
+| lpm | LPM / LRU | 808 s | 857 s | 1.06 | 9 (even at 10) | 1.10 at step 11 | 0.41, 0.44 / 0.37, 0.27 |
+| mru_lpm | LPM / MRU | 806 s | 878 s | 1.09 | 10 | 1.14 at step 11 | 0.46, 0.44 / 0.29, 0.22 |
+
+LPM admission repeats: the sequential arm 15% faster, the concurrent arm 22% faster, concurrent
+even at step 10 and 6% behind at the end against 16% with her flags. MRU eviction changes nothing
+for the concurrent arm and costs the sequential arm 9%. The per-call records say why. All 30 agents
+of a step send their requests within 0.1 s (29 in flight at arrival); the scheduler admits as many as
+fit and locks their paths, and the only evictable nodes left are the waiting agents' previous-step
+prefixes, so every eviction policy evicts the same tokens. MRU did behave as MRU (15% of the tokens
+it freed had been idle under a second, against 0% for LRU) with no effect on hits. Admission order
+is the lever: LPM runs the requests whose prefix is cached first, and the ones that wait and lose
+their prefix are those with the least to lose. The remaining gap is structural, two branches'
+working set against one pool, and cutting prompt growth (a memory window) is what would move it.
+One request of `mru_lpm/iso_int.r0.ctrl` (step 10, agent 28) failed on a dropped upstream
+connection, the only non-200 reply in the run's 1920 calls; `analyze.py` marks that arm rejected,
+and the block's concurrent arm is clean.
 
 ## Runner notes
 
@@ -253,8 +272,10 @@ and should keep a stable fraction of the agents hitting.
    (2.3k tokens per step) is the lever that matters most. The crossover tables in section 3 are the
    target: concurrent wins until the pool overflows and loses after. First policy result (2026-11-07
    evening): `--schedule-policy lpm` alone cuts both arms by 23% and shrinks the concurrent arm's
-   deficit over eight steps to 4%, with its cache hit at 0.38 instead of zero at step 12. MRU eviction,
-   which the CLI refused until the hook extended its choices, is in `evict2`.
+   deficit over eight steps to 4-6%, with its cache hit at 0.3-0.4 instead of zero at step 12 (two
+   runs each). MRU eviction (`evict2`) changes nothing: with 30 simultaneous arrivals the eviction
+   policy has no choice to make, admission order has. What is left is structural, and prompt growth
+   is the lever.
 4. **The interventions in her plans (added 2026-11-07).** Branches b1-b7 of `plans/w30/cross_job*.json`
    differ only in which agent posts the placeholder "Breaking: rumour seeded by agent k". The follow
    graph is empty at the fork (0 follow rows at step 4) and feeds come from the recommender draw, so
