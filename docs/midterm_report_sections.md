@@ -12,8 +12,9 @@ Porting notes
   application order...") followed by two paragraphs. If 2.3 gets long, the bullet and paragraphs can become
   **2.4 Deterministic inference** unchanged.
 - **Section 3** keeps the existing first bullet; the bullets below follow it and replace the placeholder.
-- About 1,500 words of prose plus the figure and one table, roughly 1.7 pages, so the report lands at about
-  four pages. If it runs over, cut the Cannon sentence in 2.1 first, then the last Section 3 bullet.
+- About 1,900 words of prose plus the figure and one table, roughly two pages, so the report lands a little
+  over four. If it runs over, cut in this order: the Cannon sentence in 2.1, the last Section 3 bullet, the
+  parenthetical about equal cached lengths in 2.3, then the "Share prefixes" bullet in Section 3.
 - Numbers come from `runs/modal/{evict1,evict2,rumour1*}/pilot/summary.json` and `crossover.json` (raw
   telemetry on the repo's `telemetry-2026-11-07` release) and, for the Cannon four-branch runs, from
   Michelle's `docs/w30_cross_job2_diagnosis.md`.
