@@ -7,7 +7,12 @@ Porting notes
 
 - **2.1** is empty in the current PDF; the text under "2.1" fills it. It refers to **Figure 3**
   (`docs/figures/w1_crossover.pdf`, column width; `docs/figures/make_w1_crossover.py` regenerates it) and
-  **Table 1**.
+  **Table 1**. The LaTeX for both floats is in `docs/midterm_report_floats.tex`, in the template's own
+  conventions and compiled against it: paste it into 2.1 right after the paragraph that first mentions
+  them ("Figure 3 and Table 1 compare the two arms ..."), upload the figure PDF to a `figures/` folder in
+  the Overleaf project, and write the references as `\cref{fig:w1-crossover}` and `\cref{tab:w1-policies}`
+  instead of the literal "Figure 3" and "Table 1" used below. Since 2.1 comes before 2.2, this figure will
+  be numbered 1 and Michelle's become 2 and 3; any "Figure 1" typed literally in her text needs a `\cref`.
 - The determinism text is a **third bullet for 2.3** (after "We introduced a deterministic action
   application order...") followed by two paragraphs. If 2.3 gets long, the bullet and paragraphs can become
   **2.4 Deterministic inference** unchanged.
