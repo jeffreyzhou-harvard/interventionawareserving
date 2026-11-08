@@ -54,11 +54,11 @@ def main():
     e2 = load(os.path.join(ROOT, "runs/modal/evict2/crossover.json"))
     e1 = load(os.path.join(ROOT, "runs/modal/evict1/crossover.json"))
     series = {  # label -> (colour, main run rows, repeat runs rows)
-        "FCFS admission, LRU eviction (default)": (BLUE, e2["lru"]["rows"], [e1["lru"]["rows"]]),
-        "LPM admission": (ORANGE, e2["lpm"]["rows"], [e1["lpm"]["rows"]]),
+        "FCFS / LRU (default)": (BLUE, e2["lru"]["rows"], [e1["lru"]["rows"]]),
+        "LPM / LRU": (ORANGE, e2["lpm"]["rows"], [e1["lpm"]["rows"]]),
     }
     if a.extra_fcfs:
-        series["FCFS admission, LRU eviction (default)"][2].append(load(a.extra_fcfs)["fcfs"]["rows"])
+        series["FCFS / LRU (default)"][2].append(load(a.extra_fcfs)["fcfs"]["rows"])
     ws = working_set(os.path.join(ROOT, "runs/modal/evict2/pilot/lru"))
 
     plt.rcParams.update({"font.size": 7.5, "font.family": "sans-serif", "axes.edgecolor": INK2,
@@ -78,14 +78,15 @@ def main():
         ax1.plot(post, [r["ratio"] for r in main], "o", color=col, ms=2.6, mec="white", mew=0.5)
     ax1.axhline(1.0, color=INK2, lw=0.6, ls=(0, (3, 2)))
     ax1.text(post[0] - 0.05, 1.015, "sequential = concurrent", color=INK2, fontsize=6.5, va="bottom")
-    ax1.set_ylabel("Concurrent wall / sequential wall\n(cumulative through step)")
+    ax1.set_ylabel("Concurrent / sequential wall\n(cumulative through step)")
     ax1.set_ylim(0.45, 1.55)
     ax1.set_yticks([0.5, 0.75, 1.0, 1.25, 1.5])
     ax1.grid(axis="y", color=GRID, lw=0.5)
     ax1.set_axisbelow(True)
-    ax1.legend(loc="upper left", frameon=False, fontsize=6.5, handlelength=1.6, borderaxespad=0.2)
+    ax1.legend(loc="upper left", bbox_to_anchor=(0.11, 1.0), frameon=False, fontsize=6.5, handlelength=1.6,
+               borderaxespad=0.2, title="Admission / eviction", title_fontsize=6.5, alignment="left")
     ax1.text(0.01, 0.02, "thin lines: repeat runs", transform=ax1.transAxes, color=INK2, fontsize=6)
-    ax1.text(-0.2, 1.02, "(a)", transform=ax1.transAxes, fontsize=8, fontweight="bold")
+    ax1.text(0.02, 0.96, "(a)", transform=ax1.transAxes, fontsize=8, fontweight="bold", va="top")
 
     # top axis: working set over pool
     top = ax1.secondary_xaxis("top")
@@ -109,7 +110,7 @@ def main():
     ax2.plot([], [], color=INK2, lw=1.8, label="concurrent arm")
     ax2.plot([], [], color=INK2, lw=1.1, ls=(0, (3, 1.5)), label="sequential arm")
     ax2.legend(loc="upper right", frameon=False, fontsize=6.5, handlelength=1.8, borderaxespad=0.2)
-    ax2.set_ylabel("Prefix-cache hit\n(cached / prompt tokens, per step)")
+    ax2.set_ylabel("Prefix-cache hit per step\n(cached / prompt tokens)")
     ax2.set_ylim(-0.03, 1.0)
     ax2.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
     ax2.set_xlabel("Simulation step after the fork")
@@ -117,7 +118,7 @@ def main():
     ax2.set_xlim(post[0] - 0.3, post[-1] + 0.3)
     ax2.grid(axis="y", color=GRID, lw=0.5)
     ax2.set_axisbelow(True)
-    ax2.text(-0.2, 1.02, "(b)", transform=ax2.transAxes, fontsize=8, fontweight="bold")
+    ax2.text(0.02, 0.96, "(b)", transform=ax2.transAxes, fontsize=8, fontweight="bold", va="top")
 
     for ax in (ax1, ax2):
         for s in ("top", "right"):
