@@ -41,16 +41,15 @@ as the accuracy check, the fraction of its prompts identical to the sequential a
 from a mean of 6k tokens at the first step after the fork to 26k at the eighth (maximum 43k), while replies
 are tool calls of 161 tokens (median). Per arm, 7.2M prompt tokens are processed against 74k generated
 tokens: unlike Workload 2, this workload is prefill-bound, and the prefix cache rather than decode batching
-decides its cost. The reuse is lopsided. Within a branch, 78% of a step's prompt tokens repeat the agent's
-previous prompt; across branches only 3% of all tokens are shared, nearly all at the first step after the
-fork (48% at step 1, 8% at step 2, under 1% from step 4), because one changed post changes every agent's
-feed: the number of agents whose prompts are identical in the two branches falls 26, 14, 2, 0 of 30 over the
-first four steps. The KV pool binds early. A single branch step's prompts exceed the pool from the fifth
-step after the fork and the two branches' together from the second (top axis of Figure 3), and the server is
-busy 98.5-99.8% of each arm's wall, so there is no idle GPU time for a client-side scheduler to recover at
-this world size. Our Cannon runs at K = 4 branches showed the same regime more severely (KV pressure for
-93-100% of every arm's step wall, every K = 4 arm slower than running the branches one by one) but predate
-the fix of Section 2.3, so their arms did not do exactly identical work. The runs below do.
+decides its cost. The reuse is lopsided: within a branch, 78% of a step's prompt tokens repeat the agent's
+previous prompt, but across branches only 3% of all tokens are shared, nearly all at the first step after
+the fork (48% at step 1, under 1% from step 4), because one changed post changes every agent's feed within
+four steps. The KV pool binds early: a single branch step's prompts exceed the pool from the fifth step
+after the fork and the two branches' together from the second (top axis of Figure 3), and the server is busy
+98.5-99.8% of each arm's wall, so there is no idle GPU time for a client-side scheduler to recover. Our
+Cannon runs at K = 4 branches showed the same regime more severely (KV pressure for 93-100% of every arm's
+step wall, every K = 4 arm slower than running the branches one by one) but predate the fix of Section 2.3,
+so their arms did not do exactly identical work. The runs below do.
 
 **Results.** Figure 3 and Table 1 compare the arms under SGLang's default scheduling (FCFS admission, LRU
 eviction) and three alternatives, each on its own server. Concurrency wins while the cache holds and loses
@@ -84,14 +83,13 @@ fork. In every row the concurrent arm's prompts were identical to the sequential
 | LPM / MRU | 806 | 878 | 1.09 | 6 | 0.45 / 0.26 |
 
 **Figure 3 caption.** Workload 1 on one A100 80 GB: two branches of a 30-agent OASIS world run concurrently
-against one SGLang server versus one after the other. (a) Cumulative wall of the concurrent arm over the
-sequential arm, by step after the fork, under SGLang's default scheduling (FCFS admission, LRU eviction) and
-with longest-prefix-match admission; thick lines are the main run, thin lines repeat runs. The top axis gives
-the two branches' prompt tokens per step as a multiple of the 448k-token KV pool. (b) Prefix-cache hit per
-step (cached over prompt tokens) for the concurrent arm (solid, mean of the two branches) and the sequential
-arm (dashed). Concurrency wins while the pool holds the working set and loses once it does not; admission
-order sets how much of the cache survives. Both arms did identical work: every prompt in the concurrent arm
-was identical to the sequential run's.
+against one SGLang server versus one after the other, doing identical work. (a) Cumulative wall of the
+concurrent arm over the sequential arm by step after the fork, under SGLang's default scheduling (FCFS
+admission, LRU eviction) and with longest-prefix-match admission; thin lines are repeat runs. The top axis
+gives the two branches' prompt tokens per step as a multiple of the 448k-token KV pool. (b) Prefix-cache hit
+per step for the concurrent arm (solid, mean of the two branches) and the sequential arm (dashed).
+Concurrency wins while the pool holds the working set and loses once it does not; admission order sets how
+much of the cache survives.
 
 ---
 
@@ -103,7 +101,7 @@ sampling, after He et al., 2025) promises this, and the harness checks it throug
 of (agent, step) prompts in a concurrent run that are byte-identical to the sequential run of the same
 branch. In our Cannon runs at K = 4 same-work was 0.25-0.69, and every divergence compounded, since one
 changed reply changes every later feed. Nearly all divergent calls had different cached-prefix lengths in the
-two runs, but 0.6-4% diverged with the same prompt, seed and cached length, so the cause was not obvious.
+two runs, but 0.6-4% diverged with the same prompt, seed and cached length.
 
 **Cause.** We isolated it outside OASIS with a reproducer: a 10k-token prompt is generated cold, then again
 after warming the cache with prefixes of it, and the outputs are compared token by token and logprob by
@@ -121,13 +119,12 @@ still caches outputs.
 **Fix and verification.** We keep generated tokens out of the radix cache: SGLang 0.5.10 has the switch
 (`disable_finished_insert`) but nothing sets it, and a small import-time hook in our harness does. The cache
 then holds only prefill-written KV, which the reproducer shows to be bit-identical to a cold prefill at every
-prefix length (12 warm-up variants, both batch sizes). In the full workload (Table 2) same-work rose from
-0.62, collapsing to zero once the pool filled, to 1.00 at every step, with the cache hit unchanged (0.64
-against 0.62) and the run no slower: the next step re-prefills the previous reply, about 160 tokens of a
-6-26k prompt. Turning the cache off also gives 1.00, at 1.9x the time. Every concurrent arm we have run since
-(eight arms, 3,840 calls) matched its sequential arm exactly. This gives the project its accuracy metric for
-the serving work, exact identity of every prompt and reply with the sequential run, checked on each
-optimisation, and we are reporting the defect upstream with the reproducer.
+prefix length. In the full workload (Table 2) same-work rose from 0.62, collapsing to zero once the pool
+filled, to 1.00 at every step, with the cache hit unchanged (0.64 against 0.62) and the run no slower: the
+next step re-prefills the previous reply, about 160 tokens of a 6-26k prompt. Turning the cache off also
+gives 1.00, at 1.9x the time. Every concurrent arm we have run since (eight arms, 3,840 calls) matched its
+sequential arm exactly, which gives the project its accuracy metric for the serving work: exact identity of
+every prompt and reply with the sequential run. We are reporting the defect upstream with the reproducer.
 
 **Table 2.** Same-work by step after the fork (fraction of the concurrent arm's 60 prompts per step identical
 to the sequential arm's), Workload 1, two branches. Wall is the sequential arm's.
@@ -168,14 +165,14 @@ divergence begins at step 5, before any of them.)
   measure the cost of deterministic mode (1.5-1.7x in our timing pilot) and which gains survive on a normal
   server, and file the SGLang defect upstream with the reproducer.
 - **Carrying the telemetry to Workload 2.** Raising concurrency in the multiagent-collusion client (first
-  bullet) moves vLLM into the same KV-bound regime. We will add the same per-request records there (prefix
-  hits, preemptions, queue time, pool pressure) and test admission order and pool pressure against the
-  fidelity check of Section 2.2, under the fixed apply order of Section 2.3.
+  bullet) moves vLLM into the same KV-bound regime; we will add the same per-request records there (prefix
+  hits, preemptions, queue time, pool pressure) and test admission order against the fidelity check of
+  Section 2.2, under the fixed apply order of Section 2.3.
 - **Intervention design for Workload 1.** A seeded rumour reached 18 of 30 agents and changed every feed
-  within four steps, but on OASIS's empty initial follow graph with a random recommender the identity of the
-  seeding agent barely matters, so the seven seeder branches in our plans are close to replicates. To make
-  "which starting agent spreads a rumour fastest" discriminating we will seed a follow graph (or compare
-  distinct messages: rumour, correction, counter-rumour), which also sets how much the branches share.
+  within four steps, but on OASIS's empty initial follow graph the identity of the seeding agent barely
+  matters, so the seven seeder branches in our plans are close to replicates. To make "which starting agent
+  spreads a rumour fastest" discriminating we will seed a follow graph, or compare distinct messages (rumour,
+  correction, counter-rumour), which also sets how much the branches share.
 
 ---
 
