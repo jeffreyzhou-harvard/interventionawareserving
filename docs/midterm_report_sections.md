@@ -60,8 +60,9 @@ predate the fix described in section 2.3, so their arms did not do exactly ident
 Figure 3 and Table 1 compare the two arms under SGLang's default scheduling (first-come-first-served
 admission and LRU eviction) and under three alternatives, each on its own server. Running the branches
 concurrently wins while the cache holds and loses once it overflows. For the first three steps after the
-fork the concurrent arm needs only 57-70% of the sequential arm's time, because it batches two branches'
-prefills together (an uncached prompt token is about 14% cheaper). With the default scheduling, the
+fork the concurrent arm needs only 57-70% of the sequential arm's time: at the fork step the intervention
+branch's prompts are almost entirely still cached from the control branch, and after that it batches two
+branches' prefills together (an uncached prompt token is about 14% cheaper). With the default scheduling, the
 concurrent arm's cache hit rate then collapses from 0.8 to zero between the fourth and seventh step (Figure
 3b), and it finishes 16% slower than the sequential arm; three runs of this configuration agree on the shape.
 The server records explain why. All 30 agents of a branch step submit their requests within a tenth of a

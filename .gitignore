@@ -25,3 +25,6 @@ log/
 .idea/
 .vscode/
 *.log
+
+# third-party skills installed with skillfish for figure work (SKILL.md only)
+.claude/
