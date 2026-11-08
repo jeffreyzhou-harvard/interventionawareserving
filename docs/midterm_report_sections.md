@@ -12,9 +12,10 @@ Porting notes
   the platform side). If 2.3 gets long, make it **2.4 Deterministic inference** with the same text. It
   refers to **Table 2**.
 - **Section 3** keeps Michelle's first bullet; the bullets below follow it and replace the placeholder.
-- Length: about 1,600 words plus a figure and two tables, roughly 1.8 pages, which puts the report at the
-  4-page cap. If it runs over, cut in this order: Table 2 (its last column and the sentence "In the full
-  workload ..." carry it), the Cannon K = 4 sentence in 2.1, the last Section 3 bullet.
+- Length: about 1,750 words of prose plus a column-width figure and two tables, roughly 1.8-2 pages, which
+  puts the report at the 4-page cap. If it runs over, cut in this order: Table 2 (the sentence "In the full
+  workload ..." carries it), the Cannon K = 4 sentence in 2.1, the last Section 3 bullet, then the
+  "Workload shape" sentence on cross-branch sharing (Section 3 repeats its numbers).
 - Every number comes from `runs/modal/{evict1,evict2,rumour1*}/pilot/summary.json` and `crossover.json`
   (raw telemetry on the repo's `telemetry-2026-11-07` release), or from Michelle's
   `docs/w30_cross_job2_diagnosis.md` for the Cannon K = 4 figures. Round as you like.
@@ -25,17 +26,16 @@ Porting notes
 ## 2.1 Initial Telemetry of Representative Workload 1: Information Diffusion Test
 
 **Setup.** Workload 1 runs on OASIS through our harness, which adds the snapshot/fork layer and the
-reproducibility controls of Section 2.3 and records every LLM call on the client, in a proxy and inside the
-server (per-request queue, prefill and decode times, cached tokens, every eviction and refused admission). A
-world of 30 agents runs three warm-up steps, is snapshotted, and is forked into a control branch and an
-intervention branch in which one agent posts a rumour at the fork; each branch then runs eight steps, so a
-branch step is 30 LLM calls and a pair of branches is 480. The model is Qwen3-4B-Instruct-2507 served by
-SGLang 0.5.10 in deterministic mode, with a 64k context and a KV pool of 448k tokens, on one A100 80 GB
-(the image and flags of our Cannon jobs; these runs were on Modal). Two arms do identical work. The
-*sequential* arm runs the branches one after the other with the cache flushed in between, which is what a
-researcher gets today; the *concurrent* arm runs both at once against one server. Each arm reports wall time,
-prefix-cache hit (cached over prompt tokens), KV-pool pressure and, as the accuracy check, the fraction of
-its prompts identical to the sequential arm's.
+reproducibility controls of Section 2.3 and records every LLM call end to end (client, proxy and inside the
+server, down to each eviction and refused admission). A world of 30 agents runs three warm-up steps, is
+snapshotted, and is forked into a control branch and an intervention branch in which one agent posts a
+rumour at the fork; each branch then runs eight steps, so a branch step is 30 LLM calls and a pair of
+branches is 480. The model is Qwen3-4B-Instruct-2507 served by SGLang 0.5.10 in deterministic mode, with a
+64k context and a KV pool of 448k tokens, on one A100 80 GB (the same image and flags as our Cannon jobs).
+Two arms do identical work. The *sequential* arm runs the branches one after the other with the cache
+flushed in between, which is what a researcher gets today; the *concurrent* arm runs both at once against
+one server. Each arm reports wall time, prefix-cache hit (cached over prompt tokens), KV-pool pressure and,
+as the accuracy check, the fraction of its prompts identical to the sequential arm's.
 
 **Workload shape.** OASIS agents carry their whole history, so prompts grow by about 3k tokens per step,
 from a mean of 6k tokens at the first step after the fork to 26k at the eighth (maximum 43k), while replies
@@ -48,31 +48,28 @@ feed: the number of agents whose prompts are identical in the two branches falls
 first four steps. The KV pool binds early. A single branch step's prompts exceed the pool from the fifth
 step after the fork and the two branches' together from the second (top axis of Figure 3), and the server is
 busy 98.5-99.8% of each arm's wall, so there is no idle GPU time for a client-side scheduler to recover at
-this world size. Our Cannon runs at K = 4 branches showed the same regime more severely: every K = 4 arm was
-under KV pressure for 93-100% of its step wall and slower than running the branches one by one (0.69-0.98 of
-sequential throughput), with LPM admission 11-17% faster than FCFS; they predate the fix of Section 2.3, so
-their arms did not do exactly identical work. The runs below do.
+this world size. Our Cannon runs at K = 4 branches showed the same regime more severely (KV pressure for
+93-100% of every arm's step wall, every K = 4 arm slower than running the branches one by one) but predate
+the fix of Section 2.3, so their arms did not do exactly identical work. The runs below do.
 
 **Results.** Figure 3 and Table 1 compare the arms under SGLang's default scheduling (FCFS admission, LRU
 eviction) and three alternatives, each on its own server. Concurrency wins while the cache holds and loses
 once the pool overflows. Through the first three steps after the fork the concurrent arm needs 57-70% of the
 sequential wall, because larger batches make an uncached prompt token 14% cheaper (0.22 against 0.25 s per
 1k tokens). Under the defaults its cache hit then collapses from 0.8 to 0.0 between steps 4 and 7
-(Figure 3b) and its cumulative wall ends 16% above the sequential arm's [1102 vs 950 s]; three runs of this
-configuration agree on the shape and differ in where the collapse starts (step 4-6) and how deep it goes
-(1.23-1.48). The server records say why. All 30 agents of a branch step submit within 0.1 s; FCFS admits the
-requests that fit and, to make room for them, evicts the cached prefixes of those still waiting, which must
-then be prefilled from scratch and evict more in turn. Admitting by longest cached prefix instead
+(Figure 3b) and its cumulative wall ends 16% above the sequential arm's [1102 vs 950 s]; three runs agree on
+the shape (Figure 3a). The server records say why. All 30 agents of a branch step submit within 0.1 s; FCFS
+admits the requests that fit and, to make room for them, evicts the cached prefixes of those still waiting,
+which must then be prefilled from scratch and evict more in turn. Admitting by longest cached prefix instead
 (`--schedule-policy lpm`) made the sequential arm 15% and the concurrent arm 22% faster [808 and 857 s],
 kept the concurrent arm level with the sequential arm through step 6 and left it 6% behind at step 8 with a
 cache hit of 0.32 instead of 0.0; two runs of each configuration agree. The eviction policy is irrelevant
-here: MRU, which should suit a cyclic scan over a working set larger than the pool, changed nothing for the
-concurrent arm [1097 s] and slowed the sequential arm by 9%. Admitted requests lock their cache paths, so
-whatever the policy, the only evictable entries are the waiting agents' prefixes from the previous step;
-admission order decides who waits and loses its prefix. What remains after LPM is structural, two branches'
-prompts in one pool, so the remaining lever is prompt growth itself (Section 3). Every concurrent arm in
-Table 1 produced prompts identical to its sequential arm's at all 480 calls, so the timings compare exactly
-the same work.
+here: MRU changed nothing for the concurrent arm [1097 s] and slowed the sequential arm by 9%, because
+admitted requests lock their cache paths and, whatever the policy, the only evictable entries are the waiting
+agents' previous-step prefixes. Admission order decides who waits and loses its prefix; what remains after
+LPM is structural, two branches' prompts in one pool, so the lever left is prompt growth itself (Section 3).
+Every concurrent arm in Table 1 produced prompts identical to its sequential arm's at all 480 calls, so the
+timings compare exactly the same work.
 
 **Table 1.** Workload 1, two branches, eight steps after the fork, one server per row (A100 80 GB, SGLang
 0.5.10, deterministic). Wall is the time to finish both branches. "Level through" is the last step at which
@@ -110,16 +107,16 @@ two runs, but 0.6-4% diverged with the same prompt, seed and cached length, so t
 
 **Cause.** We isolated it outside OASIS with a reproducer: a 10k-token prompt is generated cold, then again
 after warming the cache with prefixes of it, and the outputs are compared token by token and logprob by
-logprob. Batch composition is invariant (the prompt gives bit-identical output alone and in batches of 8 and
-32); the prefix cache is not. SGLang inserts each finished request's prompt *and generated output* into its
-radix cache, and KV written by the decode kernel is not numerically interchangeable with the KV the prefill
-kernel writes for the same token. Whenever a later prompt's cache hit extends by even one token into KV that
-was generated rather than prefilled, the logits change (text diverges from the 19th generated token, logprobs
-by up to 0.14). Every OASIS reply is a tool call that reappears verbatim in that agent's next prompt, so
-whether its KV is reused (a hit) or recomputed (after an eviction) decides the next output; and a hit on the
-other branch's prefilled copy of the same prompt differs from a hit on the agent's own decoded reply, which
-explains the equal-length divergences. SGLang's own determinism test misses the case (a 100-token prefix with
-one decoded token), and the current release (0.5.23) still caches outputs.
+logprob. Batch composition is invariant (bit-identical output alone and in batches of 8 and 32); the prefix
+cache is not. SGLang inserts each finished request's prompt *and generated output* into its radix cache, and
+KV written by the decode kernel is not numerically interchangeable with the KV the prefill kernel writes for
+the same token. Whenever a later prompt's cache hit extends by even one token into KV that was generated
+rather than prefilled, the logits change (text diverges from the 19th generated token, logprobs by up to
+0.14). Every OASIS reply is a tool call that reappears verbatim in that agent's next prompt, so whether its
+KV is reused (a hit) or recomputed (after an eviction) decides the next output, and a hit on the other
+branch's prefilled copy of the same prompt differs from a hit on the agent's own decoded reply, which explains
+the equal-length divergences. SGLang's own determinism test misses the case, and the current release (0.5.23)
+still caches outputs.
 
 **Fix and verification.** We keep generated tokens out of the radix cache: SGLang 0.5.10 has the switch
 (`disable_finished_insert`) but nothing sets it, and a small import-time hook in our harness does. The cache
