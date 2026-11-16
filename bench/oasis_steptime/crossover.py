@@ -1,13 +1,15 @@
-"""Where does the concurrent arm stop beating the sequential one? Per block of a pilot directory:
-cumulative wall to finish each branch step, concurrent over sequential, with each arm's per-branch
-cache hit at that step, and the arm walls. Reads the steps records and the per-call records
+"""Where does the concurrent arm stop beating the sequential one? Per block of a pilot directory
+and per arm that is not the isolated one (concurrent, staggered or warm-started sequential):
+cumulative wall to finish each branch step, that arm over the isolated arm, with each arm's
+per-branch cache hit at that step, and the arm walls. Reads the steps records and the per-call records
 (plain or gzipped) that instrument.py wrote; needs no analyze.py output.
 
 Usage: python crossover.py PILOT_DIR [--json OUT]
 
 Sequential time through step t = the sum of both branches' step walls, in the arm whose name
-starts with "iso"; concurrent time = the latest end of step t over the branches of the arm
-whose name starts with "k", measured from the earliest start of its first branch step.
+starts with "iso"; for every other arm, the same sum when its branches never overlap in time
+(a warm-started sequential arm), else the latest end of step t over its branches, measured
+from the earliest start of its first branch step (concurrent and staggered arms).
 
 When the container restarts mid-run (evict1, 2026-11-07: Modal re-ran the function twice during
 the first block), orchestrate appends a fresh run of the same sim to the same steps and calls
@@ -81,31 +83,45 @@ def block_table(bdir):
         arm = sim.split(".")[0]
         arms[arm].append(sim)
     seq = [a for a in arms if a.startswith("iso")]
-    con = [a for a in arms if a.startswith("k")]
-    if not seq or not con:
+    others = [a for a in arms if not a.startswith("iso")]
+    if not seq or not others:
         return None
-    sa, ca = seq[0], con[0]
-    common = sorted(set.intersection(*[set(steps[s]) for s in arms[sa] + arms[ca]]))
-    if not common:
+    sa = seq[0]
+
+    def hit(sims, st):
+        parts = []
+        for s in sorted(sims):
+            p, c = hits[s][st]
+            parts.append(round(c / p, 2) if p else None)
+        return parts
+
+    tables = {}
+    for ca in others:  # every other arm (concurrent, staggered, warm sequential) against the isolated one
+        common = sorted(set.intersection(*[set(steps[s]) for s in arms[sa] + arms[ca]]))
+        if not common:
+            continue
+        # An arm whose branches never run at the same time (a warm-started sequential arm, say) is
+        # summed like the isolated one; a concurrent or staggered arm is measured as a makespan.
+        rng = [(min(v[0] for v in steps[s].values()), max(v[1] for v in steps[s].values())) for s in arms[ca]]
+        rng.sort()
+        sequential = all(rng[i][1] <= rng[i + 1][0] for i in range(len(rng) - 1))
+        k0 = min(steps[s][common[0]][0] for s in arms[ca])
+        rows, cum_seq, cum_con = [], 0.0, 0.0
+        for st in common:
+            cum_seq += sum(steps[s][st][1] - steps[s][st][0] for s in arms[sa])
+            if sequential:
+                cum_con += sum(steps[s][st][1] - steps[s][st][0] for s in arms[ca])
+            else:
+                cum_con = max(steps[s][st][1] for s in arms[ca]) - k0
+            rows.append({"step": st, "seq_cum_s": round(cum_seq, 1), "con_cum_s": round(cum_con, 1),
+                         "ratio": round(cum_con / cum_seq, 2) if cum_seq else None,
+                         "hit_seq": hit(arms[sa], st), "hit_con": hit(arms[ca], st)})
+        tables[ca] = {"sequential_arm": sa, "concurrent_arm": ca, "layout": "sequential" if sequential else "concurrent",
+                      "branches": sorted(s.split(".")[-1] for s in arms[ca]), "rows": rows}
+    if not tables:
         return None
-    k0 = min(steps[s][common[0]][0] for s in arms[ca])
-    rows, cum_seq = [], 0.0
-    for st in common:
-        cum_seq += sum(steps[s][st][1] - steps[s][st][0] for s in arms[sa])
-        cum_con = max(steps[s][st][1] for s in arms[ca]) - k0
-
-        def hit(sims):
-            parts = []
-            for s in sorted(sims):
-                p, c = hits[s][st]
-                parts.append(round(c / p, 2) if p else None)
-            return parts
-
-        rows.append({"step": st, "seq_cum_s": round(cum_seq, 1), "con_cum_s": round(cum_con, 1),
-                     "ratio": round(cum_con / cum_seq, 2) if cum_seq else None,
-                     "hit_seq": hit(arms[sa]), "hit_con": hit(arms[ca])})
-    return {"sequential_arm": sa, "concurrent_arm": ca, "branches": sorted(s.split(".")[-1] for s in arms[ca]),
-            "rows": rows}
+    first = next(iter(tables.values()))
+    return {**first, "arms": tables}
 
 
 def main():
@@ -123,11 +139,12 @@ def main():
             t["dropped_records_from_restarted_runs"] = dict(DROPPED)
             print(f"note: block {os.path.basename(bdir)} holds earlier, restarted runs; dropped records: {dict(DROPPED)}")
         out[os.path.basename(bdir)] = t
-        print(f"== block {os.path.basename(bdir)}: {t['concurrent_arm']} / {t['sequential_arm']}, branches {t['branches']}")
-        print("step | seq cum s | con cum s | ratio | hit seq (per branch) | hit con (per branch)")
-        for r in t["rows"]:
-            print(f"{r['step']:4d} | {r['seq_cum_s']:9.1f} | {r['con_cum_s']:9.1f} | {r['ratio']:5.2f} | "
-                  f"{' / '.join(str(x) for x in r['hit_seq']):20s} | {' / '.join(str(x) for x in r['hit_con'])}")
+        for ca, ta in t["arms"].items():
+            print(f"== block {os.path.basename(bdir)}: {ca} ({ta['layout']}) / {ta['sequential_arm']}, branches {ta['branches']}")
+            print("step | seq cum s | arm cum s | ratio | hit seq (per branch) | hit arm (per branch)")
+            for r in ta["rows"]:
+                print(f"{r['step']:4d} | {r['seq_cum_s']:9.1f} | {r['con_cum_s']:9.1f} | {r['ratio']:5.2f} | "
+                      f"{' / '.join(str(x) for x in r['hit_seq']):20s} | {' / '.join(str(x) for x in r['hit_con'])}")
     if a.json:
         with open(a.json, "w") as f:
             json.dump(out, f, indent=1)

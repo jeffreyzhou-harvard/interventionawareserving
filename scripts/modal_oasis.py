@@ -8,6 +8,12 @@ rumour-spread check (her next step 1, 2026-11-06).
     modal run --detach scripts/modal_oasis.py --run-id rumour2 --profiles-from rumour1 --seed-text "..."
     IASERVE_MODAL_GPU=L4 modal run --detach scripts/modal_oasis.py --run-id rumour_l4   # sixth of the KV pool: eviction from step 1
     modal run --detach scripts/modal_oasis.py --run-id rumour1_nocache --no-radix-cache --profiles-from rumour1
+    modal run --detach scripts/modal_oasis.py --run-id warmfork1 --profiles-from evict2 --no-output-cache \
+        --blocks "lpm:schedule-policy=lpm" \
+        --arms "k2warm_int=staggered;stagger=1;flush=none;rewarm|iso_int=sequential;flush=each|seqwarm_int=sequential;flush=each;rewarm|k2stag_int=staggered;stagger=1;flush=before|k2_int=concurrent;flush=before"
+        # the "warm every branch from the snapshot's KV" test (docs/branch_overlap.md): arms in order,
+        # layouts and flushes per arm, rewarm = restore the snapshot's KV by re-prefilling the warm-up's
+        # last-step prompts (orchestrate.py); IASERVE_OASIS_MEM_GB="128,176" for --enable-hierarchical-cache
     modal run --detach scripts/modal_oasis.py --determinism-tests --run-id det_0510      # SGLang's own tests + cache_invariance.py
     IASERVE_OASIS_IMAGE=lmsysorg/sglang:v0.5.23 modal run scripts/modal_oasis.py --smoke  # a newer SGLang: smoke first
 
@@ -391,10 +397,51 @@ def build_plan(spec: Dict[str, Any], env_info: Dict[str, Any], profiles_dir: str
     }
 
 
+def _parse_arms(text: str, branches: List[str], world: str) -> List[Dict[str, Any]]:
+    """'k2warm_int=staggered;stagger=1;flush=none;rewarm|iso_int=sequential;flush=each' -> arm
+    items, in order. Per arm: name=layout (sequential, concurrent, staggered), then options
+    flush=before|each|none, stagger=N (LLM steps branch j-1 finishes before branch j starts),
+    rewarm (restore the snapshot's KV first; orchestrate.py), repeat=N. analyze.py needs one
+    sequential arm whose name starts with "iso" as the same-work and gain_1 reference; crossover.py
+    reports every other arm against it."""
+    items: List[Dict[str, Any]] = []
+    for spec in text.split("|"):
+        spec = spec.strip()
+        if not spec:
+            continue
+        head, *opts = [x.strip() for x in spec.split(";")]
+        name, _, layout = head.partition("=")
+        layout = layout or "sequential"
+        if not name or layout not in ("sequential", "concurrent", "staggered"):
+            raise SystemExit(f"--arms: bad arm {spec!r}")
+        item: Dict[str, Any] = {"do": "arm", "name": name, "family": name.split("_")[0], "workload": "intervention",
+                                "world": world, "branches": list(branches), "layout": layout, "flush": "before", "repeat": 0}
+        for o in opts:
+            k, _, v = o.partition("=")
+            if k == "flush" and v in ("before", "each", "none"):
+                item["flush"] = v
+            elif k == "stagger":
+                item["stagger_steps"] = int(v)
+            elif k == "rewarm" and not v:
+                item["rewarm"] = True
+            elif k == "repeat":
+                item["repeat"] = int(v)
+            else:
+                raise SystemExit(f"--arms: unknown option {o!r} in {spec!r}")
+        items.append(item)
+    if not any(i["layout"] == "sequential" and i["name"].startswith("iso") for i in items):
+        raise SystemExit("--arms: include a sequential arm named iso* (the same-work and gain_1 reference)")
+    return items
+
+
 def _block_items(spec: Dict[str, Any], world: str, warmup: bool) -> List[Dict[str, Any]]:
     """Probe, the warm-up (first block only: its snapshot is shared by the run, as in her
-    cross_job plans' fcfs2/fcfs3 blocks), the sequential arm, the concurrent arm."""
+    cross_job plans' fcfs2/fcfs3 blocks), then the arms: --arms when given, else the sequential
+    arm and the concurrent arm."""
     k = len(spec["branches"])
+    if spec.get("arms"):
+        return [{"do": "probe"}, *([{"do": "warmup", "world": world}] if warmup else []),
+                *_parse_arms(spec["arms"], spec["branches"], world)]
     return [
         {"do": "probe"},
         *([{"do": "warmup", "world": world}] if warmup else []),
@@ -643,7 +690,12 @@ def run_determinism_tests(spec: Dict[str, Any]) -> bytes:
 # Memory: evict1 (2026-11-07) summed to 35 GB resident at step 12 (scheduler 9 GB, tokenizer and
 # detokenizer 6.6 GB each, client 1 GB) and the 32 GB container was killed twice; Modal re-ran it
 # from the start (35 min lost, and orchestrate appended the restarted runs to the same records).
-@app.function(gpu=GPU, cpu=8.0, memory=(48 * 1024, 96 * 1024), timeout=4 * 3600,
+# IASERVE_OASIS_MEM_GB="request,limit" raises the container's RAM, e.g. "128,176" for a server with
+# --enable-hierarchical-cache (its host KV pool is --hicache-ratio x the device pool, pinned).
+_MEM = tuple(int(x) * 1024 for x in os.environ.get("IASERVE_OASIS_MEM_GB", "48,96").split(","))
+
+
+@app.function(gpu=GPU, cpu=8.0, memory=(_MEM[0], _MEM[-1]), timeout=4 * 3600,
               volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol}, secrets=secrets)
 def run_pilot(spec: Dict[str, Any]) -> bytes:
     run_dir = Path(RUNS_DIR) / spec["run_id"]
@@ -779,6 +831,7 @@ def main(
     server_extra: str = "",
     no_output_cache: bool = False,
     blocks: str = "",
+    arms: str = "",
 ) -> None:
     run_id = run_id or time.strftime("rumour_%Y%m%d_%H%M%S")
     spec = {
@@ -790,6 +843,8 @@ def main(
         "concurrent": concurrent, "radix_cache": radix_cache, "gpu": GPU,
         "server_extra": _parse_flags(server_extra),
         "no_output_cache": no_output_cache,
+        # --arms: the arms of every block, in order (_parse_arms); default: iso_int then k<K>_int
+        "arms": arms,
         # --blocks: one server per block, each with its own flags on top of the plan's (e.g.
         # "lru;mru:radix-eviction-policy=mru"); every block runs the same arms
         "blocks": _parse_blocks(blocks),
