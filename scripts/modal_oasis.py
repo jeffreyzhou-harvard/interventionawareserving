@@ -850,6 +850,8 @@ def main(
         "blocks": _parse_blocks(blocks),
         "base_image": BASE_IMAGE, "model": MODEL,
     }
+    if arms:  # a typo in --arms should fail here, not after the container has booted
+        _parse_arms(arms, spec["branches"], "w")
     if smoke:
         res = smoke_check.remote(spec)
         print(json.dumps({k: v for k, v in res["env"].items() if k != "nvidia_smi"}, indent=2))

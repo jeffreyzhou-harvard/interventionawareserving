@@ -42,6 +42,7 @@ import itertools
 import json
 import sys
 from collections import defaultdict
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -88,7 +89,7 @@ def _oasis_output_text(msg: Dict[str, Any]) -> str:
         fn = tc.get("function") or {}
         try:
             args = json.loads(fn.get("arguments") or "{}")
-        except ValueError:
+        except (TypeError, ValueError):  # already a dict, or not JSON
             args = fn.get("arguments")
         parts.append("\n<tool_call>\n" + json.dumps({"name": fn.get("name"), "arguments": args}, ensure_ascii=False) + "\n</tool_call>")
     return "".join(parts)
@@ -103,7 +104,7 @@ def _oasis_records(f: Path, tok) -> Dict[Key, Dict[str, Any]]:
                 continue
             req = r["request"]
             ids = tok.apply_chat_template(req["messages"], tools=req.get("tools"), tokenize=True, add_generation_prompt=True)
-            if isinstance(ids, dict):
+            if isinstance(ids, Mapping):  # BatchEncoding (a UserDict) when transformers returns a dict
                 ids = ids["input_ids"]
             msg = ((r["response"].get("choices") or [{}])[0].get("message")) or {}
             recs[(int(r["agent"]), int(r["step"]), int(r.get("call") or 0))] = {
@@ -176,7 +177,9 @@ def pair_by_step(
                 continue
             dv = donor[key]
             p_lcp = lcp(dv["prompt"], rv["prompt"])
-            within_pool = [p for k, p in recv_prompts_upto[s] if k != key]
+            # the receiver's own cache: everything up to this step except this call and the same
+            # agent's later calls at this step (they extend this prompt and do not exist yet)
+            within_pool = [p for k, p in recv_prompts_upto[s] if not (k[:2] == key[:2] and k[2] >= key[2])]
             m = pair_metrics(dv["output"], rv["output"], ks=ks, policies=("prefix", "ngram"))
             rows.append(
                 {

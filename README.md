@@ -18,14 +18,19 @@ engine/kvflow/        vendored KVFlow/ScaleSim SGLang fork (+ our SIBLING specul
 engine/UPSTREAM.md    provenance, list of local modifications, sync recipe
 iaserve/              our Python package (pure Python; no GPU needed)
   ids.py              request tags: agent_id, branch_id, sim_step
-  overlap/            Track A: JSONL schema, overlap metrics, oracle chain simulation, analysis CLI
+  overlap/            Track A: JSONL schema, overlap metrics, oracle chain simulation, analysis CLI;
+                      branch_overlap.py: per-step pairwise prompt/output overlap (toy world and OASIS)
   sim/                Track C: tagged OpenAI-compatible client, deterministic feed world, branch runner
   sched/              Track C: scheduling policy; re-export of the engine's draft registry
   bench/              identical-workload comparison harness with output-equality check
+bench/oasis_steptime/ OASIS step-time harness (plans, orchestrate.py, proxy, analyze.py, crossover.py,
+                      sglang_hooks); see its README
 configs/server/       launch configs: plain, SIBLING, ScaleSim hierarchical cache, paper setup
-scripts/              setup_env.sh, launch_server.sh, track_a_demo.sh, sync_upstream.sh
+scripts/              setup_env.sh, launch_server.sh, track_a_demo.sh, sync_upstream.sh;
+                      modal_run.py (toy world) and modal_oasis.py (OASIS harness) on Modal
 tests/                unit tests (CPU; torch only needed for the chain-builder tests)
-docs/                 plan, engine notes, proposal, draft email to the ScaleSim authors
+docs/                 plan, engine notes, proposal, experiment write-ups, midterm report drafts
+docs/figures/         report figures and the scripts that make them (from runs/modal/*)
 ```
 
 ## Quickstart

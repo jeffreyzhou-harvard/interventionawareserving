@@ -28,3 +28,7 @@ log/
 
 # third-party skills installed with skillfish for figure work (SKILL.md only)
 .claude/
+
+# local copies of the course proposal and midterm report PDFs (shared outside the repo)
+/COMPSCI 2430 Project Proposal*.pdf
+/CS2430_Midterm_Project_Report*.pdf

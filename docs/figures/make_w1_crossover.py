@@ -39,8 +39,8 @@ def load(path):
 def working_set(block_dir):
     """step -> (two-branch prompt tokens of the sequential arm) / pool."""
     per = collections.defaultdict(int)
-    for f in glob.glob(os.path.join(block_dir, "calls", "iso_int.*.jsonl.gz")):
-        with gzip.open(f, "rt") as fh:
+    for f in glob.glob(os.path.join(block_dir, "calls", "iso_int.*.jsonl*")):
+        with (gzip.open if f.endswith(".gz") else open)(f, "rt") as fh:
             for line in fh:
                 if not line.strip():
                     continue

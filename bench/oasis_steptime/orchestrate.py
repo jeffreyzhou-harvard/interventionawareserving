@@ -11,8 +11,7 @@ A plan (written by make_plans.py) is a list of blocks. A block is one SGLang ser
              the arm (before each branch when flush is "each") by prefilling the warm-up's
              last-step prompts again (2026-11-16, docs/branch_overlap.md: the "warm every branch
              from the snapshot's KV" idea); its cost is recorded in phases.jsonl and lies
-             outside the arm's step walls
-             cache never, before the arm, or before each branch
+             outside the arm's step walls. "each" applies to the sequential layout only
   calibrate  calibrate.py through the proxy (X5, R4.5)
   replay     replay_requests.py: logprob-overhead side arm (R5.5)
   probe      probe.py: checks the SGLang features the pilot relies on

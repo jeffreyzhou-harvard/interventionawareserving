@@ -1,15 +1,17 @@
 """Where does the concurrent arm stop beating the sequential one? Per block of a pilot directory
 and per arm that is not the isolated one (concurrent, staggered or warm-started sequential):
 cumulative wall to finish each branch step, that arm over the isolated arm, with each arm's
-per-branch cache hit at that step, and the arm walls. Reads the steps records and the per-call records
-(plain or gzipped) that instrument.py wrote; needs no analyze.py output.
+per-branch cache hit at that step, and the arm walls. Reads the steps records (instrument.py) and the
+per-call records (proxy.py), plain or gzipped; needs no analyze.py output.
 
 Usage: python crossover.py PILOT_DIR [--json OUT]
 
 Sequential time through step t = the sum of both branches' step walls, in the arm whose name
 starts with "iso"; for every other arm, the same sum when its branches never overlap in time
-(a warm-started sequential arm), else the latest end of step t over its branches, measured
-from the earliest start of its first branch step (concurrent and staggered arms).
+(a warm-started sequential arm; layout "sequential"), else the latest end of step t over its
+branches, measured from the earliest start of its first branch step (concurrent and staggered
+arms; layout "overlapping"). An arm is one name and repeat (sims `<name>.r<rep>.<branch>`); the
+warm-up is not an arm.
 
 When the container restarts mid-run (evict1, 2026-11-07: Modal re-ran the function twice during
 the first block), orchestrate appends a fresh run of the same sim to the same steps and calls
@@ -78,10 +80,11 @@ def _hits(bdir):
 
 def block_table(bdir):
     steps, hits = _steps(bdir), _hits(bdir)
-    arms = collections.defaultdict(list)  # arm -> sims
+    arms = collections.defaultdict(list)  # "<name>.r<rep>" -> sims; repeats are separate arms
     for sim in steps:
-        arm = sim.split(".")[0]
-        arms[arm].append(sim)
+        if sim.startswith("warmup."):
+            continue
+        arms[sim.rsplit(".", 1)[0]].append(sim)
     seq = [a for a in arms if a.startswith("iso")]
     others = [a for a in arms if not a.startswith("iso")]
     if not seq or not others:
@@ -116,7 +119,7 @@ def block_table(bdir):
             rows.append({"step": st, "seq_cum_s": round(cum_seq, 1), "con_cum_s": round(cum_con, 1),
                          "ratio": round(cum_con / cum_seq, 2) if cum_seq else None,
                          "hit_seq": hit(arms[sa], st), "hit_con": hit(arms[ca], st)})
-        tables[ca] = {"sequential_arm": sa, "concurrent_arm": ca, "layout": "sequential" if sequential else "concurrent",
+        tables[ca] = {"sequential_arm": sa, "concurrent_arm": ca, "layout": "sequential" if sequential else "overlapping",
                       "branches": sorted(s.split(".")[-1] for s in arms[ca]), "rows": rows}
     if not tables:
         return None
@@ -143,7 +146,8 @@ def main():
             print(f"== block {os.path.basename(bdir)}: {ca} ({ta['layout']}) / {ta['sequential_arm']}, branches {ta['branches']}")
             print("step | seq cum s | arm cum s | ratio | hit seq (per branch) | hit arm (per branch)")
             for r in ta["rows"]:
-                print(f"{r['step']:4d} | {r['seq_cum_s']:9.1f} | {r['con_cum_s']:9.1f} | {r['ratio']:5.2f} | "
+                ratio = "    -" if r["ratio"] is None else f"{r['ratio']:5.2f}"
+                print(f"{r['step']:4d} | {r['seq_cum_s']:9.1f} | {r['con_cum_s']:9.1f} | {ratio} | "
                       f"{' / '.join(str(x) for x in r['hit_seq']):20s} | {' / '.join(str(x) for x in r['hit_con'])}")
     if a.json:
         with open(a.json, "w") as f:

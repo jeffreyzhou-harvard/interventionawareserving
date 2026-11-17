@@ -13,8 +13,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Offline analysis: HF tokenizer for token-level overlap, plots.
-analysis = ["transformers>=4.40", "matplotlib>=3.8"]
+# Offline analysis: HF tokenizer for token-level overlap, plots; numpy and scipy for
+# iaserve.overlap.branch_overlap (scipy only for clustering three or more branches).
+analysis = ["transformers>=4.40", "matplotlib>=3.8", "numpy>=1.24", "scipy>=1.10"]
 # CPU-only development: run the unit tests (torch is needed only for the chain-builder tests).
 dev = ["pytest>=8", "torch>=2.4"]
 
