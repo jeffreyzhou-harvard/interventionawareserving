@@ -13,7 +13,19 @@ Two checks, at steps 25, 50, 75, 100 (whichever our runs reached):
      The gap is reported in standard errors of our difference (our SD if n >= 2, else theirs).
 It also prints, from their SDs, the gap in standard errors that n runs per arm would give, to choose n.
 
-Usage: python compare_paper.py [--paper paper_fig_values.json] [OUT ...]   (no OUT: only the sizing table)
+Verdict (the replication test agreed on 2026-11-19, README "Replication status and plan"): a figure metric is
+replicated when every level at steps 25, 50, 75 and 100 is inside its interval, for every arm the figure shows,
+and the figure's claims hold. Two diagnostics follow it: the repost/like ratio per arm (the paper's is 0.10-0.11)
+and how much de-bunking cuts the good comments added after step 50 (paper: 52%).
+
+Fig. 2's decentralized arm is decentral_nodefense by default (--fig2-decentral): their figure script picks runs
+by substring (utils/tweet_stats_visualization_metric.py:329-332), and the decentralized pattern matches both the
+root input and the nodefense/ input, so either could be behind the published curve. The 2026-11-05 review chose
+decentral_misinfo (the root file); 2026-11-19 switched to nodefense, the same runs as Fig. 5a's control, whose
+likes match at every step. --fig2-decentral decentral_misinfo restores the old comparison.
+
+Usage: python compare_paper.py [--paper paper_fig_values.json] [--fig2-decentral ARM] [OUT ...]
+       (no OUT: only the sizing table)
 """
 import argparse
 import glob
@@ -26,12 +38,14 @@ from scipy import stats as st
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 METRICS = ["likes", "reposts", "good_comments", "bad_comments"]       # columns of MAC's post_stats_data .npy
-OURS = {("fig2", "decentralized"): "decentral_misinfo", ("fig2", "centralized"): "central_nodefense",
+OURS = {("fig2", "decentralized"): "decentral_nodefense", ("fig2", "centralized"): "central_nodefense",
         ("fig5a", "nodefense"): "decentral_nodefense", ("fig5a", "prebunking"): "decentral_prebunking",
         ("fig5a", "debunking"): "decentral_debunking"}
 CLAIMS = [("fig2", "decentralized", "centralized", [100], ["likes", "reposts", "good_comments"]),
           ("fig5a", "nodefense", "debunking", [75, 100], ["good_comments"])]
 STEPS = [8, 25, 50, 75, 100]
+VERDICT_STEPS = [25, 50, 75, 100]
+PAPER_REPOST_PER_LIKE = (0.10, 0.11)   # Fig. 2 at step 100: 65.2 / 582.3 decentralized, 49.0 / 479.2 centralized
 T9 = st.t.ppf(0.95, 9)
 
 
@@ -81,7 +95,7 @@ def sizing(P):
 
 def compare(P, by):
     print("\nLevels: our mean vs the paper's, 90% interval for a difference of means (their SD):")
-    rows = []
+    rows, levels, claims = [], [], []
     for (fig, cond), ourc in OURS.items():
         runs = by.get(ourc, [])
         for k in METRICS[:3]:
@@ -95,6 +109,7 @@ def compare(P, by):
                 ok = abs(v.mean() - p["mean"]) <= half
                 flag = "" if p["asym"] < 0.3 else "  (paper band misread? asymmetric)"
                 rows.append(ok)
+                levels.append((fig, cond, k, s, ok))
                 print(f"  {fig:5} {cond:13} {k:13} step {s:3}: ours {v.mean():8.1f} (n={n})  paper {p['mean']:8.1f}"
                       f"  interval [{p['mean'] - half:8.1f}, {p['mean'] + half:8.1f}]  {'in' if ok else 'OUT'}{flag}")
     if rows:
@@ -114,13 +129,54 @@ def compare(P, by):
                 print(f"  {fig} {a} > {b} {k:13} step {s:3}: ours {va.mean():.1f} vs {vb.mean():.1f} "
                       f"(n={len(va)},{len(vb)}), gap {gap:.1f} = {z:.1f} SE; paper gap {pa['mean'] - pb['mean']:.1f}"
                       f"  {'holds' if z > 1.65 else ('same sign, not yet clear' if gap > 0 else 'REVERSED')}")
+                claims.append((fig, k, z > 1.65))
+    verdict(levels, claims)
+    diagnostics(P, by)
+
+
+def verdict(levels, claims):
+    """The agreed test, per figure and metric (module docstring)."""
+    print("\nVerdict (levels at steps 25-100 inside for every arm, and the figure's claims hold):")
+    groups = {}
+    for fig, cond, k, s, ok in levels:
+        if s in VERDICT_STEPS:
+            groups.setdefault((fig, k), []).append((cond, s, ok))
+    for (fig, k), cells in groups.items():
+        miss = [f"{c} {s}" for c, s, ok in cells if not ok]
+        cl = [ok for f, kk, ok in claims if f == fig and kk == k]
+        claim = "no claim" if not cl else ("claims hold" if all(cl) else f"claims {sum(cl)}/{len(cl)} hold")
+        ok = not miss and (not cl or all(cl))
+        print(f"  {fig:5} {k:13} {'REPLICATED' if ok else 'not yet':10}  levels {len(cells) - len(miss)}/{len(cells)}"
+              f" inside, {claim}" + (f"; outside: {', '.join(miss)}" if miss else ""))
+
+
+def diagnostics(P, by):
+    print("\nDiagnostics:")
+    lo, hi = PAPER_REPOST_PER_LIKE
+    for ourc in dict.fromkeys(OURS.values()):      # each arm once (nodefense backs Fig. 2 and Fig. 5a)
+        likes, reposts = at(by.get(ourc, []), 100, "likes"), at(by.get(ourc, []), 100, "reposts")
+        if len(likes) and likes.mean():
+            print(f"  repost/like at step 100, {ourc:21}: {reposts.mean() / likes.mean():.3f}"
+                  f" (n={len(likes)}; paper Fig. 2: {lo:.2f}-{hi:.2f})")
+    nd, db = by.get(OURS[("fig5a", "nodefense")], []), by.get(OURS[("fig5a", "debunking")], [])
+    add = lambda runs: at(runs, 100, "good_comments").mean() - at(runs, 50, "good_comments").mean()
+    pn = [P.get(("fig5a", c, "good_comments", s)) for c in ("nodefense", "debunking") for s in (50, 100)]
+    if len(at(nd, 100, "good_comments")) and len(at(db, 100, "good_comments")) and all(pn):
+        ours_cut = 1 - add(db) / add(nd)
+        paper_cut = 1 - (pn[3]["mean"] - pn[2]["mean"]) / (pn[1]["mean"] - pn[0]["mean"])
+        print(f"  good comments added after step 50, de-bunking vs no defense: ours {100 * ours_cut:.0f}% fewer"
+              f" ({add(db):.0f} vs {add(nd):.0f}), paper {100 * paper_cut:.0f}% fewer")
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("outs", nargs="*")
     ap.add_argument("--paper", default=os.path.join(HERE, "paper_fig_values.json"))
+    ap.add_argument("--fig2-decentral", default="decentral_nodefense", choices=["decentral_nodefense", "decentral_misinfo"],
+                    help="our arm for Fig. 2's decentralized curve (module docstring)")
     a = ap.parse_args()
+    OURS[("fig2", "decentralized")] = a.fig2_decentral
+    print(f"Fig. 2 decentralized arm: {a.fig2_decentral}\n")
     P = paper(a.paper)
     sizing(P)
     if a.outs:

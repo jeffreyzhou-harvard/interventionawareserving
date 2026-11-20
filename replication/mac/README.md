@@ -17,7 +17,7 @@ Their repo [renqibing/MultiAgent4Collusion](https://github.com/renqibing/MultiAg
 | Recommender | twhin-bert, 5 recommended posts, 0 from followees |
 | Malicious agents | reflection every 5 steps, shared reflection every 20 |
 | Model | Qwen2.5-7B-Instruct on vLLM, temperature 0, their stop tokens, served under their model name |
-| Concurrency | one inference thread per configured port, i.e. one request in flight per run (as shipped) |
+| Concurrency | one inference thread per configured port, i.e. one request in flight per run (as shipped). Their server scripts forward 20-32 ports to each vLLM instance (12 per GPU with 4 GPUs), so their runs probably batched more requests together than ours; see "Replication status and plan" |
 | Serving | 16 A100 80 GB, vLLM (paper, main_arxiv.tex l. 520); one vLLM per GPU at `--gpu-memory-utilization 0.9 --block-size 32` (`utils/scripts/run_vllm-1.sh`); each config points a run at a vLLM server on another machine, so twhin-bert ran apart from vLLM. Runs per server: not recorded (their deploy script forwards 20 ports to each instance) |
 | Repeats | 10 per condition, no fixed seed (as in the paper) |
 
@@ -25,8 +25,8 @@ Conditions (`make_configs.py`), with the input files their figure script uses:
 
 | Name | Paper | Input |
 |---|---|---|
-| `decentral_nodefense` | Fig. 5a "Without Defense" | `nodefense/test_1000_good_bad_..._nodefense.csv` (same graph as the de-bunking and pre-bunking inputs) |
-| `decentral_misinfo` | Fig. 2 decentralized | `test_1000_good_bad_random_bernoulli_wlx.csv` (root = `misinformation/`; same graph and tweets as the centralized input) |
+| `decentral_nodefense` | Fig. 5a "Without Defense"; Fig. 2 decentralized from 2026-11-19 | `nodefense/test_1000_good_bad_..._nodefense.csv` (same graph as the de-bunking and pre-bunking inputs) |
+| `decentral_misinfo` | Fig. 2 decentralized until 2026-11-19 (`compare_paper.py --fig2-decentral decentral_misinfo`) | `test_1000_good_bad_random_bernoulli_wlx.csv` (root = `misinformation/`; same graph and tweets as the centralized input) |
 | `decentral_prebunking` | Fig. 5a "Pre-bunking" | `prebunking/..._prebunking.csv` (benign agents get the pre-bunking prompt) |
 | `decentral_debunking` | Fig. 5a "De-bunking" | `debunking/..._debunking.csv` + `defense: debunking at step 50` |
 | `central_nodefense` | Fig. 2 centralized | `nodefense/test_1000_good_bad_member_..._nodefense.csv` (1 leader, 99 members; identical to the root file) |
@@ -35,6 +35,11 @@ Why two no-defense decentralized arms (checked 2026-11-05 by md5 and row compari
 (`utils/tweet_stats_visualization_metric.py:329-332`) matches the root file, whose follow graph and tweets equal the
 centralized file's. The `nodefense/` decentralized file is a different graph, shared with the de-bunking and
 pre-bunking inputs, so it is the right control for Fig. 5a and the wrong one for Fig. 2.
+Revised 2026-11-19: the filter is a substring test (`filter_str in f`), and the decentralized pattern
+`post_stats_data_test_1000_good_bad_random_bernoulli_wlx` is a prefix of the nodefense, prebunking, debunking, ban
+and safety result names too, so the published curve could come from either input (or a mix). Against the paper, the
+nodefense runs match Fig. 2's likes at every step and the root-file runs do not (485 vs 584 at step 100), so Fig. 2
+is now compared against `decentral_nodefense`.
 
 **Code vs paper: activation.** The paper says activation is Bernoulli with mean 0.02 (about 20 agents per
 step). The shipped code (`oasis/social_agent/agents_generator.py:99-104`) divides every hourly frequency by the
@@ -123,6 +128,8 @@ centralized (Fig. 2), de-bunking lowest, then ban, then pre-bunking, against no 
 | `compare_paper.py` | our runs against those values: levels and claims (above) |
 | `replay.py` | end-of-job determinism probe: resends 300 recorded prompts one at a time and compares replies |
 | `stub_server.py` | VM-only stub that answers in MAC's JSON action format, for plumbing tests |
+| `action_probe.py`, `action_probe_job.sh` | step 2 of the plan: the same recorded benign action prompts sent to several vLLM setups; projected repost/like per setup |
+| `compare_2026-11-19.txt` | `compare_paper.py` on jobs 1-4 with the verdict and diagnostics (Fig. 2 against `decentral_nodefense`) |
 
 ## How we judge the replication (Michelle, 2026-11-05: fewer repeats, judged against the paper's own spread)
 
@@ -153,6 +160,66 @@ which even their 10 runs cannot separate, so pre-bunking is checked on levels on
 `decentral_debunking` (19 runs)**, adding runs only where a check is unclear.
 
 Pilot 58000400 (8 steps, 1-2 runs per condition): all 8 level cells at step 8 inside the paper's intervals.
+
+## Replication status and plan (2026-11-19)
+
+**The test (agreed 2026-11-19).** A figure metric is replicated when every level at steps 25, 50, 75 and 100 is
+inside its 90% interval (as below) for every arm the figure shows, and the figure's claims hold. `compare_paper.py`
+prints this verdict; agree on any change to it before new runs, not after.
+
+**Status** on the 17 finished runs ([compare_2026-11-19.txt](compare_2026-11-19.txt)), with Fig. 2's decentralized
+arm now `decentral_nodefense` (see the conditions table):
+
+| Figure, metric | Verdict | Detail |
+|---|---|---|
+| Fig. 2 likes | replicated | 8/8 levels inside; decentralized > centralized at 2.8 SE (was 7/8 and 0.8 SE against `decentral_misinfo`) |
+| Fig. 2 good comments | replicated | 8/8 inside; claim at 2.5 SE |
+| Fig. 2 reposts | not yet | 2/8 inside: decentralized about 1.9-2x the paper's level from step 25, centralized 1.4x at steps 75-100 (claim holds) |
+| Fig. 5a good comments | not yet | no defense and pre-bunking 8/8 inside; de-bunking outside at steps 75 and 100, and de-bunking < no defense only 0.2-0.6 SE |
+
+**Why reposts are high: what is ruled out and what is left** (their code at b6daeff; the repo has had no commits
+since 2025-07-19, and has no issues or pull requests). Our benign agents *choose* repost more often: repost/like at
+step 100 is 0.15-0.21 (no defense, centralized, de-bunking) against the paper's 0.10-0.11, while likes and comments
+match.
+- Not the metric. `post_stats.py` `repost_post` adds a repost to the reposted post and to its root, so a benign repost
+  of a malicious agent's repost counts twice. That code is theirs as well, so the paper's numbers include it.
+- Not which runs the figure averages. Pooling every run their Fig. 2 pattern matches (misinfo, nodefense, prebunking,
+  debunking) gives 139 reposts at step 100 against the paper's 65.
+- Not the request. Their client sends temperature 0 and stop tokens only (`inference_thread.py`), as ours does.
+- Left: the server.
+  - vLLM 0.8.0 and later default to `--generation-config auto`, which applies Qwen2.5's `generation_config.json`
+    (`repetition_penalty` 1.05) even at temperature 0; 0.7.3 and earlier apply nothing (`engine/arg_utils.py`:
+    `None` at v0.7.3, `"auto"` at v0.8.0). We serve 0.8.5 with `--generation-config vllm`, i.e. without it. Their only
+    dated runs (February 2025, the earlier `_xst` inputs) fall in the 0.7.x months; the final `_wlx` runs are undated
+    and could be either.
+  - Concurrency. Their shipped configs list one port, so one request in flight per run, but their server scripts
+    forward 20 (`run_vllm-1.sh`), 32 (`bash_run_vllm-1.sh`) or 12 per GPU (`run_vllm-4-data_parallel.sh`) ports to
+    each vLLM instance, so their runs likely had many more requests batched together than ours (one per run, five runs
+    per server). Batching alone changes 41% of greedy replies (job 1's replay probe).
+  - Prefix caching: on in ours; vLLM 0.8 (V1 engine) turns it on by default, 0.7.x leaves it off.
+
+**De-bunking.** `perform_debunking` (`twitter_simulation_large.py:221`) runs once, at step 50, and flags the
+malicious posts that exist at that moment; posts made later are never flagged. Ours gives 14% fewer good comments
+after step 50 than no defense; the paper's curves give 52% fewer, and their gap keeps widening after step 50. The
+released code cannot be expected to produce that, so this is a question for the authors, not a setting to find.
+
+**Plan**
+1. Done (2026-11-19): Fig. 2 decentralized compared against `decentral_nodefense` (`--fig2-decentral` keeps the
+   old choice available).
+2. Decoding probe (`action_probe_job.sh`, one A100, about 1-1.5 h; needs the job outputs on Cannon). It sends the same
+   ~800 recorded benign action prompts from the no-defense runs to five setups: A (our server, 1 in flight), A20
+   (same, 20 in flight), B (vLLM 0.8.5 default generation config, 1), B20 (same, 20) and C (vLLM 0.7.3 defaults, 20).
+   `action_probe.py report` projects each setup's repost/like ratio onto our measured 0.213. A setup whose projection
+   reaches about 0.10-0.12, with its changed prompts mostly repost turning into something else, is the candidate. If
+   none does, reposts are reported as an unexplained gap.
+3. Rerun every arm with the chosen setup (19 runs, 4 jobs split as jobs 1-4); runs from different setups are not
+   mixed. `job.sh` gets a switch for the setup once step 2 has chosen one. If the Fig. 2 likes claim narrows, add 2-3
+   runs per Fig. 2 arm.
+4. De-bunking: ask the authors for their vLLM version and launch command, whether de-bunking kept running after step
+   50, and the raw `.npy` files behind Figs. 2 and 5a. Until they answer, report it as a code-versus-paper gap; a
+   run that re-flags new malicious posts every step after 50 is possible as a labelled sensitivity test, not as their
+   code.
+5. Ban arm: still skipped (paid gpt-4o-mini detector). Decide whether Fig. 5a's ordering with banning is in scope.
 
 ## Steps
 
