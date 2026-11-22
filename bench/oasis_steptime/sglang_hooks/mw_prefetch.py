@@ -95,6 +95,13 @@ class Config:
         # (a match walks the whole prompt; SGLang's own admission loop pays the same per round)
         self.recheck_ticks = int(g("MW_PF_RECHECK_TICKS", 16))
         self.idle_tick_s = g("MW_PF_IDLE_TICK_S", 0.005)
+        # MW_SGL_EVICT=schedule: evict the cached prefix whose next use is furthest away (Belady on
+        # the known agent schedule) instead of LRU; independent of MW_SGL_PREFETCH
+        ev = (e.get("MW_SGL_EVICT") or "").strip().lower()
+        self.evict = "schedule" if ev in ("schedule", "1", "true", "on", "belady") else ""
+        # a sim with no request for this long counts as finished (its prefixes have no next use).
+        # Must exceed the gap between two steps of one sim; hinted sims also end at their last plan
+        self.evict_stale_s = g("MW_EV_STALE_S", 900)
 
     @property
     def queue(self):
@@ -389,6 +396,193 @@ class Prefetcher:
                     return
 
 
+class ScheduleModel:
+    """When will each agent's cached prefix be needed again? (MW_SGL_EVICT=schedule)
+
+    Learns the schedule from two sources:
+    - hints (POST /mw/prefetch, the same message the prefetcher takes): the agents of step t, in
+      order, sent at the start of step t - 1. A hinted sim with no plan for an agent's next step
+      has no next use (the run is over, or the agent does not act).
+    - arrivals (no client change): the order in which each agent's first call of a step reached
+      the scheduler. Without hints the next step is assumed to repeat it (every agent acts every
+      step, in agent order).
+
+    distance(sim, agent) counts calls of that sim until the agent's next call: an agent that has
+    not called yet in the sim's current step is at its position in that step; one that has is at
+    N + its position in the next step. None = no known next use.
+    """
+
+    def __init__(self, cfg, clock=time.monotonic):
+        self.cfg, self.clock = cfg, clock
+        self.plans = {}      # sim -> {step: [agents in order]}
+        self.hinted = set()  # sims that ever sent a plan
+        self.alias = {}      # key_sim -> {sim: first step}: sim's first step extends key_sim's prompts
+        self.seen = {}       # (sim, agent) -> (latest step with a call, arrival rank in that step)
+        self.rank = {}       # (sim, step) -> calls of that step seen so far (first call per agent)
+        self.cur = {}        # sim -> latest step seen
+        self.n = {}          # sim -> agents per step seen without a plan
+        self.t_last = {}     # sim -> clock of its latest request or hint
+        self._memo, self._t_memo = {}, 0.0
+        self.stats = {"hints": 0, "calls": 0, "tagged": 0, "known": 0, "unknown": 0, "splits": 0}
+
+    def _touch(self):
+        self._memo.clear()
+
+    def on_hint(self, obj):
+        sim = obj.get("sim")
+        if sim is None:
+            return
+        step = int(obj.get("step", 0))
+        plans = self.plans.setdefault(sim, {})
+        plans[step] = [int(a) for a in obj.get("agents") or []]
+        for s in [s for s in plans if s < step - 3]:
+            del plans[s]
+        self.hinted.add(sim)
+        key_sim = obj.get("key_sim")
+        if key_sim and key_sim != sim:
+            self.alias.setdefault(key_sim, {})[sim] = step
+        self.t_last[sim] = self.clock()
+        self.stats["hints"] += 1
+        self._touch()
+
+    def on_enqueue(self, rid):
+        pr = parse_rid(rid)
+        if not pr or pr[3] != "call":
+            return
+        sim, step, agent, _ = pr
+        prev = self.seen.get((sim, agent))
+        if prev is None or step > prev[0]:  # an agent's later calls in the same step keep its rank
+            r = self.rank.get((sim, step), 0)
+            self.rank[(sim, step)] = r + 1
+            self.seen[(sim, agent)] = (step, r)
+            self.n[sim] = max(self.n.get(sim, 0), r + 1)
+            for k in [k for k in self.rank if k[0] == sim and k[1] < step - 3]:
+                del self.rank[k]
+        if step > self.cur.get(sim, -1):
+            self.cur[sim] = step
+        self.t_last[sim] = self.clock()
+        self.stats["calls"] += 1
+        self._touch()
+
+    def _stale(self, sim):
+        t = self.t_last.get(sim)
+        return t is None or self.clock() - t > self.cfg.evict_stale_s
+
+    def _planned(self, sim, step, agent):
+        """(position, N) of agent in sim's plan for step; None if not in it; False if no plan."""
+        plan = self.plans.get(sim, {}).get(step)
+        if plan is None:
+            return False
+        try:
+            return plan.index(agent), len(plan)
+        except ValueError:
+            return None
+
+    def _direct(self, sim, agent):
+        if self._stale(sim):
+            return None
+        cur = self.cur.get(sim)
+        rec = self.seen.get((sim, agent))
+        if rec is None:  # not called in this sim yet: its first planned step
+            for step in sorted(self.plans.get(sim, {})):
+                if cur is not None and step < cur:
+                    continue
+                p = self._planned(sim, step, agent)
+                if p:
+                    return (step - (cur if cur is not None else step)) * p[1] + p[0]
+            return None
+        nxt = rec[0] + 1
+        p = self._planned(sim, nxt, agent)
+        if p is None:
+            return None  # planned, without this agent
+        if p is False:
+            if sim in self.hinted:
+                return None  # hinted sims send every step they will run
+            p = (rec[1], max(self.n.get(sim, 1), rec[1] + 1))
+        return max(nxt - (cur if cur is not None else nxt), 0) * p[1] + p[0]
+
+    def distance(self, sim, agent):
+        best = self._direct(sim, agent)
+        for sim2 in self.alias.get(sim, {}):
+            if (sim2, agent) in self.seen:
+                continue  # the branch has made its own call: its own prompts carry it now
+            d = self._direct(sim2, agent)
+            if d is not None and (best is None or d < best):
+                best = d
+        return best
+
+    def node_distance(self, owners):
+        """Soonest next use over the (sim, agent) owners of a node, or None."""
+        now = self.clock()
+        if now - self._t_memo > 1.0:  # staleness moves with time
+            self._memo.clear()
+            self._t_memo = now
+        best = None
+        for o in owners or ():
+            d = self._memo.get(o, -1)
+            if d == -1:
+                d = self._memo[o] = self.distance(*o)
+            if d is not None and (best is None or d < best):
+                best = d
+        return best
+
+
+def node_owners(node, root=None):
+    """Owners of a node: its own tag, else the nearest tagged ancestor's (an output tail or a node
+    split off after tagging belongs to the prompt above it)."""
+    while node is not None and node is not root:
+        s = getattr(node, "mw_owners", None)
+        if s:
+            return s
+        node = node.parent
+    return None
+
+
+def tag_path(node, owner, root=None):
+    """Add owner to node and its ancestors, stopping at the first that already has it."""
+    n = 0
+    while node is not None and node is not root:
+        s = getattr(node, "mw_owners", None)
+        if s is None:
+            s = node.mw_owners = set()
+        elif owner in s:
+            break
+        s.add(owner)
+        n += 1
+        node = node.parent
+    return n
+
+
+class ScheduleEvictionStrategy:
+    """Replaces RadixCache.eviction_strategy. Smaller priorities are evicted first:
+    (0, fallback)       no known next use (finished or stale sims, untagged requests): first, LRU among them
+    (1, -d, fallback)   next use d calls away: furthest first (Belady), LRU on ties
+    (2,)                the root: never popped ahead of a real leaf (evict_host stops at the root)
+    Used by both evict (device -> host or free) and evict_host (host pool)."""
+
+    def __init__(self, model, tree, fallback=None):
+        self.model, self.tree, self.fallback = model, tree, fallback
+
+    def _fb(self, node):
+        if self.fallback is not None:
+            try:
+                return self.fallback.get_priority(node)
+            except Exception:  # noqa: BLE001
+                pass
+        return getattr(node, "last_access_time", 0.0)
+
+    def get_priority(self, node):
+        root = getattr(self.tree, "root_node", None)
+        if node is root:
+            return (2,)
+        d = self.model.node_distance(node_owners(node, root))
+        if d is None:
+            self.model.stats["unknown"] += 1
+            return (0, self._fb(node))
+        self.model.stats["known"] += 1
+        return (1, -d, self._fb(node))
+
+
 class SGLangTreeOps:
     """TreeOps over a HiRadixCache (SGLang 0.5.10)."""
 
@@ -508,7 +702,7 @@ class SGLangTreeOps:
 
 
 # ---------------- installation (called from sitecustomize.py) ----------------
-_state = {"pf": None, "f": None, "disabled": None}
+_state = {"pf": None, "f": None, "disabled": None, "model": None, "inited": False, "t_ev_state": 0.0}
 
 
 def _log(rec):
@@ -524,13 +718,54 @@ def _log(rec):
     _state["f"].flush()
 
 
-def _get(sched):
-    """The scheduler's Prefetcher, built on first use (the tree exists by then), or None."""
-    if _state["pf"] is not None or _state["disabled"]:
-        return _state["pf"]
+def _init_evict(sched, cfg):
+    """MW_SGL_EVICT=schedule: put a ScheduleEvictionStrategy on the scheduler's tree cache."""
+    tree = getattr(sched, "tree_cache", None)
+    why = None
+    if getattr(sched, "tp_size", 1) != 1 or getattr(sched, "pp_size", 1) != 1:
+        why = "TP/PP > 1 not supported (ranks would order evictions by their own clocks)"
+    elif tree is None or not hasattr(tree, "eviction_strategy"):
+        why = f"tree cache {type(tree).__name__} has no eviction_strategy"
+    if why:
+        _log({"kind": "evict_config", "enabled": False, "why": why})
+        sys.stderr.write(f"mw schedule eviction: disabled ({why})\n")
+        return
+    model = ScheduleModel(cfg)
+    fallback = tree.eviction_strategy
+    tree.eviction_strategy = ScheduleEvictionStrategy(model, tree, fallback)
+    _state["model"] = model
+    _log({"kind": "evict_config", "enabled": True, "tree": type(tree).__name__,
+          "fallback": type(fallback).__name__, "stale_s": cfg.evict_stale_s})
+
+
+def _init(sched):
+    """Build the schedule model and the Prefetcher on first use (the tree exists by then)."""
+    if _state.get("inited"):
+        return
+    _state["inited"] = True
     cfg = Config()
+    if cfg.evict:
+        _guard("evict_init", _init_evict, sched, cfg)
+    _state["pf"] = _build_prefetcher(sched, cfg)
+
+
+def _get(sched):
+    """The scheduler's Prefetcher, or None."""
+    _init(sched)
+    return _state["pf"]
+
+
+def _model(sched):
+    """The schedule model behind MW_SGL_EVICT=schedule, or None."""
+    _init(sched)
+    return _state.get("model")
+
+
+def _build_prefetcher(sched, cfg):
     why = None
     if not cfg.mode:
+        if cfg.evict:  # eviction alone: no prefetcher, nothing to report
+            return None
         why = "MW_SGL_PREFETCH not queue/hints/both/observe"
     elif not getattr(sched, "enable_hierarchical_cache", False):
         why = "needs --enable-hierarchical-cache"
@@ -543,11 +778,22 @@ def _get(sched):
         _log({"kind": "config", "enabled": False, "why": why})
         sys.stderr.write(f"mw prefetch: disabled ({why})\n")
         return None
-    _state["pf"] = Prefetcher(sched, SGLangTreeOps(sched), cfg, _log)
-    _log({"kind": "config", "enabled": True, **cfg.as_dict(), "pool": _state["pf"].ops.pool_size(),
+    pf = Prefetcher(sched, SGLangTreeOps(sched), cfg, _log)
+    _log({"kind": "config", "enabled": True, **cfg.as_dict(), "pool": pf.ops.pool_size(),
           "write_policy": getattr(sched.tree_cache.cache_controller, "write_policy", None),
           "io_backend": getattr(sched.tree_cache.cache_controller, "io_backend", None)})
-    return _state["pf"]
+    return pf
+
+
+def _evict_state(force=False):
+    m = _state.get("model")
+    if m is None:
+        return
+    now = time.monotonic()
+    if not force and now - _state.get("t_ev_state", 0.0) < m.cfg.state_every_s:
+        return
+    _state["t_ev_state"] = now
+    _log({"kind": "evict_state", "sims": len(m.cur), "hinted": len(m.hinted), **m.stats})
 
 
 def _guard(where, f, *a):
@@ -574,11 +820,13 @@ def patch_scheduler(mod, loaded):
             keep = []
             for r in recv_reqs:
                 if isinstance(r, dict) and r.get("__mw__") == "prefetch":
-                    pf = _get(self)
+                    pf, model = _get(self), _model(self)
+                    if model is not None:
+                        _guard("evict_hint", model.on_hint, r)
                     if pf is not None:
                         _guard("recv", pf.on_recv, r)
                     else:
-                        _log({"kind": "hint", "sim": r.get("sim"), "accepted": False})
+                        _log({"kind": "hint", "sim": r.get("sim"), "accepted": model is not None})
                 else:
                     keep.append(r)
             recv_reqs = keep
@@ -586,7 +834,9 @@ def patch_scheduler(mod, loaded):
 
     def _add_request_to_queue(self, req, *a, **kw):
         out = orig_enqueue(self, req, *a, **kw)
-        pf = _get(self)
+        pf, model = _get(self), _model(self)
+        if model is not None:
+            _guard("evict_enqueue", model.on_enqueue, getattr(req, "rid", None))
         if pf is not None:
             _guard("enqueue", pf.on_enqueue, req)
         return out
@@ -609,6 +859,7 @@ def patch_scheduler(mod, loaded):
         out = orig_run(self, batch, *a, **kw)
         if pf is not None:
             _guard("tick", pf.tick)
+        _guard("evict_state", _evict_state)
         return out
 
     def self_check_during_idle(self, *a, **kw):
@@ -625,9 +876,69 @@ def patch_scheduler(mod, loaded):
     loaded("Scheduler (mw prefetch)")
 
 
+def _wrap_split(cls, loaded, label):
+    """_split_node(key, child, split_len) -> new parent of child: it carries child's owners."""
+    if cls is None or "_split_node" not in vars(cls):
+        return
+    orig = cls._split_node
+
+    def _split_node(self, key, child, split_len, *a, **kw):
+        new = orig(self, key, child, split_len, *a, **kw)
+        m = _state.get("model")
+        if m is not None:
+            try:
+                s = getattr(child, "mw_owners", None)
+                if s:
+                    new.mw_owners = set(s)
+                    m.stats["splits"] += 1
+            except Exception:  # noqa: BLE001
+                pass
+        return new
+    cls._split_node = _split_node
+    loaded(f"{label}._split_node (mw schedule eviction)")
+
+
+def _tag_req(tree, req):
+    m = _state.get("model")
+    if m is None:
+        return
+    pr = parse_rid(getattr(req, "rid", None))
+    node = getattr(req, "last_node", None)
+    if pr and node is not None:
+        m.stats["tagged"] += tag_path(node, (pr[0], pr[2]), getattr(tree, "root_node", None))
+
+
+def patch_radix(mod, loaded):
+    """MW_SGL_EVICT=schedule: tag the tree nodes of each request's prompt with its (sim, agent),
+    so the eviction strategy can tell whose prefix a leaf is. cache_unfinished_req runs after each
+    prefill (chunk) and leaves req.last_node at the prompt's deepest node; cache_finished_req is
+    tagged before it inserts the outputs (the output tail inherits from the prompt above it).
+    HiRadixCache inherits both."""
+    cls = getattr(mod, "RadixCache", None)
+    if cls is None:
+        return
+    orig_unfinished = getattr(cls, "cache_unfinished_req", None)
+    orig_finished = getattr(cls, "cache_finished_req", None)
+    if orig_unfinished is not None:
+        def cache_unfinished_req(self, req, *a, **kw):
+            out = orig_unfinished(self, req, *a, **kw)
+            _guard("evict_tag", _tag_req, self, req)
+            return out
+        cls.cache_unfinished_req = cache_unfinished_req
+    if orig_finished is not None:
+        def cache_finished_req(self, req, *a, **kw):
+            _guard("evict_tag", _tag_req, self, req)
+            return orig_finished(self, req, *a, **kw)
+        cls.cache_finished_req = cache_finished_req
+    loaded("RadixCache.cache_(un)finished_req (mw schedule eviction)")
+    _wrap_split(cls, loaded, "RadixCache")
+
+
 def patch_hiradix(mod, loaded):
     """Count the host tokens the stock admission path loads synchronously, per request."""
     cls = getattr(mod, "HiRadixCache", None)
+    if os.environ.get("MW_SGL_EVICT"):
+        _wrap_split(cls, loaded, "HiRadixCache")
     if cls is None or not hasattr(cls, "init_load_back"):
         return
     orig = cls.init_load_back

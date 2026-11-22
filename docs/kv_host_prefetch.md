@@ -112,9 +112,95 @@ python bench/oasis_steptime/crossover.py runs/modal/hicpf1/pilot   # per-step wa
 - `hints` should matter most at the first batch of each step, `queue` within a step.
 - If the exposed-copy share in `hic` is already small, preloading can't pay, and the next lever is the eviction order (below).
 
+## Schedule-aware eviction (2026-11-22)
+
+Status: implemented and unit tested on CPU (`tests/test_mw_evict.py`, 19 tests; the 18 prefetch
+tests still pass). **Not yet run on a GPU.**
+
+**Why.** LRU is the worst policy for this schedule. Every agent calls once per step in agent order,
+so the prefixes served earliest in step *t* are the oldest when the pool overflows, and they are
+also the first ones step *t*+1 needs. Belady's rule (evict what is needed furthest in the future)
+is computable here because the schedule is known.
+
+**What was built** (in `mw_prefetch.py`, switched on by `MW_SGL_EVICT=schedule`, independent of
+`MW_SGL_PREFETCH`, with or without `--enable-hierarchical-cache`):
+
+- **Node owners.** After each prefill (`RadixCache.cache_unfinished_req`) and before a finished
+  request is cached, the request's prompt nodes are tagged with its `(sim, agent)`, from the leaf
+  up, stopping at the first node that already has that owner. `_split_node` copies the child's
+  owners to the new parent. An untagged node (an output tail, or a request without a harness rid)
+  takes the owners of its nearest tagged ancestor. Shared prefixes collect every agent that uses them.
+- **Next use (`ScheduleModel`).** It counts calls of that sim until the agent's next call.
+  - An agent that hasn't called yet in its sim's current step is at its position in that step.
+  - One that has called is at N + its position in the next step.
+  - Positions come from the hints (the same `POST /mw/prefetch` message the prefetcher uses).
+    Without hints, they come from the order each agent's first call of the last step arrived.
+  - A node's next use is its soonest owner's.
+  - Branch first steps: a hint with `key_sim` makes the warm-up's prompts count as used at the
+    branch's planned position, until that branch's agent makes its own call.
+- **No next use** (evicted first, LRU among them):
+  - the sim has had no request or hint for `MW_EV_STALE_S` (default 900 s; it must exceed the gap
+    between two steps of one sim);
+  - the sim is hinted and has no plan for the agent's next step (the run's last step, or the agent
+    does not act);
+  - nobody owns the node.
+- **Order (`ScheduleEvictionStrategy`, put on the tree's `eviction_strategy`).**
+  - No known next use goes first.
+  - Then known next use, furthest first, with the original strategy (LRU) breaking ties.
+  - The root sorts last, because `evict_host` stops when it pops the root.
+  - The same order governs device eviction (`evict`, which demotes to host under write_through),
+    host eviction (`evict_host`) and the evictions the prefetcher's own loads trigger.
+- **Bounded cost.** A priority is a walk up to the nearest tagged node plus memoized dictionary
+  lookups. The memo is cleared on every request or hint and once a second.
+- **Same work.** Eviction order changes only which prefixes are cached, never the KV values, so
+  same-work should stay 1.0 under `MW_SGL_NO_OUTPUT_INSERT`, as for any cache change.
+- **Disabled with TP or PP > 1.** Ranks would decide staleness by their own clocks, and their trees
+  would diverge.
+
+**Telemetry** (same `prefetch_<pid>.jsonl`):
+- `evict_config`: enabled, tree class, fallback strategy.
+- `evict_state`, once a second, cumulative:
+  - `hints`, `calls`: hints and calls the model has seen;
+  - `tagged`: nodes tagged;
+  - `splits`: owners copied at node splits;
+  - `known` / `unknown`: priorities computed with and without a next use.
+  A high `unknown` share in a live run means the tags or the staleness setting are off.
+  The existing `kv_<pid>.jsonl` "evict" lines still show what was freed (plain `RadixCache` only;
+  `HiRadixCache` overrides `evict`).
+
+**Knobs.** Block flags `mw-evict=schedule` (or `true`) → `MW_SGL_EVICT`; `mw-ev-stale-s=<s>` →
+`MW_EV_STALE_S`. With `mw-evict` set, the clients send next-step hints even without `mw-prefetch`.
+
+**First GPU run.** Same world and arms as the prefetch run, on one server each. The first two blocks
+isolate eviction, and the last asks whether eviction and preloading add up:
+
+```bash
+HIC="schedule-policy=lpm,enable-hierarchical-cache,hicache-ratio=1.5,hicache-write-policy=write_through"
+IASERVE_OASIS_MEM_GB="128,176" modal run --detach scripts/modal_oasis.py --run-id hicev1 \
+  --profiles-from evict2 --no-output-cache \
+  --blocks "hic:$HIC,mw-prefetch=observe;hicev:$HIC,mw-prefetch=observe,mw-evict=schedule;hicevpf:$HIC,mw-prefetch=both,mw-evict=schedule" \
+  --arms "iso_int=sequential;flush=each|k2_int=concurrent;flush=before"
+```
+
+A plain-radix pair (`schedule-policy=lpm` with and without `mw-evict=schedule`) tests the same rule
+where an eviction means recompute rather than a host copy. That is where the gap to LRU should be
+largest.
+
+**What decides it:**
+1. Same work 1.0 against `hic`.
+2. Cache hit rate and wall time at steps 9-12, where the pool overflows. Expectation, written before
+   the run: hits up by several points over LRU at those steps. Under HiCache much of the gain is
+   already taken by host copies, so wall gains should be modest. On plain radix they should be larger.
+3. Exposed-copy tokens (`prefetch_report.py`): Belady keeps the next agents on the device, so fewer
+   copies should be needed at admission.
+4. The `evict_state` `unknown` share stays small while sims are running.
+
 ## Not done / next
 
-- **Schedule-aware eviction.** LRU evicts the agents served earliest in a step. Those are the ones needed earliest in the next step, the worst case for a cyclic schedule. With the schedule known, evicting the agent whose next call is furthest away (Belady) is possible. The hints already carry the information. This is a change to `HiRadixCache.evict`'s priority, not to prefetch.
+- **Schedule-aware eviction:** built 2026-11-22, see the section above; not yet run on a GPU.
+- **Prefetch evictions bounded by the target's next use.** A prefetch load still evicts the furthest-away
+  prefix even when that prefix is needed sooner than the agent being preloaded. Eviction should stop
+  at the target's own distance.
 - **Collusion workload.** It runs on vLLM 0.8.5, where the same idea would go into vLLM's KV offloading connector. The harness side (activation known from the keyed RNG) carries over.
 - **TP > 1.**
 - **Newer SGLang.** On 0.5.21+, `disable_finished_insert` is gone, so same-work may break regardless of this module.

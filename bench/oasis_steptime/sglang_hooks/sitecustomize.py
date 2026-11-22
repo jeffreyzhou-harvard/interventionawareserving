@@ -52,6 +52,12 @@ prefetch for --enable-hierarchical-cache, in mw_prefetch.py next to this file. P
 (hint intake, admission, run_batch, idle loop), HiRadixCache.init_load_back (counts the copies still
 made at admission) and the HTTP server (POST /mw/prefetch, the client's next-step schedule). Off
 unless the variable is set; logs to $MW_SGL_HOOK_DIR/prefetch_<pid>.jsonl.
+
+MW_SGL_EVICT=schedule (2026-11-22, docs/kv_host_prefetch.md "Schedule-aware eviction"): replaces the
+tree cache's LRU eviction strategy with one that evicts the prefix whose next use is furthest away,
+from the agent schedule (hints, else arrival order). Also in mw_prefetch.py; patches the same Scheduler
+and HTTP hooks plus RadixCache.cache_(un)finished_req and _split_node (tag nodes with their agent).
+Works with or without --enable-hierarchical-cache and with any MW_SGL_PREFETCH mode.
 """
 import os
 import sys
@@ -311,7 +317,7 @@ if _DIR:
                 "sglang.srt.mem_cache.radix_cache": _patch_evict,
                 "sglang.srt.managers.schedule_batch": _patch_retract}
 
-    if os.environ.get("MW_SGL_PREFETCH"):
+    if os.environ.get("MW_SGL_PREFETCH") or os.environ.get("MW_SGL_EVICT"):
         def _prefetch_patch(name):
             def patch(mod):
                 import mw_prefetch  # this directory is on PYTHONPATH
@@ -321,6 +327,14 @@ if _DIR:
             "sglang.srt.managers.scheduler": _prefetch_patch("patch_scheduler"),
             "sglang.srt.mem_cache.hiradix_cache": _prefetch_patch("patch_hiradix"),
             "sglang.srt.entrypoints.http_server": _prefetch_patch("patch_http_server")})
+    if os.environ.get("MW_SGL_EVICT"):
+        def _chain(first, second):
+            def patch(mod):
+                first(mod)
+                second(mod)
+            return patch
+        _PATCHES["sglang.srt.mem_cache.radix_cache"] = _chain(
+            _PATCHES["sglang.srt.mem_cache.radix_cache"], _prefetch_patch("patch_radix"))
 
     class _Finder(importlib.abc.MetaPathFinder):
         def find_spec(self, name, path, target=None):

@@ -208,7 +208,9 @@ class Runner:
     def harness_flags(flags):
         """Split the harness's own `mw-*` pseudo-flags off the SGLang flags. `mw-prefetch` =
         queue|hints|both|observe (true = both) turns on sglang_hooks/mw_prefetch.py through
-        MW_SGL_PREFETCH; `mw-pf-<name>=v` sets MW_PF_<NAME> (docs/kv_host_prefetch.md)."""
+        MW_SGL_PREFETCH; `mw-pf-<name>=v` sets MW_PF_<NAME>. `mw-evict=schedule` (true = schedule)
+        sets MW_SGL_EVICT, schedule-aware eviction; `mw-ev-<name>=v` sets MW_EV_<NAME>
+        (docs/kv_host_prefetch.md)."""
         flags = dict(flags)
         env = {}
         for k in [k for k in flags if k.startswith("mw-")]:
@@ -217,6 +219,10 @@ class Runner:
                 continue
             if k == "mw-prefetch":
                 env["MW_SGL_PREFETCH"] = "both" if v is True else str(v)
+            elif k == "mw-evict":
+                env["MW_SGL_EVICT"] = "schedule" if v is True else str(v)
+            elif k.startswith("mw-ev-"):
+                env["MW_EV_" + k[len("mw-ev-"):].replace("-", "_").upper()] = str(v)
             elif k.startswith("mw-pf-"):
                 env["MW_PF_" + k[len("mw-pf-"):].replace("-", "_").upper()] = str(v)
             else:
@@ -224,11 +230,13 @@ class Runner:
         return flags, env
 
     def prefetch_hints_on(self):
-        """Clients send next-step schedules when the current block's prefetcher takes hints."""
+        """Clients send next-step schedules when the current block's prefetcher takes hints or
+        its eviction is schedule-aware (both read the same hints)."""
         if not self.cur_block:
             return False
-        v = {**self.plan["server"], **self.cur_block.get("server", {})}.get("mw-prefetch")
-        return v is True or v in ("hints", "both")
+        flags = {**self.plan["server"], **self.cur_block.get("server", {})}
+        v, ev = flags.get("mw-prefetch"), flags.get("mw-evict")
+        return v is True or v in ("hints", "both") or ev is True or ev in ("schedule", "belady")
 
     def start_server(self, block, bdir, cpus):
         port = self.plan.get("port", 30000)
