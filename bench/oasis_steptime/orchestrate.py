@@ -142,6 +142,7 @@ class Runner:
         self.spbs = None  # measured seconds per branch-step
         self.t0 = mono()
         self.server_info = {}
+        self.cur_block = None  # the block run_item is in (prefetch hints follow its server flags)
 
     # ---- setup ----
     def cpus(self):
@@ -203,9 +204,35 @@ class Runner:
             flags["max-total-tokens"] = int(base * frac)
         return flags
 
+    @staticmethod
+    def harness_flags(flags):
+        """Split the harness's own `mw-*` pseudo-flags off the SGLang flags. `mw-prefetch` =
+        queue|hints|both|observe (true = both) turns on sglang_hooks/mw_prefetch.py through
+        MW_SGL_PREFETCH; `mw-pf-<name>=v` sets MW_PF_<NAME> (docs/kv_host_prefetch.md)."""
+        flags = dict(flags)
+        env = {}
+        for k in [k for k in flags if k.startswith("mw-")]:
+            v = flags.pop(k)
+            if v is False or v is None:
+                continue
+            if k == "mw-prefetch":
+                env["MW_SGL_PREFETCH"] = "both" if v is True else str(v)
+            elif k.startswith("mw-pf-"):
+                env["MW_PF_" + k[len("mw-pf-"):].replace("-", "_").upper()] = str(v)
+            else:
+                raise RuntimeError(f"unknown harness flag --{k}")
+        return flags, env
+
+    def prefetch_hints_on(self):
+        """Clients send next-step schedules when the current block's prefetcher takes hints."""
+        if not self.cur_block:
+            return False
+        v = {**self.plan["server"], **self.cur_block.get("server", {})}.get("mw-prefetch")
+        return v is True or v in ("hints", "both")
+
     def start_server(self, block, bdir, cpus):
         port = self.plan.get("port", 30000)
-        flags = self.server_flags(block)
+        flags, mw_env = self.harness_flags(self.server_flags(block))
         export = os.path.join(bdir, "server_requests")
         if self.a.stub:
             cmd = [sys.executable, os.path.join(HERE, "stub_server.py"), "--port", str(port),
@@ -224,7 +251,8 @@ class Runner:
                    **({"HF_HUB_CACHE": os.environ["MW_HF_HUB_CACHE"]}  # pack_stage.sh
                       if os.environ.get("MW_HF_HUB_CACHE") else {}),
                    "PYTHONPATH": os.path.join(HERE, "sglang_hooks") +
-                   (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
+                   (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""),
+                   **mw_env}
         os.makedirs(export, exist_ok=True)
         port_wait_s = self.wait_port_free(port)
         t = mono()
@@ -354,6 +382,8 @@ class Runner:
                 cmd += ["--rng-key", spec["rng_key"]]
             if mode == "branch":
                 cmd += ["--snapshot", self.snap_dir(world)]
+        if mode != "warmup" and self.prefetch_hints_on() and "prefetch-hints" not in c:
+            cmd.append("--prefetch-hints")
         if os.environ.get("MW_LOCAL_DIR"):  # job.sh: node-local disk for the sim DBs
             cmd += ["--local-dir", os.path.join(os.environ["MW_LOCAL_DIR"], os.path.basename(bdir))]
         for k, v in c.items():
@@ -424,6 +454,7 @@ class Runner:
                 and all(w["ok"] for w in rewarms)}
 
     def run_item(self, item, block, bdir, proxy, server, cpus):
+        self.cur_block = block
         rec = {"block": block["id"], "do": item["do"], "name": item.get("name", item["do"]),
                "item": item, "m_start": mono(), "wall_start": time.time()}
         if item["do"] == "warmup":

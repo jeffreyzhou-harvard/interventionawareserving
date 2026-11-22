@@ -24,6 +24,10 @@ Chat completions
 POST /mw/preprefill {sim, agent, step, messages} (R4.4): a prefix-only request (max_tokens 1)
   with the tools and sampling parameters of that agent's last call, recorded as kind
   "preprefill".
+POST /mw/schedule {sim, step, agents, key_sim}: the next step's agent order for the server's KV
+  prefetcher (docs/kv_host_prefetch.md), forwarded to SGLang's POST /mw/prefetch (added by
+  sglang_hooks/mw_prefetch.py when MW_SGL_PREFETCH is set; 404 otherwise) and recorded in
+  <out>/prefetch_hints.jsonl.
 Polls /metrics every --poll seconds into <out>/metrics.csv (R4.1).
 
 Usage: python proxy.py --upstream http://127.0.0.1:30000 --port 30010 --out DIR
@@ -182,6 +186,22 @@ class Proxy:
                     self.inflight.get(b["sim"], 0), None)
         return web.json_response({"ok": status == 200})
 
+    async def schedule(self, request):
+        m_in = mono()
+        b = await request.json()
+        fwd = {k: b.get(k) for k in ("sim", "step", "agents", "key_sim")}
+        status, out, t_send, t_recv = await self.forward("POST", "/mw/prefetch",
+                                                         json.dumps(fwd).encode())
+        if "hints" not in self.files:
+            self.files["hints"] = open(os.path.join(self.a.out, "prefetch_hints.jsonl"), "a")
+        f = self.files["hints"]
+        f.write(json.dumps({**fwd, "n": len(fwd["agents"] or []), "status": status,
+                            "m_in": m_in, "m_up_send": t_send, "m_up_recv": t_recv,
+                            "m_client_send": b.get("m_client_send"), "wall": time.time(),
+                            "response": out.decode(errors="replace")[:200]}) + "\n")
+        f.flush()
+        return web.json_response({"ok": status == 200, "status": status})
+
     def record(self, s, seq, req, status, out, m_in, wall_in, t_send, t_recv, n_inflight,
                retry, upstream_ids=None):
         try:
@@ -254,6 +274,7 @@ def main():
     app.router.add_post("/v1/chat/completions", proxy.chat)
     app.router.add_post("/mw/preprefill", proxy.preprefill)
     app.router.add_post("/mw/config", proxy.config)
+    app.router.add_post("/mw/schedule", proxy.schedule)
     app.router.add_route("*", "/{tail:.*}", proxy.passthrough)
     web.run_app(app, host="127.0.0.1", port=args.port, print=None)
 

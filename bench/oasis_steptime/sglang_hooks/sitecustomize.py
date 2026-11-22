@@ -46,6 +46,12 @@ docs/oasis_rumour_and_determinism.md): 0.5.10's CLI lists only lru/lfu/slru (ser
 RADIX_EVICTION_POLICY_CHOICES) while RadixCache maps all seven names to a strategy (radix_cache.py), and
 server_args.py offers add_radix_eviction_policy_choices for extending the list; _patch_server_args calls
 it. A version whose cache does not know the name fails at start-up with "Unknown eviction policy".
+
+MW_SGL_PREFETCH=queue|hints|both (2026-11-20, docs/kv_host_prefetch.md): schedule-aware host -> device
+prefetch for --enable-hierarchical-cache, in mw_prefetch.py next to this file. Patches the Scheduler
+(hint intake, admission, run_batch, idle loop), HiRadixCache.init_load_back (counts the copies still
+made at admission) and the HTTP server (POST /mw/prefetch, the client's next-step schedule). Off
+unless the variable is set; logs to $MW_SGL_HOOK_DIR/prefetch_<pid>.jsonl.
 """
 import os
 import sys
@@ -304,6 +310,17 @@ if _DIR:
                 "sglang.srt.observability.req_time_stats": _patch_time_stats,
                 "sglang.srt.mem_cache.radix_cache": _patch_evict,
                 "sglang.srt.managers.schedule_batch": _patch_retract}
+
+    if os.environ.get("MW_SGL_PREFETCH"):
+        def _prefetch_patch(name):
+            def patch(mod):
+                import mw_prefetch  # this directory is on PYTHONPATH
+                getattr(mw_prefetch, name)(mod, _loaded)
+            return patch
+        _PATCHES.update({
+            "sglang.srt.managers.scheduler": _prefetch_patch("patch_scheduler"),
+            "sglang.srt.mem_cache.hiradix_cache": _prefetch_patch("patch_hiradix"),
+            "sglang.srt.entrypoints.http_server": _prefetch_patch("patch_http_server")})
 
     class _Finder(importlib.abc.MetaPathFinder):
         def find_spec(self, name, path, target=None):

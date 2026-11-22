@@ -586,7 +586,8 @@ def _adapt_flags(flags: Dict[str, Any], also: List[str] = ()) -> Dict[str, Any]:
     if "--cuda-graph-max-bs" not in opts and "--cuda-graph-max-bs-decode" in opts and "cuda-graph-max-bs" in out:
         out["cuda-graph-max-bs-decode"] = out.pop("cuda-graph-max-bs")
         print("=== server flags: --cuda-graph-max-bs -> --cuda-graph-max-bs-decode", flush=True)
-    missing = [k for k in out if f"--{k}" not in opts]
+    # mw-* are the harness's own pseudo-flags (orchestrate.py harness_flags, e.g. mw-prefetch=both)
+    missing = [k for k in out if f"--{k}" not in opts and not k.startswith("mw-")]
     if missing:
         raise RuntimeError(f"this SGLang has no option(s) {missing}; its CLI lists {len(opts)} options")
     for k, v in out.items():
@@ -748,6 +749,8 @@ def run_pilot(spec: Dict[str, Any]) -> bytes:
     t0 = time.time()
     rc_an = _stream([CLIENT_PY, f"{HARNESS}/analyze.py", str(pilot)], pilot / "analyze.log", cwd=HARNESS, tag="analyze")
     timings["analyze_s"], timings["analyze_rc"] = round(time.time() - t0, 1), rc_an
+    timings["prefetch_report_rc"] = _stream([CLIENT_PY, f"{HARNESS}/prefetch_report.py", str(pilot)],
+                                            pilot / "prefetch_report.log", cwd=HARNESS, tag="prefetch")
     rc_rc = _stream([sys.executable, f"{HARNESS}/rumour_check.py", str(pilot), "--out", str(run_dir / "rumour_check.json"),
                      *(["--keywords", spec["keywords"]] if spec.get("keywords") else [])],
                     run_dir / "rumour_check.log", cwd=HARNESS, tag="rumour")

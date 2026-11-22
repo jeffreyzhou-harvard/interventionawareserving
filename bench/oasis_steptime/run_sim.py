@@ -71,6 +71,9 @@ def parse_args():
     p.add_argument("--db-snapshots", action="store_true")
     p.add_argument("--log-contexts", action="store_true")
     p.add_argument("--preprefill", choices=["off", "alt"], default="off")
+    p.add_argument("--prefetch-hints", action="store_true",
+                   help="at the start of each step, send the next LLM step's agent order to the "
+                        "server's KV prefetcher (POST /mw/schedule; docs/kv_host_prefetch.md)")
     p.add_argument("--temperature", type=float, default=0.7)
     p.add_argument("--timeout", type=float, default=3600.0)
     p.add_argument("--start-gate", help="dir: write <sim>.ready once built, then wait for go")
@@ -207,6 +210,7 @@ async def main(a):
             "snapshot": a.snapshot, "snapshot_meta": snap_meta, "first_step": first,
             "llm_semaphore": getattr(env, "mw_semaphore", None),
             "llm_steps": llm_steps, "preprefill_steps": pre, "apply_order": a.apply_order,
+            "prefetch_hints": a.prefetch_hints,
             "rng": a.rng, "stable_sample": a.stable_sample, "channel": tele.channel_mode, "log_rng": a.log_rng, "db_snapshots": a.db_snapshots,
             "temperature": a.temperature, "timeout_s": a.timeout, "max_retries": 0,
             "platform": world.PLATFORM_PARAMS, "oasis_patches": world.OASIS_PATCHES, "actions": [x.value for x in world.ACTIONS],
@@ -230,7 +234,15 @@ async def main(a):
     stable = StableIds(env.platform, tele, first) if a.stable_ids and a.mode == "branch" else None
     lag = asyncio.create_task(tele.loop_lag())
     agents = [ag for _, ag in env.agent_graph.get_agents()]
+    order = [ag.social_agent_id for ag in agents]
+    key_sim = (snap_meta or {}).get("warmup_sim") if a.mode == "branch" else None
     for step in [first] + llm_steps:
+        nxt = step + 1
+        if a.prefetch_hints and nxt in llm_steps:
+            # every agent acts every LLM step, in agent order: the schedule is known a step ahead.
+            # Sent before this step's calls, so the server can bring each agent's prefix back as
+            # soon as its call for this step is done (the step's tail and the gap after it).
+            tele.send_prefetch_hint(nxt, order, key_sim if step == first else None)
         if step == first:
             actions = {} if seed_k < 0 else {env.agent_graph.get_agent(seed_k): ManualAction(
                 action_type=ActionType.CREATE_POST, action_args={"content": seed_text})}
