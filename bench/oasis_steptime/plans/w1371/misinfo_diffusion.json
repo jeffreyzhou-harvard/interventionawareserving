@@ -1,6 +1,6 @@
 {
  "name": "misinfo_diffusion",
- "_doc": "gpu_test (one MIG 3g.20gb slice, fairshare-exempt) workload check for misinfo_pilot.json (Michelle, 2026-11-22): does the news spread over many steps, and does its spread depend on who posts it? Same world and settings; branches ctrl, core posters 65, 126, 97, 133 (61-67 followers), the least-followed core user 112 (32 followers) and regular agent 700 (no followers); one plain server (no HiCache), sequential, 60 LLM steps. Read with rumour_check.py (exposure, divergence from ctrl, TF-IDF related posts). Hit rates on the 20 GB slice say nothing about the A100. A 20-step warm-up precedes the fork (no seeded post), so the news competes with ordinary posts. One item per branch (ctrl first, then 65, 700, 112, 126, 97, 133), so the deadline guard drops only the last branches if the slice is slow.",
+ "_doc": "Diffusion check for the scaled OASIS misinformation workload (Michelle, 2026-11-22): does the news spread over many steps, and does its spread depend on who posts it? One A100 on gpu (hoffman_lab), plain radix server (lpm). 20-step warm-up, then branches ctrl, core posters 65, 126 (near pair), 97, 133 (near pair, far from the first), the least-followed core user 112 (32 followers) and regular agent 700 (no followers). Resumable: a rounds item runs every branch 10 LLM steps per round, round-robin, checkpointing every step (<block>/ckpt/<sim>/s<step>), up to 60 steps; stop with <run>/STOP or scancel, resume or extend by rerunning with MW_RUN_DIR=<run> (and MW_ROUNDS_MAX_STEPS). Read with rumour_check.py (exposure, divergence from ctrl, TF-IDF related posts).",
  "model": "Qwen/Qwen3-4B-Instruct-2507",
  "server_python": "$MW_SGL_ENV/bin/python",
  "proxy_python": "$MW_SGL_ENV/bin/python",
@@ -83,10 +83,10 @@
  "server": {
   "enable-deterministic-inference": true,
   "attention-backend": "triton",
-  "mem-fraction-static": 0.85,
+  "mem-fraction-static": 0.88,
   "context-length": 65536,
   "chunked-prefill-size": 4096,
-  "cuda-graph-max-bs": 64,
+  "cuda-graph-max-bs": 256,
   "tool-call-parser": "qwen25",
   "random-seed": 0,
   "enable-metrics": true,
@@ -110,94 +110,22 @@
      "world": "w1371"
     },
     {
-     "do": "arm",
+     "do": "rounds",
      "name": "iso_int",
      "family": "iso",
      "workload": "intervention",
      "world": "w1371",
      "branches": [
-      "ctrl"
-     ],
-     "layout": "sequential",
-     "flush": "each",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "iso_int",
-     "family": "iso",
-     "workload": "intervention",
-     "world": "w1371",
-     "branches": [
-      "b65"
-     ],
-     "layout": "sequential",
-     "flush": "each",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "iso_int",
-     "family": "iso",
-     "workload": "intervention",
-     "world": "w1371",
-     "branches": [
-      "b700"
-     ],
-     "layout": "sequential",
-     "flush": "each",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "iso_int",
-     "family": "iso",
-     "workload": "intervention",
-     "world": "w1371",
-     "branches": [
-      "b112"
-     ],
-     "layout": "sequential",
-     "flush": "each",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "iso_int",
-     "family": "iso",
-     "workload": "intervention",
-     "world": "w1371",
-     "branches": [
-      "b126"
-     ],
-     "layout": "sequential",
-     "flush": "each",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "iso_int",
-     "family": "iso",
-     "workload": "intervention",
-     "world": "w1371",
-     "branches": [
-      "b97"
-     ],
-     "layout": "sequential",
-     "flush": "each",
-     "repeat": 0
-    },
-    {
-     "do": "arm",
-     "name": "iso_int",
-     "family": "iso",
-     "workload": "intervention",
-     "world": "w1371",
-     "branches": [
+      "ctrl",
+      "b65",
+      "b700",
+      "b112",
+      "b126",
+      "b97",
       "b133"
      ],
-     "layout": "sequential",
-     "flush": "each",
+     "round_steps": 10,
+     "max_steps": 60,
      "repeat": 0
     }
    ]

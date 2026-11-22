@@ -50,7 +50,11 @@ import world  # noqa: E402
 
 def parse_args():
     p = argparse.ArgumentParser()
-    p.add_argument("--mode", choices=["warmup", "branch", "stock"], required=True)
+    p.add_argument("--mode", choices=["warmup", "branch", "stock", "continue"], required=True)
+    p.add_argument("--checkpoint-dir",
+                   help="after every step, a resumable checkpoint of the sim in DIR/s<step> "
+                        "(world.snapshot plus the sim's identity and stable-id state) and "
+                        "DIR/latest.json; --mode continue --snapshot DIR/s<t> resumes at t + 1")
     p.add_argument("--profiles", required=True)
     p.add_argument("--n-agents", type=int, default=111)
     p.add_argument("--url", required=True, help="proxy base URL, without /v1")
@@ -185,6 +189,57 @@ class StableIds:
         return {"block": ID_BLOCK, "base": self.base, "fork_step": self.fork,
                 "rows": {f"{t}/{o}": n for (t, o), n in sorted(self.used.items())}}
 
+    def state(self):
+        return {"base": dict(self.base), "fork": self.fork,
+                "used": [[t, o, n] for (t, o), n in sorted(self.used.items())]}
+
+    def load(self, st):
+        """Resume (--mode continue): the fork's id bases and each owner's counts. The DB's
+        sqlite_sequence has moved past the explicit ids, so bases must not be re-read."""
+        self.base, self.fork = dict(st["base"]), st["fork"]
+        self.used = {(t, o): n for t, o, n in st["used"]}
+
+
+def trim_records(out, sim, last_step):
+    """Resume: drop this sim's records of steps after last_step (a step cut off by a kill is
+    run again). In place, so a proxy holding the file open in append mode keeps writing to it."""
+    dropped = 0
+    for kind in sorted(os.listdir(out)):
+        path = os.path.join(out, kind, f"{sim}.jsonl")
+        if not os.path.isfile(path):
+            continue
+        with open(path, "r+") as f:
+            keep = []
+            for line in f:
+                try:
+                    st = json.loads(line).get("step")
+                except ValueError:
+                    st = None
+                if isinstance(st, int) and st > last_step:
+                    dropped += 1
+                else:
+                    keep.append(line)
+            f.seek(0)
+            f.writelines(keep)
+            f.truncate()
+    return dropped
+
+
+def checkpoint(env, root, step, extra):
+    """A resumable snapshot after `step`, written to a temporary dir and renamed into place, so
+    a kill never leaves a half-written checkpoint as the latest one."""
+    final = os.path.join(root, f"s{step}")
+    tmp = final + f".tmp{os.getpid()}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    t = time.monotonic()
+    world.snapshot(env, tmp, extra={**extra, "next_step": step + 1, "checkpoint_step": step})
+    shutil.rmtree(final, ignore_errors=True)
+    os.replace(tmp, final)
+    with open(os.path.join(root, "latest.json.tmp"), "w") as f:
+        json.dump({"step": step, "path": final, "wall": time.time()}, f)
+    os.replace(os.path.join(root, "latest.json.tmp"), os.path.join(root, "latest.json"))
+    return round(time.monotonic() - t, 2)
+
 
 async def main(a):
     os.makedirs(a.out, exist_ok=True)
@@ -203,10 +258,15 @@ async def main(a):
     world.configure(a.action_set, a.feed)
 
     follow_graph.parse_spec(a.follow_graph)  # a bad spec fails before the world is built
-    if a.mode == "branch":
+    if a.mode in ("branch", "continue"):
         with open(os.path.join(a.snapshot, "snapshot.json")) as f:
             snap_meta = json.load(f)
         first = snap_meta["next_step"]
+        if a.mode == "continue":
+            for k, mine in (("sim", a.sim), ("branch", a.branch), ("world_seed", a.world_seed),
+                            ("rng_key", a.rng_key or a.branch)):
+                if k in snap_meta and snap_meta[k] != mine:
+                    raise SystemExit(f"continue: {k} {mine!r} but the checkpoint is {snap_meta[k]!r}")
         # the graph lives in the snapshot's DB; a branch run with other settings would be a
         # different world than the plan says
         for k, mine in (("follow_graph", a.follow_graph), ("follow_feed", a.follow_feed),
@@ -222,8 +282,14 @@ async def main(a):
     else:
         snap_meta, first = None, 0
     world.set_follow_feed(a.follow_feed)
-    # step `first` is manual (seed post or intervention); the LLM steps follow it
-    llm_steps = list(range(first + 1, first + 1 + a.steps))
+    # step `first` is manual (seed post or intervention); the LLM steps follow it. A continued
+    # sim has no manual step: it resumes with LLM step `first`.
+    if a.mode == "continue":
+        llm_steps = list(range(first, first + a.steps))
+        trimmed = trim_records(a.out, a.sim, first - 1)
+    else:
+        llm_steps = list(range(first + 1, first + 1 + a.steps))
+        trimmed = 0
     pre = preprefill_steps(llm_steps, a) if a.preprefill == "alt" else []
     tele = instrument.Telemetry(
         a.out, ids, apply_order=a.apply_order, rng_mode=a.rng, rng_key=a.rng_key,
@@ -246,19 +312,19 @@ async def main(a):
     db = os.path.join(db_dir, f"{a.sim}.db")
     if os.path.exists(db):
         os.remove(db)
-    if a.mode == "branch":
+    if a.mode in ("branch", "continue"):
         env, _ = await world.restore(profiles, a.snapshot, db, model)
     else:
         random.seed(a.world_seed)
         env = await world.build_env(profiles, db, model)
     tele.attach_platform(env.platform)
     tele.attach_agents(env)
-    if a.mode == "branch":
+    if a.mode in ("branch", "continue"):
         env.platform_task = asyncio.create_task(env.platform.running())
     else:
         await env.reset()
     follows = None
-    if a.mode != "branch" and a.follow_graph != "none":
+    if a.mode not in ("branch", "continue") and a.follow_graph != "none":
         edges = follow_graph.build(a.follow_graph, a.n_agents, profiles)
         follows = {"spec": a.follow_graph, "edges": world.seed_follows(env.platform, edges),
                    "sha": follow_graph.sha(edges), "list": edges}
@@ -280,7 +346,23 @@ async def main(a):
             "recsys_globals": "unused (RANDOM recsys)", "pid": os.getpid(),
             "wall_start": time.time()}
     os.makedirs(os.path.join(a.out, "sim_meta"), exist_ok=True)
-    with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
+    meta_path = os.path.join(a.out, "sim_meta", f"{a.sim}.json")
+    seg = {"mode": a.mode, "from_step": llm_steps[0] if a.mode == "continue" else first,
+           "to_step": llm_steps[-1] if llm_steps else first, "snapshot": a.snapshot,
+           "trimmed_records": trimmed, "wall_start": meta["wall_start"], "pid": os.getpid(),
+           "slurm_job": os.environ.get("SLURM_JOB_ID")}
+    if a.mode == "continue":
+        # one sim, several processes: keep the first segment's identity (fork step, seed posts)
+        # and extend its LLM steps; analyses read one sim
+        if not os.path.exists(meta_path):
+            raise SystemExit(f"continue: no {meta_path} (the sim's earlier segments are elsewhere)")
+        with open(meta_path) as f:
+            meta0 = json.load(f)
+        meta = {**meta0, "llm_steps": [x for x in meta0["llm_steps"] if x < llm_steps[0]] + llm_steps,
+                "segments": meta0.get("segments", []) + [seg]}
+    else:
+        meta["segments"] = [seg]
+    with open(meta_path, "w") as f:
         json.dump(meta, f, indent=1)
 
     if a.start_gate:
@@ -293,18 +375,31 @@ async def main(a):
         meta["m_gate_open"] = time.monotonic()
         with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
             json.dump(meta, f, indent=1)
-    stable = StableIds(env.platform, tele, first) if a.stable_ids and a.mode == "branch" else None
+    stable = (StableIds(env.platform, tele, first)
+              if a.stable_ids and a.mode in ("branch", "continue") else None)
+    if stable and a.mode == "continue":
+        if "stable_ids_state" not in snap_meta:
+            raise SystemExit("continue with --stable-ids: the checkpoint has no stable-id state")
+        stable.load(snap_meta["stable_ids_state"])
     lag = asyncio.create_task(tele.loop_lag())
     agents = [ag for _, ag in env.agent_graph.get_agents()]
     order = [ag.social_agent_id for ag in agents]
     by_id = {ag.social_agent_id: ag for ag in agents}
     sched = {s: active_agents(order, s, a.activation, a.world_seed, a.core_agents,
                               a.core_activation) for s in llm_steps}
-    meta["active"] = {str(s): len(v) for s, v in sched.items()}
-    with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
+    meta["active"] = {**meta.get("active", {}), **{str(s): len(v) for s, v in sched.items()}}
+    with open(meta_path, "w") as f:
         json.dump(meta, f, indent=1)
+    ck_extra = {"sim": a.sim, "branch": a.branch, "world_seed": a.world_seed,
+                "rng_key": a.rng_key or a.branch, "n_agents": a.n_agents, "profile_sha": profile_hash,
+                "apply_order": a.apply_order, "rng": a.rng, "seed_agent": a.seed_agent,
+                "follow_graph": a.follow_graph, "follow_feed": a.follow_feed,
+                "activation": a.activation, "core_agents": a.core_agents,
+                "core_activation": a.core_activation, "action_set": a.action_set, "feed": a.feed,
+                "warmup_sim": (snap_meta or {}).get("warmup_sim", a.sim if a.mode == "warmup" else None)}
     key_sim = (snap_meta or {}).get("warmup_sim") if a.mode == "branch" else None
-    for step in [first] + llm_steps:
+    manual = a.mode != "continue"
+    for step in ([first] if manual else []) + llm_steps:
         nxt = step + 1
         if a.prefetch_hints and nxt in llm_steps:
             # the schedule is known ahead (every agent, or the seeded active set, in agent order).
@@ -313,8 +408,9 @@ async def main(a):
             # With seeded activation the rest of the run goes along as the horizon (eviction only).
             horizon = ({s: sched[s] for s in llm_steps if s > nxt}
                        if a.activation < 1 or a.core_agents > 0 else None)
-            tele.send_prefetch_hint(nxt, sched[nxt], key_sim if step == first else None, horizon)
-        if step == first:
+            tele.send_prefetch_hint(nxt, sched[nxt], key_sim if step == first and manual else None,
+                                    horizon)
+        if step == first and manual:
             actions = {} if seed_k < 0 else {env.agent_graph.get_agent(seed_k): [ManualAction(
                 action_type=ActionType.CREATE_POST, action_args={"content": t})
                 for t in seed_posts]}
@@ -324,13 +420,17 @@ async def main(a):
             tele.begin_step(step, list(sched[step]))
         await env.step(actions)
         r = tele.end_step()
-        print(json.dumps({"sim": a.sim, "step": step,
-                          "step_s": round(r["m_end"] - r["m_start"], 2)}), flush=True)
+        ck_s = None
+        if a.checkpoint_dir:
+            ck_s = checkpoint(env, a.checkpoint_dir, step, {
+                **ck_extra, "stable_ids_state": stable.state() if stable else None})
+        print(json.dumps({"sim": a.sim, "step": step, "step_s": round(r["m_end"] - r["m_start"], 2),
+                          "checkpoint_s": ck_s}), flush=True)
     await tele.drain()
     lag.cancel()
     if stable:
         meta["stable_ids"] = stable.meta()
-        with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
+        with open(meta_path, "w") as f:
             json.dump(meta, f, indent=1)
     if a.mode == "warmup":
         world.snapshot(env, a.snapshot, extra={

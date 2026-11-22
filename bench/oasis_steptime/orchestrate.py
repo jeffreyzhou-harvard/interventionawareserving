@@ -62,7 +62,16 @@ def branch_steps(item, plan):
         return plan["worlds"][item["world"]].get("warmup_steps", plan["warmup_steps"])
     if item["do"] == "arm":
         return len(item["branches"]) * item.get("steps", plan["steps"])
+    if item["do"] == "rounds":
+        return len(item["branches"]) * rounds_max_steps(item, plan)
     return 0
+
+
+def rounds_max_steps(item, plan):
+    """LLM steps after the fork that a rounds item runs each branch to; MW_ROUNDS_MAX_STEPS
+    overrides it (extend a run on resume without editing the plan)."""
+    env = os.environ.get("MW_ROUNDS_MAX_STEPS")
+    return int(env) if env else int(item.get("max_steps", plan["steps"]))
 
 
 def node_tz():
@@ -463,6 +472,71 @@ class Runner:
                 "ok": all(c == 0 for c in codes.values()) and all(f["ok"] for f in flushes)
                 and all(w["ok"] for w in rewarms)}
 
+    def run_rounds(self, item, block, bdir, proxy, server, cpus):
+        """Resumable branches run round-robin in segments of `round_steps` LLM steps, each sim
+        checkpointed after every step (run_sim --checkpoint-dir, <block>/ckpt/<sim>/s<step>).
+        Every branch advances a segment per round, so all branches' early steps come first. A
+        segment starts from the sim's latest checkpoint, so rerunning the plan with the same
+        --out resumes a stopped or killed job (a step cut off mid-way is run again); raising
+        max_steps (or MW_ROUNDS_MAX_STEPS) extends it. <out>/STOP stops after the running
+        segment. Flushes the cache before each segment."""
+        rep = item.get("repeat", 0)
+        k = int(item.get("round_steps", 10))
+        max_steps = rounds_max_steps(item, self.plan)
+        with open(os.path.join(self.snap_dir(item["world"]), "snapshot.json")) as f:
+            fork = json.load(f)["next_step"]
+        last = fork + max_steps  # the fork step is `fork`, its LLM steps fork+1 .. fork+max_steps
+        os.makedirs(os.path.join(bdir, "clients"), exist_ok=True)
+        segs, stop = [], None
+        while stop is None:
+            progressed = False
+            for b in item["branches"]:
+                sim = f"{item['name']}.r{rep}.{b}"
+                ck = os.path.join(bdir, "ckpt", sim)
+                lp = os.path.join(ck, "latest.json")
+                done = json.load(open(lp))["step"] if os.path.exists(lp) else None
+                if done is not None and done >= last:
+                    continue
+                if os.path.exists(os.path.join(self.out, "STOP")):
+                    stop = "STOP file"
+                    break
+                n = min(k, last - (fork if done is None else done))
+                if self.spbs is not None and self.a.deadline_s is not None:
+                    left = self.a.deadline_s - (mono() - self.t0) - self.plan.get("deadline_margin_s", 900)
+                    if n * self.spbs > left:
+                        stop = "deadline"
+                        break
+                mode = "branch" if done is None else "continue"
+                cmd = self.client_cmd({**item, "steps": n}, item["world"], sim, b, mode, bdir, proxy)
+                if mode == "continue":
+                    cmd += ["--snapshot", os.path.join(ck, f"s{done}")]
+                cmd += ["--checkpoint-dir", ck]
+                rec = {"block": block["id"], "do": "arm", "name": item["name"], "rounds": True,
+                       "item": {"repeat": rep}, "sims": [sim], "mode": mode,
+                       "from_step": fork if done is None else done + 1, "steps": n,
+                       "m_start": mono(), "wall_start": time.time(),
+                       "flushes": [self.flush(server)]}
+                t = mono()
+                p = self.spawn(cmd, os.path.join(bdir, "clients", f"{sim}.log"),
+                               f"client:{sim}", cpus["clients"], cwd=bdir)
+                rec["exit_codes"] = {sim: p.wait()}
+                rec.update(ok=rec["exit_codes"][sim] == 0 and rec["flushes"][0]["ok"],
+                           m_end=mono(), wall_end=time.time())
+                if rec["ok"]:
+                    sps = (mono() - t) / max(n, 1)
+                    self.spbs = sps if self.spbs is None else max(self.spbs, sps)
+                self.phases.write(json.dumps(rec, default=str) + "\n")
+                self.phases.flush()
+                print(f"[orchestrate] {block['id']}/{sim} {mode} {rec['from_step']}+{n}: "
+                      f"ok={rec['ok']} {round(rec['m_end'] - rec['m_start'], 1)} s", flush=True)
+                segs.append({"sim": sim, "ok": rec["ok"], "from_step": rec["from_step"], "steps": n})
+                progressed = progressed or rec["ok"]
+            else:
+                if not progressed:
+                    stop = "done" if all(s["ok"] for s in segs) or not segs else "no progress"
+        return {"segments": len(segs), "stopped": stop, "fork_step": fork, "last_step": last,
+                "ok": all(s["ok"] for s in segs)}
+
     def run_item(self, item, block, bdir, proxy, server, cpus):
         self.cur_block = block
         rec = {"block": block["id"], "do": item["do"], "name": item.get("name", item["do"]),
@@ -483,6 +557,8 @@ class Runner:
                 rec["ok"] = rec["exit_codes"][sim] == 0
         elif item["do"] == "arm":
             rec.update(self.run_clients(item, bdir, proxy, server, cpus))
+        elif item["do"] == "rounds":
+            rec.update(self.run_rounds(item, block, bdir, proxy, server, cpus))
         elif item["do"] == "calibrate":
             cmd = [self.plan.get("proxy_python", sys.executable), os.path.join(HERE, "calibrate.py"),
                    "--proxy", proxy, "--server", server, "--model", self.plan["model"],
@@ -512,7 +588,8 @@ class Runner:
         # deadline estimate: the slowest seconds per branch-step seen in a one-at-a-time
         # item (warm-up or sequential arm), so concurrent arms are over-, not under-estimated
         bs = branch_steps(item, self.plan)
-        one_at_a_time = item["do"] == "warmup" or item.get("layout", "sequential") == "sequential"
+        one_at_a_time = item["do"] == "warmup" or (item["do"] != "rounds" and
+                                                    item.get("layout", "sequential") == "sequential")
         if bs and one_at_a_time and rec.get("ok") and not rec.get("skipped"):
             s = (rec["m_end"] - rec["m_start"]) / bs
             self.spbs = s if self.spbs is None else max(self.spbs, s)
@@ -541,11 +618,14 @@ class Runner:
                 meta[k] = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout
             except Exception as e:  # noqa: BLE001
                 meta[k] = repr(e)
-        with open(os.path.join(self.out, "run_meta.json"), "w") as f:
+        mp = os.path.join(self.out, "run_meta.json")
+        if os.path.exists(mp):  # a resumed run: keep every job's record
+            mp = os.path.join(self.out, f"run_meta.{os.environ.get('SLURM_JOB_ID') or int(time.time())}.json")
+        with open(mp, "w") as f:
             json.dump(meta, f, indent=1)
         sampler = CpuSampler(os.path.join(self.out, "cpu.jsonl"), self.roles)
         sampler.start()
-        phases = open(os.path.join(self.out, "phases.jsonl"), "a")
+        phases = self.phases = open(os.path.join(self.out, "phases.jsonl"), "a")
         try:
             for block in self.plan["blocks"]:
                 bdir = os.path.join(self.out, block["id"])

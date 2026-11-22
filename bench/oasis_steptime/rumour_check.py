@@ -414,7 +414,7 @@ def main():
     a = ap.parse_args()
     kws = [k.strip().lower() for k in a.keywords.split(",") if k.strip()] if a.keywords else None
     phases = jl(os.path.join(a.run, "phases.jsonl"))
-    sims, by_arm = [], defaultdict(list)
+    sims, by_arm, seen = [], defaultdict(list), set()
     for ph in phases:
         if ph.get("skipped") or ph.get("do") not in ("warmup", "arm"):
             continue
@@ -423,6 +423,9 @@ def main():
         for sim in names:
             if not os.path.exists(os.path.join(bdir, "sim_meta", f"{sim}.json")):
                 continue
+            if (ph["block"], sim) in seen:  # a resumable sim runs as several segments
+                continue
+            seen.add((ph["block"], sim))
             r = sim_check(bdir, sim, kws)
             r["block"] = ph["block"]
             sims.append(r)

@@ -17,7 +17,8 @@ export OASIS_DIR=${OASIS_DIR:-$HOME/src/oasis-ca8caa5}
 PROFILES_DIR=${PROFILES_DIR:?set PROFILES_DIR to a gen_job.sh output directory}
 export PROFILES_DIR=$(realpath "$PROFILES_DIR")   # clients run from their block directory
 STAGE=$(basename "$(dirname "$PLAN")")
-RUN=outputs/pilot/${STAGE}_$(basename "$PLAN" .json)_${SLURM_JOB_ID:-local}
+# MW_RUN_DIR: resume a resumable (rounds) run in its first job's directory
+RUN=${MW_RUN_DIR:-outputs/pilot/${STAGE}_$(basename "$PLAN" .json)_${SLURM_JOB_ID:-local}}
 mkdir -p "$RUN"
 # Sim DBs on node-local disk: OASIS commits to sqlite on every platform action, and on the NFS
 # home each commit took 0.1-0.3 s (timing pilot 56900853). run_sim.py copies each DB to $RUN.
@@ -65,6 +66,8 @@ echo "[job] plan $PLAN -> $RUN, deadline ${DEADLINE:-none} s"
 
 # Each file is compressed beside its original, which is removed only once the .gz tests whole;
 # a job killed here leaves the plain file, which analyze.py reads when the .gz is not whole.
+# MW_KEEP_PLAIN=1 (resumable runs): a later job appends to the same per-sim .jsonl files
+if [ "${MW_KEEP_PLAIN:-0}" = 1 ]; then echo "[job] records kept uncompressed (MW_KEEP_PLAIN)"; else
 echo "[job] compressing per-call records"
 find "$RUN" \( -path "*/calls/*.jsonl" -o -path "*/contexts/*.jsonl" \
   -o -path "*/platform_actions/*.jsonl" -o -path "*/server_requests/*" \) -type f \
@@ -72,5 +75,6 @@ find "$RUN" \( -path "*/calls/*.jsonl" -o -path "*/contexts/*.jsonl" \
   while IFS= read -r -d '' f; do
     gzip -kf "$f" && gzip -t "$f.gz" && rm -f "$f"
   done
+fi
 du -sh "$RUN"
 echo "[job] done"
