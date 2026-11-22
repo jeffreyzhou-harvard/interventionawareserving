@@ -6,7 +6,12 @@ A plan (written by make_plans.py) is a list of blocks. A block is one SGLang ser
   arm        run branches of world W from its snapshot (or a stock world), laid out as
              sequential (one after another), concurrent (all at once) or staggered (branch j
              starts once branch j-1 has finished `stagger_steps` LLM steps); flush the prefix
-             cache never, before the arm, or before each branch
+             cache "before" the arm, before "each" branch, or "none" (keep what the previous
+             item left, e.g. the warm-up's KV); `rewarm: true` restores the snapshot's KV before
+             the arm (before each branch when flush is "each") by prefilling the warm-up's
+             last-step prompts again (2026-11-16, docs/branch_overlap.md: the "warm every branch
+             from the snapshot's KV" idea); its cost is recorded in phases.jsonl and lies
+             outside the arm's step walls. "each" applies to the sequential layout only
   calibrate  calibrate.py through the proxy (X5, R4.5)
   replay     replay_requests.py: logprob-overhead side arm (R5.5)
   probe      probe.py: checks the SGLang features the pilot relies on
@@ -18,6 +23,7 @@ per-request export and every client's records.
 Usage: python orchestrate.py --plan plans/X.json --out outputs/pilot/<job> [--stub] [--dry-run]
 """
 import argparse
+import collections
 import json
 import os
 import shutil
@@ -278,6 +284,53 @@ class Runner:
             time.sleep(1)
         return {"ok": bool(attempts) and attempts[-1]["status"] == 200, "attempts": attempts}
 
+    def rewarm(self, server, world, threads=8):
+        """Put the snapshot's KV back: replay the warm-up's last LLM step (every agent's prompt,
+        as the proxy recorded it) with max_tokens 2, so the prompt is inserted into the radix
+        cache after its prefill even when finished-request insertion is off
+        (MW_SGL_NO_OUTPUT_INSERT). A branch's first-step prompt extends that prompt, so it hits."""
+        import concurrent.futures as cf
+        import glob
+        import gzip
+        files = sorted(glob.glob(os.path.join(self.out, "*", "calls", f"warmup.{world}.jsonl*")))
+        rows = []
+        for f in files:
+            op = gzip.open if f.endswith(".gz") else open
+            with op(f, "rt") as fh:
+                for line in fh:
+                    if line.strip():
+                        r = json.loads(line)
+                        if r.get("kind") == "call" and r.get("status") == 200 and r.get("step") is not None:
+                            rows.append(r)
+        if not rows:
+            return {"ok": False, "error": f"no warm-up calls for world {world} under {self.out}"}
+        last = max(r["step"] for r in rows)
+        reqs = []
+        for r in rows:
+            if r["step"] != last:
+                continue
+            req = {k: v for k, v in r["request"].items() if k not in ("logprobs", "top_logprobs", "rid", "priority")}
+            req["max_tokens"] = 2
+            req["stream"] = False
+            reqs.append(req)
+        t = mono()
+
+        def post(req):
+            st, body = http("POST", server + "/v1/chat/completions", req, timeout=600)
+            u = {}
+            if st == 200:
+                try:
+                    u = json.loads(body).get("usage") or {}
+                except ValueError:
+                    pass
+            return st, u.get("prompt_tokens") or 0, ((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+
+        with cf.ThreadPoolExecutor(threads) as ex:
+            res = list(ex.map(post, reqs))
+        return {"ok": bool(res) and all(st == 200 for st, _, _ in res), "n": len(reqs), "step": last,
+                "prompt_tokens": sum(p for _, p, _ in res), "cached_tokens": sum(c for _, _, c in res),
+                "s": round(mono() - t, 2), "statuses": dict(collections.Counter(st for st, _, _ in res))}
+
     # ---- items ----
     def client_cmd(self, item, world, sim, branch, mode, bdir, proxy):
         w = self.plan["worlds"][world]
@@ -318,9 +371,11 @@ class Runner:
         flush = item.get("flush", "before")
         mode = "stock" if item.get("stock") else "branch"
         sims = [(f"{item['name']}.r{item.get('repeat', 0)}.{b}", b) for b in item["branches"]]
-        flushes, codes, gate_wait = [], {}, None
+        flushes, rewarms, codes, gate_wait = [], [], {}, None
         if flush == "before":
             flushes.append(self.flush(server))
+        if item.get("rewarm") and not (layout == "sequential" and flush == "each"):
+            rewarms.append(self.rewarm(server, item["world"]))
 
         def start(sim, b, gate=None):
             cmd = self.client_cmd(item, item["world"], sim, b, mode, bdir, proxy)
@@ -333,6 +388,8 @@ class Runner:
             for sim, b in sims:
                 if flush == "each":
                     flushes.append(self.flush(server))
+                    if item.get("rewarm"):
+                        rewarms.append(self.rewarm(server, item["world"]))
                 p = start(sim, b)
                 codes[sim] = p.wait()
         else:
@@ -361,9 +418,10 @@ class Runner:
                 gate_wait = round(mono() - t, 2)
             for sim, p in procs:
                 codes[sim] = p.wait()
-        return {"sims": [s for s, _ in sims], "flushes": flushes, "exit_codes": codes,
+        return {"sims": [s for s, _ in sims], "flushes": flushes, "rewarms": rewarms, "exit_codes": codes,
                 "gate_wait_s": gate_wait,
-                "ok": all(c == 0 for c in codes.values()) and all(f["ok"] for f in flushes)}
+                "ok": all(c == 0 for c in codes.values()) and all(f["ok"] for f in flushes)
+                and all(w["ok"] for w in rewarms)}
 
     def run_item(self, item, block, bdir, proxy, server, cpus):
         rec = {"block": block["id"], "do": item["do"], "name": item.get("name", item["do"]),

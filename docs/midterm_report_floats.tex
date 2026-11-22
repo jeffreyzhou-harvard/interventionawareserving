@@ -1,0 +1,52 @@
+% Floats for section 2.1 of the midterm report, in the ICML 2025 template's own conventions
+% (compare the figure at example_paper.tex:378-390 and the table at :453-479). graphicx and booktabs
+% are already loaded by the template; cleveref is too, so refer to these with \cref{fig:w1-crossover}
+% and \cref{tab:w1-policies} and the numbers sort themselves out.
+%
+% Where to paste: inside section 2.1, directly after the paragraph that first mentions the figure and
+% the table ("Figure 3 and Table 1 compare the two arms ..."). [t] floats them to the top of the next
+% column; the paragraph keeps its place.
+%
+% Upload docs/figures/w1_crossover.pdf to the Overleaf project (New file > Upload) into a folder named
+% figures, or drop the "figures/" prefix below if it sits at the top level.
+
+\begin{figure}[t]
+\vskip 0.2in
+\begin{center}
+\centerline{\includegraphics[width=\columnwidth]{figures/w1_crossover}}
+\caption{Two branches of a 30-agent OASIS world run concurrently against one SGLang server versus one
+after the other, on one A100 80GB, doing identical work. (a) Cumulative runtime of the concurrent arm
+divided by the sequential arm's, by step after the fork, under SGLang's default scheduling (FCFS
+admission, LRU eviction) and with longest-prefix-match admission; thin lines are repeat runs. The top
+axis shows the two branches' prompt tokens per step as a multiple of the KV cache. (b) Prefix-cache hit
+rate per step for the concurrent arm (solid, mean of the two branches) and the sequential arm (dashed).}
+\label{fig:w1-crossover}
+\end{center}
+\vskip -0.2in
+\end{figure}
+
+\begin{table}[t]
+\caption{Workload 1 on one A100 80GB: two branches, eight steps after the fork, one server per row
+(admission policy / eviction policy; FCFS / LRU is SGLang's default). Seq.\ and Conc.\ are the
+sequential and concurrent arms' runtimes, ratio is concurrent over sequential, and hit rate is the
+prefix-cache hit rate at the last step, sequential / concurrent. In every row the concurrent arm's
+prompts were identical to the sequential arm's at all 480 calls.}
+\label{tab:w1-policies}
+\vskip 0.15in
+\begin{center}
+\begin{small}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrc}
+\toprule
+Scheduling & Seq. (s) & Conc. (s) & Ratio & Hit rate \\
+\midrule
+FCFS / LRU &  950 & 1102 & 1.16 & 0.20 / 0.01 \\
+FCFS / MRU & 1037 & 1097 & 1.06 & 0.06 / 0.01 \\
+LPM / LRU  &  808 &  857 & 1.06 & 0.43 / 0.32 \\
+LPM / MRU  &  806 &  878 & 1.09 & 0.45 / 0.26 \\
+\bottomrule
+\end{tabular}
+\end{small}
+\end{center}
+\vskip -0.1in
+\end{table}

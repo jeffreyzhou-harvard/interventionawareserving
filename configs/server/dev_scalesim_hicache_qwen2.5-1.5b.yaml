@@ -1,0 +1,16 @@
+# ScaleSim's KV path without LoRA: hierarchical cache with hold-priority eviction driven by
+# POST /v1/update (invocation distances). The LoRA/KV prefetch path stays off (needs LoRA).
+# Combine with the runner's --push-timesteps flag.
+model_path: Qwen/Qwen2.5-1.5B-Instruct
+host: 0.0.0.0
+port: 8001
+log_level: info
+mem_fraction_static: 0.85
+max_total_tokens: 60000
+max_running_requests: 64
+enable_hierarchical_cache: true
+hicache_size: 20
+enable_holding: true
+evict_pri_level: 4
+load_ahead_step: 2
+disable_prefetch: true

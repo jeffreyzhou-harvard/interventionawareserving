@@ -31,6 +31,21 @@ what happens when the KV pool overflows), to $MW_SGL_HOOK_DIR/kv_<pid>.jsonl:
              protected (in use by running requests) tokens.
 Every scheduler process also writes "loaded" once, naming the patched classes, so the probe can
 tell a hook that loaded but saw no pressure from one that never loaded.
+
+MW_SGL_NO_OUTPUT_INSERT=1 (2026-11-06, docs/oasis_rumour_and_determinism.md): keeps generated
+tokens out of the radix cache. In deterministic mode (SGLang 0.5.10 and 0.5.23) KV written by the
+decode kernel is not interchangeable with KV the prefill kernel writes for the same token, and a
+finished request's outputs are inserted into the tree, so a later prompt whose cache hit extends
+into a previous reply gets different logits than a cold prefill (cache_invariance.py). 0.5.10 has
+`CacheInitParams.disable_finished_insert` for exactly this, unwired (removed in 0.5.21, so on
+0.5.21+ this hook warns and does nothing); this sets it on every RadixCache, so only prefilled prompts are cached (the next step then recomputes the previous
+reply, ~200 tokens of a ~15k prompt). Logged as "RadixCache.disable_finished_insert" in "loaded".
+
+--radix-eviction-policy accepts fifo, mru, filo and priority as well (2026-11-07, eviction experiments in
+docs/oasis_rumour_and_determinism.md): 0.5.10's CLI lists only lru/lfu/slru (server_args.py
+RADIX_EVICTION_POLICY_CHOICES) while RadixCache maps all seven names to a strategy (radix_cache.py), and
+server_args.py offers add_radix_eviction_policy_choices for extending the list; _patch_server_args calls
+it. A version whose cache does not know the name fails at start-up with "Unknown eviction policy".
 """
 import os
 import sys
@@ -133,7 +148,24 @@ if _DIR:
         _kv["loaded"].append(name)
         _kv_write({"kind": "loaded", "patched": _kv["loaded"]})
 
+    def _patch_no_output_insert(mod):
+        cls = getattr(mod, "RadixCache", None)
+        if cls is None or os.environ.get("MW_SGL_NO_OUTPUT_INSERT") != "1":
+            return
+        orig_init = cls.__init__
+
+        def __init__(self, *args, **kw):
+            orig_init(self, *args, **kw)
+            if not hasattr(self, "disable_finished_insert"):
+                sys.stderr.write("mw sglang hook: this RadixCache has no disable_finished_insert; "
+                                 "generated tokens stay cached\n")
+                return
+            self.disable_finished_insert = True
+        cls.__init__ = __init__
+        _loaded("RadixCache.disable_finished_insert")
+
     def _patch_evict(mod):
+        _patch_no_output_insert(mod)
         cls = getattr(mod, "RadixCache", None)
         if cls is None or not hasattr(cls, "evict") or not hasattr(cls, "_delete_leaf"):
             return
@@ -256,7 +288,19 @@ if _DIR:
         _patch_policy(mod)
         _patch_admit(mod)
 
-    _PATCHES = {"sglang.srt.managers.schedule_policy": _patch_schedule_policy,
+    def _patch_server_args(mod):
+        """Let --radix-eviction-policy take every name RadixCache implements, not only the three the
+        CLI lists (see the module docstring)."""
+        add = getattr(mod, "add_radix_eviction_policy_choices", None)
+        have = getattr(mod, "RADIX_EVICTION_POLICY_CHOICES", None)
+        if add is None or have is None:
+            return
+        extra = [p for p in ("fifo", "mru", "filo", "priority") if p not in have]
+        if extra:
+            add(extra)
+
+    _PATCHES = {"sglang.srt.server_args": _patch_server_args,
+                "sglang.srt.managers.schedule_policy": _patch_schedule_policy,
                 "sglang.srt.observability.req_time_stats": _patch_time_stats,
                 "sglang.srt.mem_cache.radix_cache": _patch_evict,
                 "sglang.srt.managers.schedule_batch": _patch_retract}
