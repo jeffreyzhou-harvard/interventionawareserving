@@ -68,6 +68,11 @@ def parse_rid(rid):
     return m.group("sim"), int(m.group("step")), int(m.group("agent")), m.group("kind")
 
 
+def _len(x):
+    """len() of a list or tensor, 0 for None (a tensor has no truth value: `x or []` raises)."""
+    return 0 if x is None else len(x)
+
+
 def _env_float(name, default):
     try:
         return float(os.environ.get(name, default))
@@ -267,7 +272,7 @@ class Prefetcher:
                     self._release(target, "admitted")
             self.log({"kind": "admit", "rid": rid, "pinned": hidden is not None,
                       "pin_done": hidden, "sync_load_tokens": self.sync_load.pop(rid, 0),
-                      "prefix_tokens": len(getattr(r, "prefix_indices", []) or [])})
+                      "prefix_tokens": _len(getattr(r, "prefix_indices", None))})
         if reqs:
             self.cooldown = 0
 

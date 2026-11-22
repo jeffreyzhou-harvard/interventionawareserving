@@ -428,3 +428,32 @@ def test_queue_pin_of_an_aborted_request_is_released():
     sched.waiting_queue = []  # aborted: left the queue without being admitted
     pf.tick()
     assert not pf.pins and node.lock == 0
+
+
+class TensorLike(list):
+    """SGLang's Req.prefix_indices is a torch tensor: it has len() but no truth value."""
+
+    def __bool__(self):
+        raise RuntimeError("Boolean value of Tensor with more than one value is ambiguous")
+
+
+def test_admission_with_tensor_prefix_indices_releases_every_pin():
+    """Regression (Cannon job 62766574): `prefix_indices or []` raised on a tensor, which aborted
+    on_admitted after the first request of a batch and left the other requests' pins held."""
+    sched, ops, pf, log = make(MW_SGL_PREFETCH="queue")
+    reqs = []
+    for a in range(3):
+        ops.add(1000 + a, 100, on_device=False)
+        r = Req(rid("s", 3, a), prompt(a))
+        r.prefix_indices = TensorLike([0] * (5 + a))
+        reqs.append(r)
+        sched.waiting_queue.append(r)
+    pf.tick()
+    assert len(pf.pins) == 3
+    for op in ops.ops:
+        op["done"] = True
+    sched.waiting_queue = []
+    pf.on_admitted(reqs)
+    assert not pf.pins
+    admits = [r for r in log if r["kind"] == "admit"]
+    assert [r["prefix_tokens"] for r in admits] == [5, 6, 7]
