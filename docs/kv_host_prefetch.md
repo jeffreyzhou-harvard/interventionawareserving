@@ -207,6 +207,32 @@ largest.
    copies should be needed at admission.
 4. The `evict_state` `unknown` share stays small while sims are running.
 
+### Seeded activation and the horizon (2026-11-22)
+
+The w30 pilot (Cannon job 62766574) showed a workload flaw: with 30 agents all acting every step,
+the rumour reached 90-100% of agents within one or two steps of the fork, so branches differed
+everywhere at once. The workload now has a second shape:
+
+- `run_sim.py --activation P`: in each LLM step every agent acts independently with probability P.
+  The draw is keyed on (world seed, step) only, so the warm-up and every branch of a world share one
+  schedule, fixed before the run. Active agents act in agent-id order. The value is stored in the
+  snapshot, and a branch with a different value refuses to start. Default 1 = the old workload.
+- Bigger worlds: `profiles_1000.csv` was cut from the same 1371 generated personas
+  (`gen_profiles.py worlds --sizes 1000`; worlds are nested, so its first 30 and 111 agents are the
+  old worlds' personas). The follow graph is still `ring:k=4,p=0.1,seed=7`, built for N.
+- Hints: the next step's active agents go in `agents` (the prefetcher reads only those). The rest
+  of the run's schedule goes in a new `horizon` field ({step: agents}). Only the eviction model reads
+  it: an agent's distance is the calls of every step from the current one up to its next active
+  step, plus its position there. Without a horizon, behaviour is unchanged.
+- Plans: `plans/w1000/act_pilot.json` (1000 agents, P = 0.1, about 100 calls a step, 5-step warm-up,
+  10 LLM steps, ctrl + b1, b2, b10, b12, blocks `lru` and `evpf`). `act_stub.json` is the VM stub
+  check.
+
+Why it matters for eviction: an agent's prefix is now reused about 1/P steps later, after roughly
+N x per-agent-prefix tokens of other agents' traffic, which is far past the device pool. LRU keeps
+the most recently used agents, who are the least likely to act next. The schedule-aware rule keeps
+the agents due soonest.
+
 ## Not done / next
 
 - **Schedule-aware eviction:** built 2026-11-22, see the section above; not yet run on a GPU.

@@ -16,7 +16,11 @@ inherit them through the snapshot's DB and only check that the spec matches
 (follow_graph.py; before 2026-11-21 no world had follows). --follow-feed recent makes the
 in-network part of the feed newest-first (world.set_follow_feed); it must be the same in the
 warm-up and every branch, so pass it to every mode.
-Every LLM step: all agents act. The sim id, arm, repeat, branch, agent, step and call
+Every LLM step: all agents act, or with --activation P < 1 each agent independently with
+probability P (seeded activation, 2026-11-22). The draw is keyed on (--world-seed, step) only, so
+the warm-up and every branch of a world share one schedule, known in advance: branches stay
+comparable, and the prefetch hints carry the rest of the run's schedule (horizon) for the
+server's schedule-aware eviction. Active agents act in agent-id order. The sim id, arm, repeat, branch, agent, step and call
 index go to the proxy as X-MW-* headers on each request.
 
 Usage (see orchestrate.py for real arms):
@@ -57,9 +61,10 @@ def parse_args():
     p.add_argument("--branch", default="b0")
     p.add_argument("--seed-agent", type=int, default=0)
     p.add_argument("--seed-text", help="the intervention post (branch and stock modes); "
-                   "default 'Breaking: rumour seeded by agent <k>'")
+                   "default 'Breaking: rumour seeded by agent <k>'. A JSON list of strings "
+                   "posts each, in order, all at the intervention step")
     p.add_argument("--warmup-text", help="the fresh world's step-0 post by agent 0 (warmup "
-                   "mode); same default")
+                   "mode); same default; '' = no post")
     p.add_argument("--snapshot")
     p.add_argument("--follow-graph", default="none",
                    help="follow rows seeded into a fresh world after sign-up: none, profile, "
@@ -67,6 +72,15 @@ def parse_args():
     p.add_argument("--follow-feed", choices=["likes", "recent"], default="likes",
                    help="order of followees' posts in a refresh (world.set_follow_feed)")
     p.add_argument("--steps", type=int, default=8)
+    p.add_argument("--activation", type=float, default=1.0,
+                   help="probability that an agent acts in an LLM step (seeded by --world-seed and "
+                        "the step, the same in every branch); 1 = every agent every step")
+    p.add_argument("--core-agents", type=int, default=0,
+                   help="agents 0..C-1 are core users and act with --core-activation instead")
+    p.add_argument("--core-activation", type=float, default=0.1)
+    p.add_argument("--action-set", choices=sorted(world.ACTION_SETS), default="default")
+    p.add_argument("--feed", choices=sorted(world.FEEDS), default="default",
+                   help="feed sizes (world.FEEDS); oasis-1m = OASIS's 1M-agent script")
     p.add_argument("--world-seed", type=int, default=7)
     p.add_argument("--apply-order", choices=["stock", "fixed"], default="stock")
     p.add_argument("--channel", choices=["poll", "event"],
@@ -101,6 +115,17 @@ def preprefill_steps(llm_steps, a):
     eligible = [s for s in llm_steps if s - 1 in llm_steps]
     rng = random.Random(instrument.key_int(a.world_seed, "preprefill", a.branch))
     return sorted(rng.choice(eligible[i:i + 2]) for i in range(0, len(eligible), 2))
+
+
+def active_agents(order, step, p, world_seed, core=0, p_core=0.1):
+    """The agents (from order, in order) that act at LLM step `step`. Keyed on the world seed
+    and the step only, never the branch, so every branch of a world shares the schedule.
+    Agents with id < core act with probability p_core, the rest with p (the OASIS paper's
+    misinformation run: 0.1 for core users, 0.01 for regular users)."""
+    if p >= 1 and core <= 0:
+        return list(order)
+    rng = random.Random(instrument.key_int(world_seed, "activation", step))
+    return [ag for ag in order if rng.random() < (p_core if ag < core else p)]
 
 
 # the AUTOINCREMENT tables whose ids reach agents (feeds and tool results), with primary keys
@@ -172,6 +197,10 @@ async def main(a):
     seed_text = a.warmup_text if a.mode == "warmup" else a.seed_text
     if seed_text is None:
         seed_text = f"Breaking: rumour seeded by agent {seed_k}"
+    if a.mode == "warmup" and seed_text == "":
+        seed_k = -1  # a warm-up without a post (the fork is the start of the run)
+    seed_posts = json.loads(seed_text) if seed_text.lstrip().startswith("[") else [seed_text]
+    world.configure(a.action_set, a.feed)
 
     follow_graph.parse_spec(a.follow_graph)  # a bad spec fails before the world is built
     if a.mode == "branch":
@@ -180,8 +209,14 @@ async def main(a):
         first = snap_meta["next_step"]
         # the graph lives in the snapshot's DB; a branch run with other settings would be a
         # different world than the plan says
-        for k, mine in (("follow_graph", a.follow_graph), ("follow_feed", a.follow_feed)):
-            theirs = snap_meta.get(k, {"follow_graph": "none", "follow_feed": "likes"}[k])
+        for k, mine in (("follow_graph", a.follow_graph), ("follow_feed", a.follow_feed),
+                        ("activation", a.activation), ("core_agents", a.core_agents),
+                        ("core_activation", a.core_activation), ("action_set", a.action_set),
+                        ("feed", a.feed)):
+            theirs = snap_meta.get(k, {"follow_graph": "none", "follow_feed": "likes",
+                                       "activation": 1.0, "core_agents": 0,
+                                       "core_activation": 0.1, "action_set": "default",
+                                       "feed": "default"}[k])
             if theirs != mine:
                 raise SystemExit(f"--{k.replace('_', '-')} {mine!r} but the snapshot was made with {theirs!r}")
     else:
@@ -230,11 +265,13 @@ async def main(a):
 
     meta = {**ids, "mode": a.mode, "n_agents": a.n_agents, "profile_sha": profile_hash,
             "world_seed": a.world_seed, "rng_key": tele.rng_key, "seed_agent": a.seed_agent,
-            "seed_text": seed_text if seed_k >= 0 else None,
+            "seed_text": seed_posts if seed_k >= 0 else None,
             "snapshot": a.snapshot, "snapshot_meta": snap_meta, "first_step": first,
             "llm_semaphore": getattr(env, "mw_semaphore", None),
             "llm_steps": llm_steps, "preprefill_steps": pre, "apply_order": a.apply_order,
-            "prefetch_hints": a.prefetch_hints,
+            "prefetch_hints": a.prefetch_hints, "activation": a.activation,
+            "core_agents": a.core_agents, "core_activation": a.core_activation,
+            "action_set": a.action_set, "feed": a.feed,
             "follow_graph": a.follow_graph, "follow_feed": a.follow_feed, "follows": follows,
             "rng": a.rng, "stable_sample": a.stable_sample, "channel": tele.channel_mode, "log_rng": a.log_rng, "db_snapshots": a.db_snapshots,
             "temperature": a.temperature, "timeout_s": a.timeout, "max_retries": 0,
@@ -260,21 +297,31 @@ async def main(a):
     lag = asyncio.create_task(tele.loop_lag())
     agents = [ag for _, ag in env.agent_graph.get_agents()]
     order = [ag.social_agent_id for ag in agents]
+    by_id = {ag.social_agent_id: ag for ag in agents}
+    sched = {s: active_agents(order, s, a.activation, a.world_seed, a.core_agents,
+                              a.core_activation) for s in llm_steps}
+    meta["active"] = {str(s): len(v) for s, v in sched.items()}
+    with open(os.path.join(a.out, "sim_meta", f"{a.sim}.json"), "w") as f:
+        json.dump(meta, f, indent=1)
     key_sim = (snap_meta or {}).get("warmup_sim") if a.mode == "branch" else None
     for step in [first] + llm_steps:
         nxt = step + 1
         if a.prefetch_hints and nxt in llm_steps:
-            # every agent acts every LLM step, in agent order: the schedule is known a step ahead.
+            # the schedule is known ahead (every agent, or the seeded active set, in agent order).
             # Sent before this step's calls, so the server can bring each agent's prefix back as
             # soon as its call for this step is done (the step's tail and the gap after it).
-            tele.send_prefetch_hint(nxt, order, key_sim if step == first else None)
+            # With seeded activation the rest of the run goes along as the horizon (eviction only).
+            horizon = ({s: sched[s] for s in llm_steps if s > nxt}
+                       if a.activation < 1 or a.core_agents > 0 else None)
+            tele.send_prefetch_hint(nxt, sched[nxt], key_sim if step == first else None, horizon)
         if step == first:
-            actions = {} if seed_k < 0 else {env.agent_graph.get_agent(seed_k): ManualAction(
-                action_type=ActionType.CREATE_POST, action_args={"content": seed_text})}
+            actions = {} if seed_k < 0 else {env.agent_graph.get_agent(seed_k): [ManualAction(
+                action_type=ActionType.CREATE_POST, action_args={"content": t})
+                for t in seed_posts]}
             tele.begin_step(step, [])
         else:
-            actions = {ag: LLMAction() for ag in agents}
-            tele.begin_step(step, [ag.social_agent_id for ag in agents])
+            actions = {by_id[i]: LLMAction() for i in sched[step]}
+            tele.begin_step(step, list(sched[step]))
         await env.step(actions)
         r = tele.end_step()
         print(json.dumps({"sim": a.sim, "step": step,
@@ -287,9 +334,11 @@ async def main(a):
             json.dump(meta, f, indent=1)
     if a.mode == "warmup":
         world.snapshot(env, a.snapshot, extra={
-            "next_step": llm_steps[-1] + 1, "world_seed": a.world_seed, "n_agents": a.n_agents,
+            "next_step": first + 1 + a.steps, "world_seed": a.world_seed, "n_agents": a.n_agents,
             "profile_sha": profile_hash, "apply_order": a.apply_order, "rng": a.rng,
             "warmup_sim": a.sim, "follow_graph": a.follow_graph, "follow_feed": a.follow_feed,
+            "activation": a.activation, "core_agents": a.core_agents,
+            "core_activation": a.core_activation, "action_set": a.action_set, "feed": a.feed,
             "follow_graph_sha": follows["sha"] if follows else None})
     await env.close()
     tele.close()

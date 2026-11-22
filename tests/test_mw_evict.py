@@ -392,3 +392,31 @@ def test_cache_finished_req_marks_the_call_finished(monkeypatch, tmp_path):
     assert m.distance("s", 7) == 0
     tree.cache_finished_req(types.SimpleNamespace(rid=r, last_node=None))
     assert m.distance("s", 7) is not None and m.distance("s", 7) > 0
+
+
+def test_horizon_gives_the_next_active_step():
+    """Seeded activation: an agent skips steps; the horizon says when it acts next."""
+    m, _ = model()
+    m.on_hint({"sim": "s", "step": 1, "agents": [0, 1, 2, 3],
+               "horizon": {"2": [0, 1], "3": [2], "4": [0, 2, 3], "5": [1]}})
+    arrive(m, "s", 1, [0, 1, 2, 3])
+    # distance = the calls of every step from the current one (step 1: 4) up to the agent's next,
+    # plus its position there: 0, 1 at step 2; 2 at step 3 (after step 2's 2 calls); 3 at step 4
+    assert [m.distance("s", a) for a in range(4)] == [4 + 0, 4 + 1, 4 + 2 + 0, 4 + 2 + 1 + 2]
+    arrive(m, "s", 2, [0, 1])
+    # 0 next at step 4 (after steps 2, 3: 2 + 1), 1 at step 5 (after steps 2-4: 2 + 1 + 3)
+    assert m.distance("s", 0) == 3 + 0 and m.distance("s", 1) == 6 + 0
+    assert m.distance("s", 2) == 2 + 0  # step 3 is next: after step 2's calls
+
+
+def test_horizon_without_the_agent_means_no_next_use():
+    m, _ = model()
+    m.on_hint({"sim": "s", "step": 2, "agents": [0], "horizon": {"3": [0], "4": [0]}})
+    arrive(m, "s", 1, [0, 1])
+    assert m.distance("s", 1) is None and m.distance("s", 0) == 1  # step 1 (1 call seen), pos 0
+
+
+def test_horizon_is_ignored_by_the_prefetcher_plan():
+    m, _ = model()
+    m.on_hint({"sim": "s", "step": 2, "agents": [0], "horizon": {"1": [5], "9": [1]}})
+    assert sorted(m.plans["s"]) == [2, 9]  # a horizon step at or before `step` is dropped

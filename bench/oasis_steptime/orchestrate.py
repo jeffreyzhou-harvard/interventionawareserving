@@ -397,6 +397,8 @@ class Runner:
         for k, v in c.items():
             if v is True:
                 cmd.append(f"--{k}")
+            elif isinstance(v, (list, dict)):  # e.g. seed-text as a list of posts
+                cmd += [f"--{k}", json.dumps(v)]
             elif v not in (False, None):
                 cmd += [f"--{k}", str(v)]
         return cmd

@@ -189,7 +189,7 @@ class Proxy:
     async def schedule(self, request):
         m_in = mono()
         b = await request.json()
-        fwd = {k: b.get(k) for k in ("sim", "step", "agents", "key_sim")}
+        fwd = {k: b.get(k) for k in ("sim", "step", "agents", "key_sim", "horizon")}
         status, out, t_send, t_recv = await self.forward("POST", "/mw/prefetch",
                                                          json.dumps(fwd).encode())
         if "hints" not in self.files:

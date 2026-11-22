@@ -63,12 +63,12 @@ def parse_spec(spec):
         if not v:
             raise ValueError(f"follow graph {spec!r}: option {item!r} needs a value")
         opts[k] = float(v) if k == "p" else int(v)
-    if kind not in ("none", "profile", "ring"):
-        raise ValueError(f"follow graph {spec!r}: kind must be none, profile or ring")
-    if kind != "ring" and opts:
+    if kind not in ("none", "profile", "ring", "core"):
+        raise ValueError(f"follow graph {spec!r}: kind must be none, profile, ring or core")
+    if kind not in ("ring", "core") and opts:
         raise ValueError(f"follow graph {spec!r}: {kind} takes no options")
-    if kind == "ring":
-        unknown = set(opts) - {"k", "p", "seed"}
+    if kind in ("ring", "core"):
+        unknown = set(opts) - ({"k", "p", "seed"} if kind == "ring" else {"c", "p", "seed"})
         if unknown:
             raise ValueError(f"follow graph {spec!r}: unknown options {sorted(unknown)}")
     return kind, opts
@@ -92,6 +92,8 @@ def build(spec, n, profiles=None):
                     if 0 <= int(e) < n and int(e) != i:
                         edges.add((i, int(e)))
         return sorted(edges)
+    if kind == "core":
+        return build_core(n, profiles, o.get("c", 196), o.get("p", 0.1), o.get("seed", 7))
     k, p, seed = o.get("k", 4), o.get("p", 0.1), o.get("seed", 7)
     if k % 2 or not 0 < k < n:
         raise ValueError(f"ring: k must be even and 0 < k < n (k={k}, n={n})")
@@ -106,6 +108,42 @@ def build(spec, n, profiles=None):
                     choices = [x for x in range(n) if x != i and (i, x) not in edges]
                     e = rng.choice(choices) if choices else e
                 edges.add((i, e))
+    return sorted(edges)
+
+
+def read_topics(profiles, n):
+    """Agent id -> set of its interest topics (the profiles CSV's `topics` column, a JSON list;
+    gen_profiles.py writes it since 2026-11-22)."""
+    if not profiles:
+        raise ValueError("follow graph 'core' needs the profiles CSV")
+    topics = {}
+    with open(profiles, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            if "topics" not in row:
+                raise ValueError(f"{profiles} has no topics column (re-cut it with gen_profiles.py worlds)")
+            i = int(row.get("user_id") or row.get("") or 0)
+            if i < n:
+                topics[i] = set(json.loads(row["topics"] or "[]"))
+    return topics
+
+
+def build_core(n, profiles, c, p, seed):
+    """OASIS paper (Yang et al. 2024, arXiv 2411.11581, App. E.2): agents 0..c-1 are core users;
+    every other agent follows each core user that shares one of its two interest topics, with
+    probability p (0.1 in E.2; Sec. 2.6 says 0.2). No other follows: the paper states none, so
+    core users follow nobody and regular users follow no regular user."""
+    if not 0 < c < n:
+        raise ValueError(f"core: c must be in (0, n) (c={c}, n={n})")
+    if not 0 <= p <= 1:
+        raise ValueError(f"core: p must be in [0, 1] (p={p})")
+    topics = read_topics(profiles, n)
+    rng = random.Random(f"follow_graph:core:{n}:{c}:{p}:{seed}")
+    edges = []
+    for i in range(c, n):
+        for j in range(c):  # one draw per (regular, core) pair, matching or not: stable under c
+            u = rng.random()
+            if topics.get(i, set()) & topics.get(j, set()) and u < p:
+                edges.append((i, j))
     return sorted(edges)
 
 

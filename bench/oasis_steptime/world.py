@@ -36,6 +36,28 @@ ACTIONS = [ActionType.CREATE_POST, ActionType.LIKE_POST, ActionType.REPOST, Acti
 PLATFORM_PARAMS = {"recsys_type": "random", "refresh_rec_post_count": 3, "max_rec_post_len": 3,
                    "following_post_count": 3}
 
+# OASIS paper's misinformation experiment (arXiv 2411.11581 Sec. 3.5): create post, repost, like,
+# dislike, follow, create comment, like comment, dislike comment; do nothing added (every OASIS
+# action set has it). Feed sizes from OASIS's own 1M-agent script
+# (examples/experiment/twitter_simulation_1M_agents/twitter_simulation_1m.py).
+ACTION_SETS = {
+    "default": list(ACTIONS),
+    "oasis-misinfo": [ActionType.CREATE_POST, ActionType.REPOST, ActionType.LIKE_POST,
+                      ActionType.DISLIKE_POST, ActionType.FOLLOW, ActionType.CREATE_COMMENT,
+                      ActionType.LIKE_COMMENT, ActionType.DISLIKE_COMMENT, ActionType.DO_NOTHING],
+}
+FEEDS = {"default": dict(PLATFORM_PARAMS),
+         "oasis-1m": {"recsys_type": "random", "refresh_rec_post_count": 2, "max_rec_post_len": 2,
+                      "following_post_count": 3}}
+
+
+def configure(action_set="default", feed="default"):
+    """Pick the agents' action set and the platform's feed sizes (read by build_env). Must be the
+    same in the warm-up and every branch (run_sim checks it against the snapshot)."""
+    global ACTIONS, PLATFORM_PARAMS
+    ACTIONS = list(ACTION_SETS[action_set])
+    PLATFORM_PARAMS = dict(FEEDS[feed])
+
 
 def _patch_quote_reports():
     """OASIS ca8caa5 bug: PlatformUtils._add_comments_to_posts sets num_reports only for common

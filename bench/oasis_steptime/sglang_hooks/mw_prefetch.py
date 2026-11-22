@@ -421,7 +421,9 @@ class ScheduleModel:
     - an agent that has not called yet in the sim's current step: its position in that step;
     - one whose call finished: N + its position in the next step, so the same agents (latest in
       the plan's order) are evicted every step and the rest stay resident (Belady on a cyclic
-      schedule whose working set exceeds the pool).
+      schedule whose working set exceeds the pool). With a horizon (hints that carry later steps'
+      agents: seeded activation, where an agent acts only on some steps) the next use is the
+      agent's next planned step, and the distance counts the calls of every step before it.
     None = no known next use.
     """
 
@@ -450,6 +452,11 @@ class ScheduleModel:
         step = int(obj.get("step", 0))
         plans = self.plans.setdefault(sim, {})
         plans[step] = [int(a) for a in obj.get("agents") or []]
+        # later steps' agents, when the client knows them (seeded activation: run_sim
+        # --activation); the prefetcher ignores them, eviction looks past the next step with them
+        for s, ags in (obj.get("horizon") or {}).items():
+            if int(s) > step:
+                plans[int(s)] = [int(a) for a in ags or []]
         for s in [s for s in plans if s < step - 3]:
             del plans[s]
         self.hinted.add(sim)
@@ -524,17 +531,28 @@ class ScheduleModel:
                     continue
                 p = self._planned(sim, step, agent)
                 if p:
-                    return (step - (cur if cur is not None else step)) * p[1] + p[0]
+                    c = cur if cur is not None else step
+                    plans = self.plans[sim]
+                    return sum(len(plans[s]) if s in plans else p[1] for s in range(c, step)) + p[0]
             return None
-        nxt = rec[0] + 1
-        p = self._planned(sim, nxt, agent)
-        if p is None:
-            return None  # planned, without this agent
-        if p is False:
+        plans = self.plans.get(sim, {})
+        later = [s for s in sorted(plans) if s > rec[0]]
+        if later:
+            # the agent's next planned step: with a horizon it may skip steps (seeded activation)
+            for nxt in later:
+                p = self._planned(sim, nxt, agent)
+                if p:
+                    break
+            else:
+                return None  # planned, without this agent
+        else:
             if sim in self.hinted:
                 return None  # hinted sims send every step they will run
+            nxt = rec[0] + 1
             p = (rec[1], max(self.n.get(sim, 1), rec[1] + 1))
-        return max(nxt - (cur if cur is not None else nxt), 0) * p[1] + p[0]
+        cur = cur if cur is not None else nxt
+        # calls of the steps before nxt (from cur on), then the agent's position in nxt
+        return sum(len(plans[s]) if s in plans else p[1] for s in range(cur, nxt)) + p[0]
 
     def distance(self, sim, agent):
         best = self._direct(sim, agent)
@@ -998,7 +1016,8 @@ def patch_hiradix(mod, loaded):
 
 
 def patch_http_server(mod, loaded):
-    """POST /mw/prefetch {sim, step, agents, key_sim}: forwarded to the scheduler as a dict."""
+    """POST /mw/prefetch {sim, step, agents, key_sim, horizon}: forwarded to the scheduler as a
+    dict. horizon ({later step: agents}, optional) is read only by the eviction model."""
     app = getattr(mod, "app", None)
     get_state = getattr(mod, "get_global_state", None)
     if app is None or get_state is None:
@@ -1010,7 +1029,8 @@ def patch_http_server(mod, loaded):
     async def mw_prefetch(request: Request):
         body = await request.json()
         msg = {"__mw__": "prefetch", "sim": body.get("sim"), "step": body.get("step"),
-               "agents": list(body.get("agents") or []), "key_sim": body.get("key_sim")}
+               "agents": list(body.get("agents") or []), "key_sim": body.get("key_sim"),
+               "horizon": body.get("horizon")}
         get_state().tokenizer_manager.send_to_scheduler.send_pyobj(msg)
         return JSONResponse({"ok": True, "n": len(msg["agents"])})
     loaded("http_server /mw/prefetch")

@@ -474,15 +474,19 @@ class Telemetry:
             self.sink.write("errors", self.rec(where="preprefill", agent=aid, step=step,
                                                error=repr(e)))
 
-    def send_prefetch_hint(self, step, agents, key_sim=None):
+    def send_prefetch_hint(self, step, agents, key_sim=None, horizon=None):
         """Next-step schedule for the server's host->device KV prefetch (MW_SGL_PREFETCH=hints|both,
         docs/kv_host_prefetch.md): which agents call the model at `step`, in order. key_sim names
         the sim whose prompts hold those agents' prefixes when it is not this one (a branch's
-        first step extends the warm-up's last prompts). Fire-and-forget; recorded either way."""
+        first step extends the warm-up's last prompts). horizon ({later step: agents}) adds the
+        steps after `step` when the client knows them (seeded activation); only the server's
+        eviction model reads it. Fire-and-forget; recorded either way."""
         if not self.proxy_base:
             return
         body = {"sim": self.ids["sim"], "step": step, "agents": list(agents), "key_sim": key_sim,
                 "m_client_send": mono()}
+        if horizon:
+            body["horizon"] = {str(s): list(v) for s, v in horizon.items()}
 
         async def post():
             st, err = None, None
