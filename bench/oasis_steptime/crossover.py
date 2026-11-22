@@ -100,7 +100,11 @@ def block_table(bdir):
 
     tables = {}
     for ca in others:  # every other arm (concurrent, staggered, warm sequential) against the isolated one
-        common = sorted(set.intersection(*[set(steps[s]) for s in arms[sa] + arms[ca]]))
+        # an arm over a subset of the branches (a group, docs/branch_grouping.md) is compared with
+        # the isolated runs of the same branches only
+        mine = {s.split(".")[-1] for s in arms[ca]}
+        ref = [s for s in arms[sa] if s.split(".")[-1] in mine] or arms[sa]
+        common = sorted(set.intersection(*[set(steps[s]) for s in ref + arms[ca]]))
         if not common:
             continue
         # An arm whose branches never run at the same time (a warm-started sequential arm, say) is
@@ -111,14 +115,14 @@ def block_table(bdir):
         k0 = min(steps[s][common[0]][0] for s in arms[ca])
         rows, cum_seq, cum_con = [], 0.0, 0.0
         for st in common:
-            cum_seq += sum(steps[s][st][1] - steps[s][st][0] for s in arms[sa])
+            cum_seq += sum(steps[s][st][1] - steps[s][st][0] for s in ref)
             if sequential:
                 cum_con += sum(steps[s][st][1] - steps[s][st][0] for s in arms[ca])
             else:
                 cum_con = max(steps[s][st][1] for s in arms[ca]) - k0
             rows.append({"step": st, "seq_cum_s": round(cum_seq, 1), "con_cum_s": round(cum_con, 1),
                          "ratio": round(cum_con / cum_seq, 2) if cum_seq else None,
-                         "hit_seq": hit(arms[sa], st), "hit_con": hit(arms[ca], st)})
+                         "hit_seq": hit(ref, st), "hit_con": hit(arms[ca], st)})
         tables[ca] = {"sequential_arm": sa, "concurrent_arm": ca, "layout": "sequential" if sequential else "overlapping",
                       "branches": sorted(s.split(".")[-1] for s in arms[ca]), "rows": rows}
     if not tables:

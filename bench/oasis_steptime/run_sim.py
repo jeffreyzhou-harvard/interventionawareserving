@@ -11,6 +11,11 @@ The manual post's text is --seed-text (branch and stock) or --warmup-text (warmu
 default to "Breaking: rumour seeded by agent <k>", the placeholder of every run before
 2026-11-06. A rumour-spread check (rumour_check.py) wants a believable seed post and a
 neutral warm-up post, so the control world holds no rumour before the fork.
+--follow-graph seeds follow rows into a fresh world (warmup, stock) after sign-up; branches
+inherit them through the snapshot's DB and only check that the spec matches
+(follow_graph.py; before 2026-11-21 no world had follows). --follow-feed recent makes the
+in-network part of the feed newest-first (world.set_follow_feed); it must be the same in the
+warm-up and every branch, so pass it to every mode.
 Every LLM step: all agents act. The sim id, arm, repeat, branch, agent, step and call
 index go to the proxy as X-MW-* headers on each request.
 
@@ -34,6 +39,7 @@ from camel.types import ModelPlatformType  # noqa: E402
 
 from oasis import ActionType, LLMAction, ManualAction  # noqa: E402
 
+import follow_graph  # noqa: E402
 import instrument  # noqa: E402
 import world  # noqa: E402
 
@@ -55,6 +61,11 @@ def parse_args():
     p.add_argument("--warmup-text", help="the fresh world's step-0 post by agent 0 (warmup "
                    "mode); same default")
     p.add_argument("--snapshot")
+    p.add_argument("--follow-graph", default="none",
+                   help="follow rows seeded into a fresh world after sign-up: none, profile, "
+                        "ring:k=4,p=0.1,seed=7 (follow_graph.py); branch mode checks the snapshot's")
+    p.add_argument("--follow-feed", choices=["likes", "recent"], default="likes",
+                   help="order of followees' posts in a refresh (world.set_follow_feed)")
     p.add_argument("--steps", type=int, default=8)
     p.add_argument("--world-seed", type=int, default=7)
     p.add_argument("--apply-order", choices=["stock", "fixed"], default="stock")
@@ -162,12 +173,20 @@ async def main(a):
     if seed_text is None:
         seed_text = f"Breaking: rumour seeded by agent {seed_k}"
 
+    follow_graph.parse_spec(a.follow_graph)  # a bad spec fails before the world is built
     if a.mode == "branch":
         with open(os.path.join(a.snapshot, "snapshot.json")) as f:
             snap_meta = json.load(f)
         first = snap_meta["next_step"]
+        # the graph lives in the snapshot's DB; a branch run with other settings would be a
+        # different world than the plan says
+        for k, mine in (("follow_graph", a.follow_graph), ("follow_feed", a.follow_feed)):
+            theirs = snap_meta.get(k, {"follow_graph": "none", "follow_feed": "likes"}[k])
+            if theirs != mine:
+                raise SystemExit(f"--{k.replace('_', '-')} {mine!r} but the snapshot was made with {theirs!r}")
     else:
         snap_meta, first = None, 0
+    world.set_follow_feed(a.follow_feed)
     # step `first` is manual (seed post or intervention); the LLM steps follow it
     llm_steps = list(range(first + 1, first + 1 + a.steps))
     pre = preprefill_steps(llm_steps, a) if a.preprefill == "alt" else []
@@ -203,6 +222,11 @@ async def main(a):
         env.platform_task = asyncio.create_task(env.platform.running())
     else:
         await env.reset()
+    follows = None
+    if a.mode != "branch" and a.follow_graph != "none":
+        edges = follow_graph.build(a.follow_graph, a.n_agents, profiles)
+        follows = {"spec": a.follow_graph, "edges": world.seed_follows(env.platform, edges),
+                   "sha": follow_graph.sha(edges), "list": edges}
 
     meta = {**ids, "mode": a.mode, "n_agents": a.n_agents, "profile_sha": profile_hash,
             "world_seed": a.world_seed, "rng_key": tele.rng_key, "seed_agent": a.seed_agent,
@@ -211,6 +235,7 @@ async def main(a):
             "llm_semaphore": getattr(env, "mw_semaphore", None),
             "llm_steps": llm_steps, "preprefill_steps": pre, "apply_order": a.apply_order,
             "prefetch_hints": a.prefetch_hints,
+            "follow_graph": a.follow_graph, "follow_feed": a.follow_feed, "follows": follows,
             "rng": a.rng, "stable_sample": a.stable_sample, "channel": tele.channel_mode, "log_rng": a.log_rng, "db_snapshots": a.db_snapshots,
             "temperature": a.temperature, "timeout_s": a.timeout, "max_retries": 0,
             "platform": world.PLATFORM_PARAMS, "oasis_patches": world.OASIS_PATCHES, "actions": [x.value for x in world.ACTIONS],
@@ -264,7 +289,8 @@ async def main(a):
         world.snapshot(env, a.snapshot, extra={
             "next_step": llm_steps[-1] + 1, "world_seed": a.world_seed, "n_agents": a.n_agents,
             "profile_sha": profile_hash, "apply_order": a.apply_order, "rng": a.rng,
-            "warmup_sim": a.sim})
+            "warmup_sim": a.sim, "follow_graph": a.follow_graph, "follow_feed": a.follow_feed,
+            "follow_graph_sha": follows["sha"] if follows else None})
     await env.close()
     tele.close()
     if a.local_dir:  # outside every timing: after the last step and the snapshot

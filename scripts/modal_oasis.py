@@ -15,6 +15,12 @@ rumour-spread check (her next step 1, 2026-11-06).
         # layouts and flushes per arm, rewarm = restore the snapshot's KV by re-prefilling the warm-up's
         # last-step prompts (orchestrate.py); IASERVE_OASIS_MEM_GB="128,176" for --enable-hierarchical-cache
     modal run --detach scripts/modal_oasis.py --determinism-tests --run-id det_0510      # SGLang's own tests + cache_invariance.py
+    modal run --detach scripts/modal_oasis.py --run-id group1 --profiles-from evict2 --no-output-cache \
+        --follow-graph "ring:k=4,p=0.1,seed=7" --branches ctrl,b1,b2,b10,b12,b17,b19,b22,b24 \
+        --blocks "hic:schedule-policy=lpm,enable-hierarchical-cache,hicache-ratio=1.5,hicache-write-policy=write_through" \
+        --arms "iso_int=sequential;flush=each|near0_int=concurrent;flush=before;branches=b1+b2|..."
+        # branches grouped by seed distance (docs/branch_grouping.md): follow_graph.py plan prints
+        # --branches and --arms; group_reuse.py reports cross-branch reuse per grouping
     IASERVE_OASIS_IMAGE=lmsysorg/sglang:v0.5.23 modal run scripts/modal_oasis.py --smoke  # a newer SGLang: smoke first
 
 One container does, in order:
@@ -368,7 +374,10 @@ def build_plan(spec: Dict[str, Any], env_info: Dict[str, Any], profiles_dir: str
         "worlds": {world: {"n_agents": n, "seed": 7, "profiles": f"{profiles_dir}/profiles_{n}.csv"}},
         "branches": branches,
         "client": {"apply-order": "fixed", "rng": "keyed", "stable-ids": True, "stable-sample": True,
-                   "seed-text": spec["seed_text"], "warmup-text": spec["warmup_text"]},
+                   "seed-text": spec["seed_text"], "warmup-text": spec["warmup_text"],
+                   # a seeded follow graph (follow_graph.py), the same in the warm-up and every branch
+                   **({"follow-graph": spec["follow_graph"], "follow-feed": spec["follow_feed"]}
+                      if spec.get("follow_graph", "none") != "none" else {})},
         "cpu": {"server": 3, "proxy": 1},
         "server": {
             "enable-deterministic-inference": bool(spec["deterministic"]),
@@ -401,9 +410,10 @@ def _parse_arms(text: str, branches: List[str], world: str) -> List[Dict[str, An
     """'k2warm_int=staggered;stagger=1;flush=none;rewarm|iso_int=sequential;flush=each' -> arm
     items, in order. Per arm: name=layout (sequential, concurrent, staggered), then options
     flush=before|each|none, stagger=N (LLM steps branch j-1 finishes before branch j starts),
-    rewarm (restore the snapshot's KV first; orchestrate.py), repeat=N. analyze.py needs one
-    sequential arm whose name starts with "iso" as the same-work and gain_1 reference; crossover.py
-    reports every other arm against it."""
+    rewarm (restore the snapshot's KV first; orchestrate.py), repeat=N, branches=b1+b2 (this arm
+    runs only these branches, from --branches; default all). analyze.py needs one sequential arm
+    whose name starts with "iso" as the same-work and gain_1 reference; crossover.py reports every
+    other arm against it."""
     items: List[Dict[str, Any]] = []
     for spec in text.split("|"):
         spec = spec.strip()
@@ -426,6 +436,12 @@ def _parse_arms(text: str, branches: List[str], world: str) -> List[Dict[str, An
                 item["rewarm"] = True
             elif k == "repeat":
                 item["repeat"] = int(v)
+            elif k == "branches" and v:
+                sub = [b.strip() for b in v.split("+") if b.strip()]
+                bad = [b for b in sub if b not in branches]
+                if bad or len(set(sub)) != len(sub):
+                    raise SystemExit(f"--arms: branches {sub} in {spec!r} must be distinct and in --branches {branches}")
+                item["branches"] = sub
             else:
                 raise SystemExit(f"--arms: unknown option {o!r} in {spec!r}")
         items.append(item)
@@ -540,8 +556,9 @@ def smoke_check(spec: Dict[str, Any]) -> Dict[str, Any]:
     r = subprocess.run([sys.executable, f"{HARNESS}/orchestrate.py", "--plan", str(plan_path), "--out", "/tmp/smoke_out",
                         "--dry-run"], capture_output=True, text=True, cwd=HARNESS)
     checks["orchestrate_dry_run"] = r.stdout.strip() if r.returncode == 0 else f"FAIL: {r.stderr[-800:]}"
-    checks["run_sim_help"] = "seed-text" in subprocess.run([CLIENT_PY, f"{HARNESS}/run_sim.py", "--help"],
-                                                            capture_output=True, text=True, cwd=HARNESS).stdout
+    help_text = subprocess.run([CLIENT_PY, f"{HARNESS}/run_sim.py", "--help"],
+                               capture_output=True, text=True, cwd=HARNESS).stdout
+    checks["run_sim_help"] = all(f in help_text for f in ("seed-text", "follow-graph", "follow-feed"))
     try:
         os.sched_setaffinity(0, {sorted(os.sched_getaffinity(0))[0]})
         checks["sched_setaffinity"] = f"ok ({len(os.sched_getaffinity(0))} cpus allowed)"
@@ -751,6 +768,8 @@ def run_pilot(spec: Dict[str, Any]) -> bytes:
     timings["analyze_s"], timings["analyze_rc"] = round(time.time() - t0, 1), rc_an
     timings["prefetch_report_rc"] = _stream([CLIENT_PY, f"{HARNESS}/prefetch_report.py", str(pilot)],
                                             pilot / "prefetch_report.log", cwd=HARNESS, tag="prefetch")
+    timings["group_reuse_rc"] = _stream([CLIENT_PY, f"{HARNESS}/group_reuse.py", str(pilot)],
+                                        pilot / "group_reuse.log", cwd=HARNESS, tag="groups")
     rc_rc = _stream([sys.executable, f"{HARNESS}/rumour_check.py", str(pilot), "--out", str(run_dir / "rumour_check.json"),
                      *(["--keywords", spec["keywords"]] if spec.get("keywords") else [])],
                     run_dir / "rumour_check.log", cwd=HARNESS, tag="rumour")
@@ -835,6 +854,8 @@ def main(
     no_output_cache: bool = False,
     blocks: str = "",
     arms: str = "",
+    follow_graph: str = "none",
+    follow_feed: str = "",
 ) -> None:
     run_id = run_id or time.strftime("rumour_%Y%m%d_%H%M%S")
     spec = {
@@ -852,9 +873,22 @@ def main(
         # "lru;mru:radix-eviction-policy=mru"); every block runs the same arms
         "blocks": _parse_blocks(blocks),
         "base_image": BASE_IMAGE, "model": MODEL,
+        # --follow-graph: follows seeded into the warm-up world (follow_graph.py); with one, the
+        # in-network feed defaults to newest-first (--follow-feed recent), else a new followee
+        # post rarely reaches it (world.set_follow_feed)
+        "follow_graph": follow_graph,
+        "follow_feed": follow_feed or ("recent" if follow_graph != "none" else "likes"),
     }
     if arms:  # a typo in --arms should fail here, not after the container has booted
         _parse_arms(arms, spec["branches"], "w")
+    if follow_graph != "none":  # so should a bad --follow-graph
+        import importlib.util
+        fg_spec = importlib.util.spec_from_file_location("follow_graph", HARNESS_LOCAL / "follow_graph.py")
+        fg = importlib.util.module_from_spec(fg_spec)
+        fg_spec.loader.exec_module(fg)
+        fg.parse_spec(follow_graph)
+        if spec["follow_feed"] not in ("likes", "recent"):
+            raise SystemExit(f"--follow-feed {spec['follow_feed']!r}: likes or recent")
     if smoke:
         res = smoke_check.remote(spec)
         print(json.dumps({k: v for k, v in res["env"].items() if k != "nvidia_smi"}, indent=2))
