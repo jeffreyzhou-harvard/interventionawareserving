@@ -138,6 +138,18 @@ is computable here because the schedule is known.
   - A node's next use is its soonest owner's.
   - Branch first steps: a hint with `key_sim` makes the warm-up's prompts count as used at the
     branch's planned position, until that branch's agent makes its own call.
+- **Queued and running calls are needed now** (distance 0, evicted last). A call counts as done
+  only when it finishes (`cache_finished_req`), not when it arrives.
+  - In OASIS all 30 agents of a step call at once, so a whole step sits in the queue together.
+  - The first version counted arrival as done. It then evicted the prefixes of requests still
+    waiting in the queue before anything else.
+  - Pilot job 62774205 (block evpf, ctrl branch, same work 240/240): hit rate 0.19 against LRU's
+    0.40 at LLM step 12, and wall +8% over the 8 steps. That job was cancelled after ctrl.
+  - LRU had avoided this by accident: LPM re-matches every waiting request each scheduling
+    round, which refreshes those prefixes' access times.
+  - Among finished agents, the furthest in the next step's order go first. So the same agents are
+    evicted every step and the rest stay resident: Belady on a cyclic schedule whose working set
+    (about 1.2M prompt tokens per step by LLM step 10) is 2.7× the 448k-token device pool.
 - **No next use** (evicted first, LRU among them):
   - the sim has had no request or hint for `MW_EV_STALE_S` (default 900 s; it must exceed the gap
     between two steps of one sim);

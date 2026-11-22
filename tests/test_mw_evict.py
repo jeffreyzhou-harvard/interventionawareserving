@@ -37,9 +37,12 @@ def model(**env):
     return mw.ScheduleModel(cfg, clock), clock
 
 
-def arrive(m, sim, step, agents):
+def arrive(m, sim, step, agents, finish=True):
+    """Calls of `agents` at `step`, in order; finished unless finish=False (still queued)."""
     for a in agents:
         m.on_enqueue(rid(sim, step, a))
+        if finish:
+            m.on_finish(rid(sim, step, a))
 
 
 class Node:
@@ -80,6 +83,7 @@ def test_later_calls_of_an_agent_in_the_same_step_keep_its_rank():
     m, _ = model()
     arrive(m, "s", 1, [2, 0, 1])
     m.on_enqueue(rid("s", 1, 2, call=1))  # agent 2's tool-call follow-up
+    m.on_finish(rid("s", 1, 2, call=1))
     assert m.seen[("s", 2)] == (1, 0) and m.n["s"] == 3
     # next step assumed to repeat the arrival order 2, 0, 1
     assert [m.distance("s", a) for a in (2, 0, 1)] == [3, 4, 5]
@@ -302,6 +306,9 @@ def test_scheduler_patch_feeds_the_model(monkeypatch, tmp_path):
     s._add_request_to_queue(types.SimpleNamespace(rid=rid("s", 1, 0)))
     s._add_request_to_queue(types.SimpleNamespace(rid=rid("s", 1, 1)))
     m = mw._state["model"]
+    assert m.distance("s", 0) == 0 and m.distance("s", 1) == 0  # queued: needed now
+    m.on_finish(rid("s", 1, 0))
+    m.on_finish(rid("s", 1, 1))
     assert m.distance("s", 1) == 2 + 0 and m.distance("s", 0) == 2 + 1
     assert s.run_batch(types.SimpleNamespace(forward_mode=None)) == "ok"
     log = next(tmp_path.iterdir()).read_text()
@@ -323,3 +330,65 @@ def test_harness_flags_map_evict():
                                       "mw-prefetch": "observe"})
     assert flags == {"schedule-policy": "lpm"}
     assert env == {"MW_SGL_EVICT": "schedule", "MW_EV_STALE_S": "120", "MW_SGL_PREFETCH": "observe"}
+
+
+# ---------------- queued calls (the job 62774205 failure) ----------------
+def test_queued_and_running_calls_are_needed_now():
+    """All agents of an OASIS step call at once. Arrival is not completion: until a call finishes,
+    its prefix is needed now and must outlive every finished agent's prefix."""
+    m, _ = model()
+    m.on_hint({"sim": "s", "step": 6, "agents": list(range(4))})
+    arrive(m, "s", 5, range(4))
+    m.on_hint({"sim": "s", "step": 7, "agents": list(range(4))})
+    arrive(m, "s", 6, range(4), finish=False)  # the whole step queued at once
+    assert [m.distance("s", a) for a in range(4)] == [0, 0, 0, 0]
+    m.on_finish(rid("s", 6, 1))
+    m.on_finish(rid("s", 6, 3))
+    assert [m.distance("s", a) for a in range(4)] == [0, 4 + 1, 0, 4 + 3]
+    root = Node()
+    leaves = {}
+    for a in range(4):
+        leaves[a] = Node(root, t=float(10 - a))  # LRU alone would evict agent 3, then 2
+        mw.tag_path(leaves[a], ("s", a), root)
+    st = mw.ScheduleEvictionStrategy(m, types.SimpleNamespace(root_node=root))
+    order = [next(a for a, n in leaves.items() if n is x) for x in evict_order(st, list(leaves.values()))]
+    assert order[:2] == [3, 1]  # finished ones first, furthest in the next step's order first
+
+
+def test_retracted_request_requeued_counts_once_and_newer_steps_clear_old_calls():
+    m, _ = model()
+    m.on_enqueue(rid("s", 3, 0))
+    m.on_enqueue(rid("s", 3, 0))  # retracted and re-queued under the same rid
+    m.on_finish(rid("s", 3, 0))
+    assert ("s", 0) not in m.waiting
+    m.on_enqueue(rid("s", 3, 1))  # aborted: never finishes
+    m.on_enqueue(rid("s", 4, 1))
+    assert m.waiting[("s", 1)] == {(4, rid("s", 4, 1))}
+    m.on_finish(rid("s", 4, 1))
+    assert ("s", 1) not in m.waiting and m.stats["finished"] == 2
+
+
+def test_cache_finished_req_marks_the_call_finished(monkeypatch, tmp_path):
+    _fresh_state(monkeypatch, tmp_path, MW_SGL_EVICT="schedule")
+    root = Node()
+
+    class RadixCache:
+        def __init__(self):
+            self.root_node = root
+
+        def cache_unfinished_req(self, req, chunked=False):
+            pass
+
+        def cache_finished_req(self, req, is_insert=True):
+            pass
+
+    mw.patch_radix(types.SimpleNamespace(RadixCache=RadixCache), lambda x: None)
+    tree = RadixCache()
+    tree.eviction_strategy = None
+    mw._init(types.SimpleNamespace(tree_cache=tree, tp_size=1, pp_size=1))
+    m = mw._state["model"]
+    r = rid("s", 2, 7)
+    m.on_enqueue(r)
+    assert m.distance("s", 7) == 0
+    tree.cache_finished_req(types.SimpleNamespace(rid=r, last_node=None))
+    assert m.distance("s", 7) is not None and m.distance("s", 7) > 0

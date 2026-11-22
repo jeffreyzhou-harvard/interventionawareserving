@@ -412,9 +412,17 @@ class ScheduleModel:
       the scheduler. Without hints the next step is assumed to repeat it (every agent acts every
       step, in agent order).
 
-    distance(sim, agent) counts calls of that sim until the agent's next call: an agent that has
-    not called yet in the sim's current step is at its position in that step; one that has is at
-    N + its position in the next step. None = no known next use.
+    distance(sim, agent) counts calls of that sim until the agent's next call:
+    - 0 while one of the agent's calls is queued or running (its prefix is needed now). In OASIS all
+      agents of a step call at once, so the whole step is queued together; a call counts as done
+      only when it finishes (on_finish, from RadixCache.cache_finished_req), not when it arrives.
+      (The first version counted arrival as done and evicted the prefixes of waiting requests
+      first: Cannon job 62774205, ctrl hit 0.19 vs LRU 0.40 at LLM step 12.)
+    - an agent that has not called yet in the sim's current step: its position in that step;
+    - one whose call finished: N + its position in the next step, so the same agents (latest in
+      the plan's order) are evicted every step and the rest stay resident (Belady on a cyclic
+      schedule whose working set exceeds the pool).
+    None = no known next use.
     """
 
     def __init__(self, cfg, clock=time.monotonic):
@@ -427,8 +435,10 @@ class ScheduleModel:
         self.cur = {}        # sim -> latest step seen
         self.n = {}          # sim -> agents per step seen without a plan
         self.t_last = {}     # sim -> clock of its latest request or hint
+        self.waiting = {}    # (sim, agent) -> {(step, rid)} calls queued or running, not finished
         self._memo, self._t_memo = {}, 0.0
-        self.stats = {"hints": 0, "calls": 0, "tagged": 0, "known": 0, "unknown": 0, "splits": 0}
+        self.stats = {"hints": 0, "calls": 0, "finished": 0, "tagged": 0, "known": 0, "unknown": 0,
+                      "splits": 0}
 
     def _touch(self):
         self._memo.clear()
@@ -465,8 +475,26 @@ class ScheduleModel:
                 del self.rank[k]
         if step > self.cur.get(sim, -1):
             self.cur[sim] = step
+        w = self.waiting.setdefault((sim, agent), set())
+        for x in [x for x in w if x[0] < step]:  # a newer step's call: older ones are over (aborts)
+            w.discard(x)
+        w.add((step, rid))  # a set: a retracted request re-queued under its rid counts once
         self.t_last[sim] = self.clock()
         self.stats["calls"] += 1
+        self._touch()
+
+    def on_finish(self, rid):
+        """A call finished (its KV is being cached): its agent's prefix is next needed next step."""
+        pr = parse_rid(rid)
+        if not pr or pr[3] != "call":
+            return
+        sim, step, agent, _ = pr
+        w = self.waiting.get((sim, agent))
+        if w:
+            w.discard((step, rid))
+            if not w:
+                del self.waiting[(sim, agent)]
+        self.stats["finished"] += 1
         self._touch()
 
     def _stale(self, sim):
@@ -486,6 +514,8 @@ class ScheduleModel:
     def _direct(self, sim, agent):
         if self._stale(sim):
             return None
+        if self.waiting.get((sim, agent)):
+            return 0
         cur = self.cur.get(sim)
         rec = self.seen.get((sim, agent))
         if rec is None:  # not called in this sim yet: its first planned step
@@ -933,7 +963,11 @@ def patch_radix(mod, loaded):
     if orig_finished is not None:
         def cache_finished_req(self, req, *a, **kw):
             _guard("evict_tag", _tag_req, self, req)
-            return orig_finished(self, req, *a, **kw)
+            out = orig_finished(self, req, *a, **kw)
+            m = _state.get("model")
+            if m is not None:
+                _guard("evict_finish", m.on_finish, getattr(req, "rid", None))
+            return out
         cls.cache_finished_req = cache_finished_req
     loaded("RadixCache.cache_(un)finished_req (mw schedule eviction)")
     _wrap_split(cls, loaded, "RadixCache")
