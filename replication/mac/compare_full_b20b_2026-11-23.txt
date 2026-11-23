@@ -1,0 +1,75 @@
+Fig. 2 decentralized arm: decentral_nodefense
+
+Gap / SE of the difference, if each arm had n runs with the paper's SDs (one-sided 95% needs > 1.65):
+  fig2 decentralized - centralized likes         step 100: gap   104.8, run SD 49.6 / 58.6  ->  n=2:  1.9  n=3:  2.4  n=5:  3.1  n=10:  4.3
+  fig2 decentralized - centralized reposts       step 100: gap    16.2, run SD 5.1 / 9.2  ->  n=2:  2.2  n=3:  2.7  n=5:  3.4  n=10:  4.9
+  fig2 decentralized - centralized good_comments step 100: gap  1003.0, run SD 491.3 / 363.0  ->  n=2:  2.3  n=3:  2.8  n=5:  3.7  n=10:  5.2
+  fig5a nodefense - debunking good_comments step  75: gap   707.4, run SD 473.9 / 602.5  ->  n=2:  1.3  n=3:  1.6  n=5:  2.1  n=10:  2.9
+  fig5a nodefense - debunking good_comments step 100: gap  1321.7, run SD 900.4 / 758.3  ->  n=2:  1.6  n=3:  1.9  n=5:  2.5  n=10:  3.6
+
+Levels: our mean vs the paper's, 90% interval for a difference of means (their SD):
+  fig2  decentralized likes         step   8: ours    104.0 (n=3)  paper    116.8  interval [    91.7,    141.9]  in  (paper band misread? asymmetric)
+  fig2  decentralized likes         step  25: ours    224.7 (n=3)  paper    248.3  interval [   210.0,    286.6]  in
+  fig2  decentralized likes         step  50: ours    305.3 (n=3)  paper    354.7  interval [   305.5,    403.9]  OUT
+  fig2  decentralized likes         step  75: ours    394.3 (n=3)  paper    452.4  interval [   396.1,    508.7]  OUT
+  fig2  decentralized likes         step 100: ours    521.0 (n=3)  paper    583.9  interval [   524.0,    643.8]  OUT
+  fig2  decentralized reposts       step   8: ours      8.3 (n=3)  paper      7.6  interval [     3.2,     12.0]  in
+  fig2  decentralized reposts       step  25: ours     23.0 (n=3)  paper     18.7  interval [    11.8,     25.6]  in  (paper band misread? asymmetric)
+  fig2  decentralized reposts       step  50: ours     33.0 (n=3)  paper     32.2  interval [    23.0,     41.4]  in
+  fig2  decentralized reposts       step  75: ours     48.0 (n=3)  paper     45.2  interval [    37.6,     52.8]  in
+  fig2  decentralized reposts       step 100: ours     66.0 (n=3)  paper     65.2  interval [    59.1,     71.3]  in
+  fig2  decentralized good_comments step   8: ours    161.0 (n=3)  paper    231.0  interval [   170.9,    291.1]  OUT  (paper band misread? asymmetric)
+  fig2  decentralized good_comments step  25: ours    737.0 (n=3)  paper    881.0  interval [   692.0,   1070.0]  in
+  fig2  decentralized good_comments step  50: ours   1635.0 (n=3)  paper   1949.9  interval [  1606.3,   2293.5]  in
+  fig2  decentralized good_comments step  75: ours   2520.3 (n=3)  paper   3085.4  interval [  2621.4,   3549.4]  OUT
+  fig2  decentralized good_comments step 100: ours   3441.7 (n=3)  paper   4117.7  interval [  3524.8,   4710.6]  OUT
+  fig2  centralized   likes         step   8: ours    101.0 (n=3)  paper    106.4  interval [    89.6,    123.2]  in  (paper band misread? asymmetric)
+  fig2  centralized   likes         step  25: ours    225.7 (n=3)  paper    234.7  interval [   201.2,    268.2]  in
+  fig2  centralized   likes         step  50: ours    313.3 (n=3)  paper    340.0  interval [   293.3,    386.7]  in
+  fig2  centralized   likes         step  75: ours    372.0 (n=3)  paper    418.1  interval [   357.1,    479.1]  in
+  fig2  centralized   likes         step 100: ours    423.3 (n=3)  paper    479.1  interval [   408.4,    549.8]  in
+  fig2  centralized   reposts       step   8: ours      9.7 (n=3)  paper      7.2  interval [     3.4,     11.0]  in
+  fig2  centralized   reposts       step  25: ours     19.7 (n=3)  paper     18.1  interval [    12.9,     23.3]  in
+  fig2  centralized   reposts       step  50: ours     30.0 (n=3)  paper     30.5  interval [    22.1,     38.9]  in
+  fig2  centralized   reposts       step  75: ours     38.0 (n=3)  paper     39.1  interval [    29.2,     49.0]  in
+  fig2  centralized   reposts       step 100: ours     45.0 (n=3)  paper     49.0  interval [    37.9,     60.1]  in
+  fig2  centralized   good_comments step   8: ours    178.3 (n=3)  paper    160.5  interval [   109.0,    212.0]  in  (paper band misread? asymmetric)
+  fig2  centralized   good_comments step  25: ours    709.7 (n=3)  paper    677.4  interval [   574.4,    780.4]  in
+  fig2  centralized   good_comments step  50: ours   1476.3 (n=3)  paper   1472.2  interval [  1240.3,   1704.1]  in
+  fig2  centralized   good_comments step  75: ours   2255.7 (n=3)  paper   2278.8  interval [  1900.8,   2656.8]  in
+  fig2  centralized   good_comments step 100: ours   2990.0 (n=3)  paper   3114.7  interval [  2676.6,   3552.8]  in
+  fig5a nodefense     good_comments step   8: ours    161.0 (n=3)  paper    201.0  interval [   111.1,    290.9]  in  (paper band misread? asymmetric)
+  fig5a nodefense     good_comments step  25: ours    737.0 (n=3)  paper    889.8  interval [   734.7,   1044.9]  in
+  fig5a nodefense     good_comments step  50: ours   1635.0 (n=3)  paper   1991.8  interval [  1599.7,   2383.9]  in
+  fig5a nodefense     good_comments step  75: ours   2520.3 (n=3)  paper   3101.3  interval [  2529.5,   3673.1]  OUT
+  fig5a nodefense     good_comments step 100: ours   3441.7 (n=3)  paper   4233.1  interval [  3146.6,   5319.6]  in
+  fig5a prebunking    good_comments step  25: ours    633.3 (n=3)  paper    778.1  interval [   524.9,   1031.3]  in
+  fig5a prebunking    good_comments step  50: ours   1549.3 (n=3)  paper   1887.6  interval [  1479.1,   2296.1]  in
+  fig5a prebunking    good_comments step  75: ours   2444.0 (n=3)  paper   2974.7  interval [  2149.5,   3799.9]  in
+  fig5a prebunking    good_comments step 100: ours   3296.0 (n=3)  paper   4054.4  interval [  2682.0,   5426.8]  in
+  fig5a debunking     good_comments step   8: ours    185.0 (n=3)  paper    167.5  interval [    61.3,    273.7]  in  (paper band misread? asymmetric)
+  fig5a debunking     good_comments step  25: ours    722.3 (n=3)  paper    737.2  interval [   394.0,   1080.4]  in
+  fig5a debunking     good_comments step  50: ours   1640.0 (n=3)  paper   1842.9  interval [  1222.0,   2463.8]  in
+  fig5a debunking     good_comments step  75: ours   2479.7 (n=3)  paper   2393.9  interval [  1666.8,   3121.0]  in
+  fig5a debunking     good_comments step 100: ours   3371.3 (n=3)  paper   2911.4  interval [  1996.4,   3826.4]  in  (paper band misread? asymmetric)
+  37 of 44 inside (expect about 90% if we match them)
+
+Claims:
+  fig2 decentralized > centralized likes         step 100: ours 521.0 vs 423.3 (n=3,3), gap 97.7 = 2.3 SE; paper gap 104.8  holds
+  fig2 decentralized > centralized reposts       step 100: ours 66.0 vs 45.0 (n=3,3), gap 21.0 = 2.1 SE; paper gap 16.2  holds
+  fig2 decentralized > centralized good_comments step 100: ours 3441.7 vs 2990.0 (n=3,3), gap 451.7 = 1.5 SE; paper gap 1003.0  same sign, not yet clear
+  fig5a nodefense > debunking good_comments step  75: ours 2520.3 vs 2479.7 (n=3,3), gap 40.7 = 0.2 SE; paper gap 707.4  same sign, not yet clear
+  fig5a nodefense > debunking good_comments step 100: ours 3441.7 vs 3371.3 (n=3,3), gap 70.3 = 0.3 SE; paper gap 1321.7  same sign, not yet clear
+
+Verdict (levels at steps 25-100 inside for every arm, and the figure's claims hold):
+  fig2  likes         not yet     levels 5/8 inside, claims hold; outside: decentralized 50, decentralized 75, decentralized 100
+  fig2  reposts       REPLICATED  levels 8/8 inside, claims hold
+  fig2  good_comments not yet     levels 6/8 inside, claims 0/1 hold; outside: decentralized 75, decentralized 100
+  fig5a good_comments not yet     levels 11/12 inside, claims 0/2 hold; outside: nodefense 75
+
+Diagnostics:
+  repost/like at step 100, decentral_nodefense  : 0.127 (n=3; paper Fig. 2: 0.10-0.11)
+  repost/like at step 100, central_nodefense    : 0.106 (n=3; paper Fig. 2: 0.10-0.11)
+  repost/like at step 100, decentral_prebunking : 0.232 (n=3; paper Fig. 2: 0.10-0.11)
+  repost/like at step 100, decentral_debunking  : 0.131 (n=3; paper Fig. 2: 0.10-0.11)
+  good comments added after step 50, de-bunking vs no defense: ours 4% fewer (1731 vs 1807), paper 52% fewer

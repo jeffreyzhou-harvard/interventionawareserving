@@ -1,0 +1,70 @@
+# probe_compare.py cannon=results/full_b{1..4}_* results/modal_probe25/{A20,B20,C20}_probe25 (2026-11-22; runs: decentral_nodefense, 25 steps)
+Arm decentral_nodefense; interval = 90% for a difference of means with the paper's run SD (compare_paper.py)
+
+likes (fig2 decentralized):
+  step   8 cannon                 runs 106 154 129 120          mean   127.2  paper   116.8 [   94.2,   139.4]  in
+  step   8 A20_probe25            runs 91 109 97                mean    99.0  paper   116.8 [   91.7,   141.9]  in
+  step   8 B20_probe25            runs 127 124 103              mean   118.0  paper   116.8 [   91.7,   141.9]  in
+  step   8 C20_probe25            runs 135 108                  mean   121.5  paper   116.8 [   87.2,   146.4]  in
+  step  10 cannon                 runs 131 172 141 131          mean   143.8  paper   137.0 [  114.4,   159.6]  in
+  step  10 A20_probe25            runs 118 131 131              mean   126.7  paper   137.0 [  111.9,   162.1]  in
+  step  10 B20_probe25            runs 150 147 117              mean   138.0  paper   137.0 [  111.9,   162.1]  in
+  step  10 C20_probe25            runs 149 129                  mean   139.0  paper   137.0 [  107.4,   166.6]  in
+  step  25 cannon                 runs 223 308 249 242          mean   255.5  paper   248.3 [  213.9,   282.7]  in
+  step  25 A20_probe25            runs 215 241 263              mean   239.7  paper   248.3 [  210.0,   286.6]  in
+  step  25 B20_probe25            runs 260 246 216              mean   240.7  paper   248.3 [  210.0,   286.6]  in
+  step  25 C20_probe25            runs 260 239                  mean   249.5  paper   248.3 [  203.2,   293.4]  in
+  step  50 cannon                 runs 329 414 381 341          mean   366.2  paper   354.7 [  310.5,   398.9]  in
+  step  75 cannon                 runs 404 519 477 420          mean   455.0  paper   452.4 [  401.8,   503.0]  in
+  step 100 cannon                 runs 535 679 692 517          mean   605.8  paper   583.9 [  530.1,   637.7]  in
+
+reposts (fig2 decentralized):
+  step   8 cannon                 runs 10 15 13 5               mean    10.8  paper     7.6 [    3.7,    11.5]  in
+  step   8 A20_probe25            runs 11 9 12                  mean    10.7  paper     7.6 [    3.2,    12.0]  in
+  step   8 B20_probe25            runs 11 11 3                  mean     8.3  paper     7.6 [    3.2,    12.0]  in
+  step   8 C20_probe25            runs 18 12                    mean    15.0  paper     7.6 [    2.4,    12.8]  OUT
+  step  10 cannon                 runs 16 19 20 12              mean    16.8  paper     9.0 [    4.9,    13.1]  OUT
+  step  10 A20_probe25            runs 15 12 13                 mean    13.3  paper     9.0 [    4.4,    13.6]  in
+  step  10 B20_probe25            runs 13 13 4                  mean    10.0  paper     9.0 [    4.4,    13.6]  in
+  step  10 C20_probe25            runs 18 15                    mean    16.5  paper     9.0 [    3.6,    14.4]  OUT
+  step  25 cannon                 runs 36 31 37 36              mean    35.0  paper    18.7 [   12.5,    24.9]  OUT
+  step  25 A20_probe25            runs 32 35 32                 mean    33.0  paper    18.7 [   11.8,    25.6]  OUT
+  step  25 B20_probe25            runs 24 27 17                 mean    22.7  paper    18.7 [   11.8,    25.6]  in
+  step  25 C20_probe25            runs 42 37                    mean    39.5  paper    18.7 [   10.6,    26.8]  OUT
+  step  50 cannon                 runs 62 61 69 57              mean    62.2  paper    32.2 [   23.9,    40.5]  OUT
+  step  75 cannon                 runs 86 83 111 79             mean    89.8  paper    45.2 [   38.4,    52.0]  OUT
+  step 100 cannon                 runs 117 116 170 113          mean   129.0  paper    65.2 [   59.7,    70.7]  OUT
+
+good_comments (fig5a nodefense):
+  step   8 cannon                 runs 169 259 229 233          mean   222.5  paper   201.0 [  120.2,   281.8]  in
+  step   8 A20_probe25            runs 200 238 298              mean   245.3  paper   201.0 [  111.1,   290.9]  in
+  step   8 B20_probe25            runs 192 237 169              mean   199.3  paper   201.0 [  111.1,   290.9]  in
+  step   8 C20_probe25            runs 267 199                  mean   233.0  paper   201.0 [   95.3,   306.7]  in
+  step  10 cannon                 runs 244 344 296 306          mean   297.5  paper   279.2 [  183.8,   374.6]  in
+  step  10 A20_probe25            runs 287 316 409              mean   337.3  paper   279.2 [  173.0,   385.4]  in
+  step  10 B20_probe25            runs 255 305 228              mean   262.7  paper   279.2 [  173.0,   385.4]  in
+  step  10 C20_probe25            runs 341 268                  mean   304.5  paper   279.2 [  154.2,   404.2]  in
+  step  25 cannon                 runs 754 1105 836 909         mean   901.0  paper   889.8 [  750.4,  1029.2]  in
+  step  25 A20_probe25            runs 872 919 1160             mean   983.7  paper   889.8 [  734.7,  1044.9]  in
+  step  25 B20_probe25            runs 689 840 711              mean   746.7  paper   889.8 [  734.7,  1044.9]  in
+  step  25 C20_probe25            runs 1040 849                 mean   944.5  paper   889.8 [  707.3,  1072.3]  in
+  step  50 cannon                 runs 1737 2396 1967 1908      mean  2002.0  paper  1991.8 [ 1639.4,  2344.2]  in
+  step  75 cannon                 runs 2756 3755 3197 2798      mean  3126.5  paper  3101.3 [ 2587.4,  3615.2]  in
+  step 100 cannon                 runs 3722 5032 4516 3586      mean  4214.0  paper  4233.1 [ 3256.7,  5209.5]  in
+
+repost/like (paper: decentralized curve):
+  step   8 cannon                 0.084   paper 0.065
+  step   8 A20_probe25            0.108   paper 0.065
+  step   8 B20_probe25            0.071   paper 0.065
+  step   8 C20_probe25            0.123   paper 0.065
+  step  10 cannon                 0.117   paper 0.066
+  step  10 A20_probe25            0.105   paper 0.066
+  step  10 B20_probe25            0.072   paper 0.066
+  step  10 C20_probe25            0.119   paper 0.066
+  step  25 cannon                 0.137   paper 0.075
+  step  25 A20_probe25            0.138   paper 0.075
+  step  25 B20_probe25            0.094   paper 0.075
+  step  25 C20_probe25            0.158   paper 0.075
+  step  50 cannon                 0.170   paper 0.091
+  step  75 cannon                 0.197   paper 0.100
+  step 100 cannon                 0.213   paper 0.112

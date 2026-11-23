@@ -1,0 +1,6 @@
+decentral_nodefense_r1 start 1795369309.718653411
+decentral_nodefense_r2 start 1795369309.721405209
+decentral_nodefense_r3 start 1795369309.729202493
+decentral_nodefense_r3 end 1795373080.344642050
+decentral_nodefense_r2 end 1795373087.883940934
+decentral_nodefense_r1 end 1795373098.036268490

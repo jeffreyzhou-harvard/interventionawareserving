@@ -129,6 +129,7 @@ centralized (Fig. 2), de-bunking lowest, then ban, then pre-bunking, against no 
 | `replay.py` | end-of-job determinism probe: resends 300 recorded prompts one at a time and compares replies |
 | `stub_server.py` | VM-only stub that answers in MAC's JSON action format, for plumbing tests |
 | `action_probe.py`, `action_probe_job.sh` | step 2 of the plan: the same recorded benign action prompts sent to several vLLM setups; projected repost/like per setup |
+| `modal_mac.py`, `port_fanout.py`, `probe_compare.py` | the repost probe on Modal (2026-11-22): `job.sh` in one A100 container per server setup (vLLM version, `--generation-config`, prefix caching, ports per run); `port_fanout.py` forwards extra ports to the one vLLM, as the authors' deploy scripts do; `probe_compare.py` puts each setup's runs against the paper's interval step by step |
 | `compare_2026-11-19.txt` | `compare_paper.py` on jobs 1-4 with the verdict and diagnostics (Fig. 2 against `decentral_nodefense`) |
 
 ## How we judge the replication (Michelle, 2026-11-05: fewer repeats, judged against the paper's own spread)
@@ -197,6 +198,52 @@ match.
     each vLLM instance, so their runs likely had many more requests batched together than ours (one per run, five runs
     per server). Batching alone changes 41% of greedy replies (job 1's replay probe).
   - Prefix caching: on in ours; vLLM 0.8 (V1 engine) turns it on by default, 0.7.x leaves it off.
+
+**Repost probe on Modal (2026-11-22, [probe25_2026-11-22.txt](probe25_2026-11-22.txt)).** More runs of the same
+setup cannot close the gap: at step 25 every one of our four no-defense runs has 31-37 reposts against the paper's
+18.7 (interval 12.5-24.9), so the mean cannot fall into the interval however many runs are added. Instead,
+`modal_mac.py` ran `decentral_nodefense` for 25 steps (the gap is clear from step 10) under four server setups,
+same MAC code, inputs and configs, 2-3 runs each on one A100 80 GB:
+
+| Setup | Server | Reposts at step 25 (runs) | Likes | Good comments | Repost/like |
+|---|---|---|---|---|---|
+| Cannon jobs 1-4 | vLLM 0.8.5, `--generation-config vllm`, 1 port | 36 31 37 36, mean 35.0, OUT | in | in | 0.137 |
+| A20 | same server, 20 ports per run | 32 35 32, mean 33.0, OUT | in | in | 0.138 |
+| C20 | vLLM 0.7.3 defaults (no generation config, no prefix caching), 20 ports | 42 37, mean 39.5, OUT | in | in | 0.158 |
+| **B20** | vLLM 0.8.5 default `--generation-config auto` (Qwen2.5's `repetition_penalty` 1.05), 20 ports | **24 27 17, mean 22.7, in** | in | in (746.7, low edge 734.7) | **0.094** |
+
+Paper at step 25: reposts 18.7, repost/like 0.075. So concurrency, Modal versus Cannon, prefix caching and the vLLM
+version change nothing measurable (A20 = Cannon; C20 no lower), and the repetition penalty is what brings reposts
+down: the paper's runs most likely used vLLM >= 0.8 at its default, which applies Qwen2.5's `generation_config.json`
+(vLLM logs "Using default chat sampling params from model: {'repetition_penalty': 1.05, ...}"; MAC's temperature 0
+still makes it greedy). C20 r3 ran out of GPU memory at step 12 (three runs' twhin-bert beside vLLM at 0.6), so C20
+has two runs. The 1-port control A1 was stopped at step 7 once A20 matched Cannon.
+
+**Full runs with B20 (2026-11-23, `full_b20b`, [compare_full_b20b_2026-11-23.txt](compare_full_b20b_2026-11-23.txt)).**
+All four arms, three 100-step runs each, two runs per A100 (the first attempt, `full_b20`, was killed by the Modal
+spend limit at about step 60 and saved nothing; `modal_mac.py` now copies outputs to the volume every 10 minutes).
+Against the Cannon jobs (vLLM without the penalty):
+
+| Fig. | Cannon jobs 1-4 | B20 |
+|---|---|---|
+| 2 reposts | not yet, 2/8 inside (decentralized 129 at step 100 vs 65.2) | **replicated, 8/8** (66.0 vs 65.2) |
+| 2 likes | replicated, 8/8 | not yet, 5/8: decentralized just low at 50/75/100 (521.0 vs interval low 524.0) |
+| 2 good comments | replicated, 8/8 | not yet, 6/8: decentralized low at 75/100; decentralized > centralized only 1.5 SE |
+| 5a good comments | 10/12, de-bunking claim not shown | 11/12, de-bunking claim not shown (4% fewer after step 50; paper 52%) |
+| repost/like, decentral_nodefense, step 100 | 0.213 | 0.127 (paper 0.10-0.11) |
+
+All centralized levels are inside under both. The penalty fixes reposts but also lowers decentralized activity by
+about 10-15%, leaving likes and good comments just under the interval with n=3; the paper's decentralized curve sits
+between the two server setups.
+
+With three more `decentral_nodefense` runs (`full_b20c`, so n=6 for that arm;
+[compare_full_b20bc_2026-11-23.txt](compare_full_b20bc_2026-11-23.txt)): **Fig. 2 likes and reposts replicated (8/8
+each) and all three Fig. 2 claims hold** (decentralized > centralized at 3.3, 2.6 and 2.1 SE). 40 of 44 levels are
+inside, about the 90% expected of a true match. Still outside: decentralized good comments at steps 75/100 (2666.8 and
+3578.2 against interval lows 2721.4 and 3652.6, about 13% under the paper's mean) and Fig. 5a no-defense at step 25
+(766.3 vs 768.1). Good comments were inside without the penalty, so this is a small systematic shift from the penalty,
+not noise that more runs would remove. Fig. 5a's de-bunking claim still fails (7% fewer good comments after step 50,
+paper 52%); see below.
 
 **De-bunking.** `perform_debunking` (`twitter_simulation_large.py:221`) runs once, at step 50, and flags the
 malicious posts that exist at that moment; posts made later are never flagged. Ours gives 14% fewer good comments
