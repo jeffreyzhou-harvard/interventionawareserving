@@ -186,6 +186,22 @@ class Runner:
                 except Exception:  # noqa: BLE001
                     pass
 
+    def port(self, key, default):
+        """Plan port plus a per-job offset: jobs that share a node (two gpu_test jobs, each on its
+        own MIG slice) would otherwise both use 30000/30010, and the second server, failing to
+        bind, leaves its proxy talking to the first job's server (jobs 63159376/63159396,
+        2026-11-23). Offset = MW_PORT_OFFSET, else 20 * (SLURM_JOB_ID mod 1000), else 0."""
+        off = os.environ.get("MW_PORT_OFFSET")
+        if off is None:
+            jid = os.environ.get("SLURM_JOB_ID", "")
+            off = 20 * (int(jid) % 1000) if jid.isdigit() else 0
+        return int(self.plan.get(key, default)) + int(off)
+
+    @staticmethod
+    def alive(proc, what):
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError(f"{what} exited with {proc.returncode}")
+
     @staticmethod
     def wait_port_free(port, timeout_s=180):
         """The previous block's server can hold its port (and GPU memory) for a while after
@@ -248,7 +264,7 @@ class Runner:
         return v is True or v in ("hints", "both") or ev is True or ev in ("schedule", "belady")
 
     def start_server(self, block, bdir, cpus):
-        port = self.plan.get("port", 30000)
+        port = self.port("port", 30000)
         flags, mw_env = self.harness_flags(self.server_flags(block))
         export = os.path.join(bdir, "server_requests")
         if self.a.stub:
@@ -279,6 +295,10 @@ class Runner:
             if p.poll() is not None:
                 raise RuntimeError(f"server exited with {p.returncode}; see {bdir}/sglang.log")
             if http("GET", base + "/health", timeout=5)[0] == 200:
+                time.sleep(5)  # a server that lost the bind race exits soon after; see port()
+                if p.poll() is not None:
+                    raise RuntimeError(f"server exited with {p.returncode} after another process "
+                                       f"answered on port {port}; see {bdir}/sglang.log")
                 break
             if mono() - t > self.plan.get("server_start_timeout_s", 1800):
                 raise RuntimeError("server did not come up")
@@ -304,7 +324,7 @@ class Runner:
         return p, base
 
     def start_proxy(self, block, bdir, upstream, cpus):
-        port = self.plan.get("proxy_port", 30010)
+        port = self.port("proxy_port", 30010)
         self.wait_port_free(port)
         cmd = [self.plan.get("proxy_python", sys.executable), os.path.join(HERE, "proxy.py"),
                "--upstream", upstream, "--port", str(port), "--out", bdir,
@@ -312,7 +332,7 @@ class Runner:
         p = self.spawn(cmd, os.path.join(bdir, "proxy.log"), "proxy", cpus)
         base = f"http://127.0.0.1:{port}"
         for _ in range(100):
-            if http("GET", base + "/health")[0] == 200:
+            if http("GET", base + "/health")[0] == 200 and p.poll() is None:
                 return p, base
             time.sleep(0.2)
         raise RuntimeError("proxy did not come up")
@@ -638,6 +658,8 @@ class Runner:
                     print(f"[orchestrate] block {block['id']} up", flush=True)
                     for i, item in enumerate(block["items"]):
                         done.add(i)
+                        self.alive(srv, "server")  # never send an item to someone else's server
+                        self.alive(prx, "proxy")
                         if not self.budget_ok(item):
                             rec = {"block": block["id"], "do": item["do"],
                                    "name": item.get("name"), "skipped": "deadline",
