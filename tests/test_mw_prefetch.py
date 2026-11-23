@@ -457,3 +457,49 @@ def test_admission_with_tensor_prefix_indices_releases_every_pin():
     assert not pf.pins
     admits = [r for r in log if r["kind"] == "admit"]
     assert [r["prefix_tokens"] for r in admits] == [5, 6, 7]
+
+
+def test_chunked_prefill_keeps_its_room():
+    """Job 63161490: a queue pin taken during a long chunked prefill left the next chunk no room."""
+    sched, ops, pf, log = make(MW_SGL_PREFETCH="queue")
+    ops.free = 300
+    long = Req(rid("s", 4, 9), [9] * 1000)
+    long.prefix_indices = [0] * 600  # 400 tokens still to prefill
+    sched.chunked_req = long
+    sched.chunked_prefill_size = 256
+    ops.add(1000, 100, on_device=False)  # a queued agent's prefix, host only
+    sched.waiting_queue = [Req(rid("s", 4, 0), prompt(0))]
+    pf.tick()
+    assert not pf.pins  # 300 free - 100 - 400 still needed < 0: no pin
+    sched.chunked_req = None
+    pf.tick()
+    assert len(pf.pins) == 1  # without the chunk the pin fits
+
+
+def test_before_prefill_releases_pins_when_the_next_chunk_does_not_fit():
+    sched, ops, pf, log = make(MW_SGL_PREFETCH="queue")
+    ops.free = 150
+    ops.add(1000, 100, on_device=False)
+    sched.waiting_queue = [Req(rid("s", 4, 0), prompt(0))]
+    pf.tick()
+    assert len(pf.pins) == 1 and ops.free == 50  # copy still in flight
+    long = Req(rid("s", 4, 9), [9] * 1000)
+    long.prefix_indices = [0] * 500
+    sched.chunked_req, sched.chunked_prefill_size = long, 256
+    pf.before_prefill()  # 50 free + 0 evictable < 256: release, waiting for the copy
+    assert not pf.pins and not pf.draining
+    assert all(n.lock == 0 for n in ops.nodes.values())
+    assert ops.free + ops.evictable_tokens() >= 150
+    assert any(x["kind"] == "valve" and x.get("why") == "chunk" for x in log)
+
+
+def test_before_prefill_keeps_pins_when_the_chunk_fits():
+    sched, ops, pf, _ = make(MW_SGL_PREFETCH="queue")
+    ops.add(1000, 100, on_device=False)
+    sched.waiting_queue = [Req(rid("s", 4, 0), prompt(0))]
+    pf.tick()
+    long = Req(rid("s", 4, 9), [9] * 1000)
+    long.prefix_indices = [0] * 900
+    sched.chunked_req, sched.chunked_prefill_size = long, 256
+    pf.before_prefill()  # 100 still needed, 900 free
+    assert len(pf.pins) == 1

@@ -162,13 +162,54 @@ class Prefetcher:
     def _pinned_tokens(self):
         return sum(p.protected for p in self.pins.values())
 
+    def _chunk_need(self):
+        """Device tokens the chunked prefill in progress still has to allocate. SGLang budgets a
+        long prompt once, at its first chunk; later chunks are allocated even when the budget is
+        gone (PrefillAdder.add_chunked_req), counting on the free and evictable tokens it saw
+        then. A pin taken mid-prompt takes those tokens away: job 63161490 (2026-11-23) died
+        with 'Out of memory ... Available tokens: 480 (evictable_size=0)' while one queue pin
+        held 11.7k of 63k tokens during a long chunked prefill."""
+        r = getattr(self.sched, "chunked_req", None)
+        if r is None:
+            return 0
+        total = _len(getattr(r, "origin_input_ids", None)) + _len(getattr(r, "output_ids", None))
+        return max(0, total - _len(getattr(r, "prefix_indices", None)))
+
     def _room_for(self, n):
-        """Can n more device tokens be pinned now without dipping into the reserve?"""
+        """Can n more device tokens be pinned now without dipping into the reserve (or into what
+        the chunked prefill in progress still needs)?"""
         size = self.ops.pool_size()
         if self._pinned_tokens() + n > self.cfg.max_pinned_frac * size:
             return False
         room = self.ops.free_tokens() + (self.ops.evictable_tokens() if self.cfg.allow_evict else 0)
-        return room - n >= self.cfg.reserve_frac * size
+        return room - n - self._chunk_need() >= self.cfg.reserve_frac * size
+
+    def before_prefill(self):
+        """Before a prefill round: if the next chunk of the chunked prefill in progress would not
+        fit in free + evictable tokens, release every pin (waiting on the CPU for copies still in
+        flight, so their slots are evictable now). See _chunk_need."""
+        need = min(self._chunk_need(), int(getattr(self.sched, "chunked_prefill_size", 0) or 4096))
+        if need <= 0 or not (self.pins or self.draining):
+            return
+        if self.ops.free_tokens() + self.ops.evictable_tokens() >= need:
+            return
+        freed = 0
+        for t in list(self.pins):
+            p = self.pins.pop(t)
+            if p.op is not None and not self.ops.op_done(p.op):
+                self.ops.op_wait_cpu(p.op)
+            self.ops.unpin(p.node)
+            freed += p.protected
+        for p in self.draining:
+            if not self.ops.op_done(p.op):
+                self.ops.op_wait_cpu(p.op)
+            self.ops.unpin(p.node)
+        self.draining = []
+        self.cooldown = 50
+        self.stats["valve"] += 1
+        self.stats["chunk_valve"] = self.stats.get("chunk_valve", 0) + 1
+        self.log({"kind": "valve", "why": "chunk", "need": need, "tokens": freed,
+                  "free": self.ops.free_tokens(), "evictable": self.ops.evictable_tokens()})
 
     def _release(self, target, why):
         p = self.pins.pop(target, None)
@@ -895,8 +936,10 @@ def patch_scheduler(mod, loaded):
         return out
 
     def get_new_batch_prefill(self, *a, **kw):
-        batch = orig_prefill(self, *a, **kw)
         pf = _get(self)
+        if pf is not None:
+            _guard("chunk_valve", pf.before_prefill)
+        batch = orig_prefill(self, *a, **kw)
         if pf is not None:
             if batch is not None:
                 _guard("admit", pf.on_admitted, list(batch.reqs))
