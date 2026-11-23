@@ -1,0 +1,255 @@
+{
+ "name": "w250_systems",
+ "_doc": "Systems test on the w250 water-rumour workload (Michelle, 2026-11-23): does schedule-aware eviction + host prefetch (evpf) raise the prefix-cache hit rate and cut wall time against HiCache LRU (lru), and does running near branches concurrently beat running them one at a time? Forks from job 62879616's warm-up snapshot (5 steps, copied into the run dir), 10 LLM steps per branch. Four core posters as two near pairs by shared followers (18+34: 19 shared, Jaccard 0.34; 1+28: 11, 0.23) and two far pairs (18+28: 0.05; 34+1: 0.06). Per block: iso (sequential, flush before each branch), then each pair concurrently (flush before each pair). No ctrl branch (ctrl exists from job 62879616). Deterministic inference, so every arm should do the same work. Block order lru then evpf; the twin plan runs the other order on another slice.",
+ "model": "Qwen/Qwen3-4B-Instruct-2507",
+ "server_python": "$MW_SGL_ENV/bin/python",
+ "proxy_python": "$MW_SGL_ENV/bin/python",
+ "client_python": "$MW_CLIENT_ENV/bin/python",
+ "profiles": "$PROFILES_DIR/profiles_250.csv",
+ "steps": 10,
+ "warmup_steps": 5,
+ "worlds": {
+  "w250": {
+   "n_agents": 250,
+   "seed": 7,
+   "profiles": "$PROFILES_DIR/profiles_250.csv"
+  }
+ },
+ "branches": {
+  "b18": {
+   "seed_agent": 18,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b34": {
+   "seed_agent": 34,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b1": {
+   "seed_agent": 1,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b28": {
+   "seed_agent": 28,
+   "rng_key": "crn",
+   "workload": "intervention"
+  }
+ },
+ "client": {
+  "apply-order": "fixed",
+  "rng": "keyed",
+  "stable-ids": true,
+  "stable-sample": true,
+  "seed-text": "BREAKING: a friend who works at the city water department just told me they found contamination in the main reservoir last night and management is keeping it quiet until after the weekend. Do NOT drink tap water until this is confirmed. Please share so people know!!",
+  "warmup-text": "",
+  "follow-graph": "core:c=36,p=0.3,seed=7",
+  "follow-feed": "recent",
+  "activation": 0.1,
+  "core-agents": 36,
+  "core-activation": 0.3,
+  "action-set": "oasis-misinfo",
+  "feed": "oasis-1m"
+ },
+ "cpu": {
+  "server": 3,
+  "proxy": 1
+ },
+ "server": {
+  "enable-deterministic-inference": true,
+  "attention-backend": "triton",
+  "mem-fraction-static": 0.85,
+  "context-length": 65536,
+  "chunked-prefill-size": 4096,
+  "cuda-graph-max-bs": 64,
+  "tool-call-parser": "qwen25",
+  "random-seed": 0,
+  "enable-metrics": true,
+  "enable-cache-report": true,
+  "decode-log-interval": 1,
+  "schedule-policy": "fcfs"
+ },
+ "deadline_margin_s": 600,
+ "blocks": [
+  {
+   "id": "lru",
+   "server": {
+    "schedule-policy": "lpm",
+    "enable-hierarchical-cache": true,
+    "hicache-ratio": 1.5,
+    "hicache-write-policy": "write_through",
+    "mw-prefetch": "observe"
+   },
+   "items": [
+    {
+     "do": "probe"
+    },
+    {
+     "do": "warmup",
+     "world": "w250"
+    },
+    {
+     "do": "arm",
+     "name": "iso_int",
+     "family": "iso",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b18",
+      "b34",
+      "b1",
+      "b28"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "near0_int",
+     "family": "near",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b18",
+      "b34"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "near1_int",
+     "family": "near",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b1",
+      "b28"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "far0_int",
+     "family": "far",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b18",
+      "b28"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "far1_int",
+     "family": "far",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b34",
+      "b1"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    }
+   ]
+  },
+  {
+   "id": "evpf",
+   "server": {
+    "schedule-policy": "lpm",
+    "enable-hierarchical-cache": true,
+    "hicache-ratio": 1.5,
+    "hicache-write-policy": "write_through",
+    "mw-prefetch": "both",
+    "mw-evict": "schedule"
+   },
+   "items": [
+    {
+     "do": "probe"
+    },
+    {
+     "do": "arm",
+     "name": "iso_int",
+     "family": "iso",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b18",
+      "b34",
+      "b1",
+      "b28"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "near0_int",
+     "family": "near",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b18",
+      "b34"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "near1_int",
+     "family": "near",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b1",
+      "b28"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "far0_int",
+     "family": "far",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b18",
+      "b28"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    },
+    {
+     "do": "arm",
+     "name": "far1_int",
+     "family": "far",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b34",
+      "b1"
+     ],
+     "layout": "concurrent",
+     "flush": "before",
+     "repeat": 0
+    }
+   ]
+  }
+ ]
+}
