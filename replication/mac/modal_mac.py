@@ -1,0 +1,260 @@
+"""Run MAC replication jobs (job.sh, unchanged logic) on Modal: one A100 80 GB container per server setup.
+
+Built for the repost probe (README, "Replication status and plan"): which server setup makes benign agents
+repost as rarely as the paper's? Every setup runs the same MAC code (b6daeff + mac.patch), inputs and
+configs; only the server differs:
+
+  setup  vLLM          --generation-config                 prefix caching   ports per run
+  A1     0.8.5.post1   vllm (no model defaults; jobs 1-4)  on               1 (jobs 1-4)
+  A20    0.8.5.post1   vllm                                on               20
+  B1     0.8.5.post1   auto (0.8 default: rep. pen. 1.05)  on               1
+  B20    0.8.5.post1   auto                                on               20
+  C1     0.7.3         not set (0.7.3 default: none)       not set (off)    1
+  C20    0.7.3         not set                             not set (off)    20
+
+20 ports per run is the authors' deploy layout (utils/scripts/run_vllm-1.sh forwards 20 ports to one
+vLLM); MAC starts one inference thread per port. One GPU per container, vLLM at GPU_UTIL beside the runs'
+twhin-bert (job 1's layout).
+
+  modal run --detach replication/mac/modal_mac.py --setups A20,B20,C20,A1 \\
+      --run-spec decentral_nodefense:r1,decentral_nodefense:r2 --steps 25
+  modal run replication/mac/modal_mac.py --fetch <run-id>        # small files to results/modal_<run-id>/
+  --run-spec 'a:r1,b:r1|a:r2,b:r2' runs each |-separated group in its own container (job <run-id>g<k>)
+
+Full outputs (calls.jsonl.gz etc.) stay on the iaserve-runs volume under mac/<run-id>/<setup>_<run-id>/;
+the small files (npy, steps, done, configs, env, meta, summary, vllm.log) are also written to
+replication/mac/results/modal_<run-id>/ when the local entrypoint is still attached at the end.
+"""
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from pathlib import Path
+
+import modal
+
+HERE = Path(__file__).resolve().parent
+APP_NAME = "iaserve-mac"
+# MAC_MODAL_GPUS=2: jobs 2-4's layout (vLLM alone on one GPU at 0.9, the runs' twhin-bert on the other). With one GPU
+# (default) they share it at GPU_UTIL, and three runs' twhin-bert passes beside vLLM at 0.6 can run out of memory
+# (probe25 C20 r3, step 12), as five did in Cannon job 1.
+NGPU = int(os.environ.get("MAC_MODAL_GPUS", "1"))
+GPU = os.environ.get("IASERVE_MODAL_GPU", "A100-80GB") + (f":{NGPU}" if NGPU > 1 else "")
+MAC_REV = "b6daeff24883a4c253858c4dab3261383f888243"
+HF_DIR, RUNS_DIR = "/hf-cache", "/runs"
+REPO = "/root/repo"                      # job.sh runs from the repo root (replication/mac relative)
+MAC_SRC, MAC_ENV, TIKTOKEN = "/opt/mac/src", "/opt/mac/envs/mac-client", "/opt/mac/tiktoken"
+VLLM_ENV = "/opt/mac/envs/vllm"
+MODELS = ("Qwen/Qwen2.5-7B-Instruct", "Twitter/twhin-bert-base")
+
+SETUPS = {
+    "A1": dict(vllm="0.8.5.post1", gencfg="vllm", prefix="1", ports=1),
+    "A20": dict(vllm="0.8.5.post1", gencfg="vllm", prefix="1", ports=20),
+    "B1": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=1),
+    "B20": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=20),
+    "C1": dict(vllm="0.7.3", gencfg="none", prefix="0", ports=1),
+    "C20": dict(vllm="0.7.3", gencfg="none", prefix="0", ports=20),
+}
+# transformers per vLLM: 4.51.3 as in setup.sh for 0.8.5; 4.49.0 for 0.7.3 (current at its release).
+VLLM_TRANSFORMERS = {"0.8.5.post1": "4.51.3", "0.7.3": "4.49.0"}
+SMALL_SKIP = ("calls.jsonl.gz", "channel.jsonl.gz", "sim.db", "/state/", "/log/", "/vllm_req/", "/partial/",
+              "vllm_metrics.prom", "host.txt", "gpu_procs.csv", "stdout.log")   # stdout.log: ~200 MB per 25 steps
+HEAD_ONLY = {"vllm.log": 400}   # start-up lines (version, args, generation config); the rest is access logs
+
+
+def _client_image():
+    return (
+        modal.Image.debian_slim(python_version="3.11")
+        .apt_install("git", "curl", "procps", "ca-certificates")
+        .pip_install("uv==0.5.11")
+        .add_local_file(HERE / "requirements-lock.txt", "/opt/mac/requirements-lock.txt", copy=True)
+        .add_local_file(HERE / "mac.patch", "/opt/mac/mac.patch", copy=True)
+        .run_commands(
+            f"git clone -q https://github.com/renqibing/MultiAgent4Collusion.git {MAC_SRC}",
+            f"git -C {MAC_SRC} checkout -q {MAC_REV} && git -C {MAC_SRC} apply /opt/mac/mac.patch",
+            f"uv venv -q -p 3.11 {MAC_ENV}",
+            f"VIRTUAL_ENV={MAC_ENV} uv pip install -q torch==2.4.1",
+            f"VIRTUAL_ENV={MAC_ENV} uv pip install -q -r /opt/mac/requirements-lock.txt",
+            f"mkdir -p {TIKTOKEN} && TIKTOKEN_CACHE_DIR={TIKTOKEN} {MAC_ENV}/bin/python -c "
+            "\"import tiktoken; [tiktoken.get_encoding(e) for e in ('cl100k_base','o200k_base')]\"",
+            f"{MAC_ENV}/bin/python -c \"import camel, openai, transformers, torch, yaml; print('client ok', torch.__version__)\"",
+        )
+    )
+
+
+def _image(vllm_version):
+    return (
+        _client_image()
+        .run_commands(
+            f"uv venv -q -p 3.11 {VLLM_ENV}",
+            f"VIRTUAL_ENV={VLLM_ENV} uv pip install -q vllm=={vllm_version} "
+            f"transformers=={VLLM_TRANSFORMERS[vllm_version]} setuptools",
+            f"{VLLM_ENV}/bin/python -c \"import vllm, torch, transformers; print('vllm ok', vllm.__version__, torch.__version__)\"",
+        )
+        .add_local_dir(HERE, f"{REPO}/replication/mac", ignore=["__pycache__", "results", "*.pyc"])
+    )
+
+
+hf_cache = modal.Volume.from_name("iaserve-hf-cache", create_if_missing=True)
+runs_vol = modal.Volume.from_name("iaserve-runs", create_if_missing=True)
+app = modal.App(APP_NAME)
+FN = dict(gpu=GPU, cpu=8.0, memory=48 * 1024, timeout=20 * 3600, volumes={HF_DIR: hf_cache, RUNS_DIR: runs_vol})
+
+
+def _small_tar(root: Path) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for p in sorted(root.rglob("*")):
+            rel = "/" + str(p.relative_to(root.parent))
+            if not p.is_file() or any(s in rel for s in SMALL_SKIP):
+                continue
+            if p.name in HEAD_ONLY:
+                with open(p, "rb") as f:
+                    data = b"".join(line for _, line in zip(range(HEAD_ONLY[p.name]), f))
+                info = tarfile.TarInfo(rel.lstrip("/"))
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            else:
+                tar.add(p, arcname=rel.lstrip("/"))
+    return buf.getvalue()
+
+
+SYNC_S = 600   # seconds between copies of the live output to the volume
+
+
+def _run_job(setup: str, run_spec: str, steps: int, conc: int, gpu_util: str, run_id: str, git_rev: str,
+             job_id: str = "") -> bytes:
+    """job.sh for one setup; output on the volume at mac/<run_id>/<setup>_<job_id or run_id>/."""
+    job_id = job_id or run_id
+    s = SETUPS[setup]
+    env = dict(os.environ, HF_HOME=HF_DIR, USER="root")
+    hf_cache.reload()
+    out_root = Path("/tmp/out")
+    env.update(
+        STEPS=str(steps), RUN_SPEC=run_spec, CONC=str(conc), TAG=setup, SLURM_JOB_ID=job_id,
+        OUT_ROOT=str(out_root), MAC_ROOT="/opt/mac", MAC_SRC=MAC_SRC, MAC_ENV=MAC_ENV, VLLM_ENV=VLLM_ENV,
+        UV="uv", TIKTOKEN_CACHE_DIR=TIKTOKEN, BLOCK="32", GIT_REV=git_rev,
+        VLLM_GENCFG=s["gencfg"], VLLM_PREFIX=s["prefix"], PORTS_PER_RUN=str(s["ports"]), REPLAY_N="0",
+        DEBUNK_STEP="50" if steps > 50 else str(max(1, steps // 2)),   # 50 as shipped; only pilots go lower
+    )
+    n = len(subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).stdout.strip().splitlines())
+    env["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES") or ",".join(map(str, range(max(n, 1))))
+    if n < 2:
+        env["GPU_UTIL"] = gpu_util          # job.sh's split layout uses 0.9 on the vLLM GPU
+    out = out_root / f"{setup}_{job_id}"
+    dest = Path(RUNS_DIR) / "mac" / run_id
+    dest.mkdir(parents=True, exist_ok=True)
+
+    live = Path("/tmp/root") / f"mac_{job_id}"     # job.sh's node-local run dirs ($LOCAL)
+
+    def sync(final=False):
+        # A killed container (spend limit, preemption) keeps the last copy: finished runs, telemetry and
+        # each live run's stdout.log/steps.jsonl. The big live progress files wait for the final copy.
+        if not out.exists():
+            return
+        if final:
+            subprocess.run(["cp", "-a", str(out), str(dest)], check=False)
+        else:
+            skip = shutil.ignore_patterns("calls.jsonl", "channel.jsonl", "*.tmp", "vllm_metrics.prom", "vllm_req")
+            shutil.copytree(out, dest / out.name, ignore=skip, dirs_exist_ok=True)
+            for d in live.glob("*/"):
+                for f in ("stdout.log", "steps.jsonl"):
+                    if (d / f).is_file():
+                        (dest / out.name / "live" / d.name).mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(d / f, dest / out.name / "live" / d.name / f)
+        runs_vol.commit()
+
+    stop = threading.Event()
+
+    def periodic():
+        while not stop.wait(SYNC_S):
+            try:
+                sync()
+            except Exception as e:  # noqa: BLE001
+                print(f"[modal_mac] sync failed: {e!r}", flush=True)
+
+    threading.Thread(target=periodic, daemon=True).start()
+    t0 = time.time()
+    rc = subprocess.run(["bash", "replication/mac/job.sh"], cwd=REPO, env=env).returncode
+    stop.set()
+    print(f"[modal_mac] {setup}: job.sh rc={rc} in {time.time() - t0:.0f} s; copying {out} to the volume", flush=True)
+    sync(final=True)
+    return _small_tar(out)
+
+
+@app.function(image=_client_image(), volumes={HF_DIR: hf_cache}, timeout=3600)
+def prefetch() -> None:
+    """Weights into the shared HF volume once, before the GPU containers start (job.sh runs offline)."""
+    env = dict(os.environ, HF_HOME=HF_DIR)
+    subprocess.run([f"{MAC_ENV}/bin/python", "-c",
+                    f"from huggingface_hub import snapshot_download as s; [print(s(m)) for m in {list(MODELS)!r}]"],
+                   env=env, check=True)
+    hf_cache.commit()
+
+
+@app.function(image=_image("0.8.5.post1"), **FN)
+def run_job_085(*a):
+    return _run_job(*a)
+
+
+@app.function(image=_image("0.7.3"), **FN)
+def run_job_073(*a):
+    return _run_job(*a)
+
+
+@app.function(image=modal.Image.debian_slim(python_version="3.11"), volumes={RUNS_DIR: runs_vol}, timeout=1800)
+def small_files(run_id: str) -> bytes:
+    runs_vol.reload()
+    root = Path(RUNS_DIR) / "mac" / run_id
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for d in sorted(root.iterdir()):
+            tar.addfile(tarfile.TarInfo(d.name + "/.keep"), io.BytesIO(b""))
+            inner = tarfile.open(fileobj=io.BytesIO(_small_tar(d)), mode="r:gz")
+            for m in inner.getmembers():
+                tar.addfile(m, inner.extractfile(m))
+    return buf.getvalue()
+
+
+def _extract(blob: bytes, run_id: str) -> Path:
+    local = HERE / "results" / f"modal_{run_id}"
+    local.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+        tar.extractall(local, filter="data")
+    return local
+
+
+@app.local_entrypoint()
+def main(setups: str = "A20,B20,C20,A1", run_spec: str = "decentral_nodefense:r1,decentral_nodefense:r2",
+         steps: int = 25, gpu_util: str = "0.6", run_id: str = "", fetch: str = ""):
+    if fetch:
+        print(f"fetched to {_extract(small_files.remote(fetch), fetch)}")
+        return
+    names = setups.split(",")
+    bad = [n for n in names if n not in SETUPS]
+    if bad:
+        sys.exit(f"unknown setups {bad}; have {sorted(SETUPS)}")
+    run_id = run_id or time.strftime("probe_%Y%m%d_%H%M%S")
+    groups = run_spec.split("|")           # one container per group per setup (job id <run-id>g<k>)
+    git_rev = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    git_rev += "-dirty" if subprocess.run(["git", "-C", str(HERE), "status", "--porcelain", "."],
+                                          capture_output=True, text=True).stdout.strip() else ""
+    print(f"run id {run_id}: setups {names}, runs {run_spec}, {steps} steps, git {git_rev}")
+    prefetch.remote()
+    calls = {}
+    for n in names:
+        fn = run_job_073 if SETUPS[n]["vllm"] == "0.7.3" else run_job_085
+        for k, g in enumerate(groups):
+            job = run_id if len(groups) == 1 else f"{run_id}g{k}"
+            key = n if len(groups) == 1 else f"{n} g{k}"
+            calls[key] = fn.spawn(n, g, steps, len(g.split(",")), gpu_util, run_id, git_rev, job)
+            print(f"  {key}: {g} -> {calls[key].object_id}")
+    for n, c in calls.items():
+        try:
+            print(f"{n}: small files in {_extract(c.get(), run_id)}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"{n}: failed: {e!r}")

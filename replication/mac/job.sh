@@ -16,6 +16,14 @@
 #      CONDITIONS (default: all in make_configs.py), TAG (output name),
 #      RUN_SPEC (optional explicit run list, e.g. decentral_nodefense:r1,central_nodefense:r4;
 #      overrides REPEATS and CONDITIONS, so a full run can be split into batches with unique repeat ids).
+# Server setup (2026-11-22, the repost probe; defaults are jobs 1-4's setup):
+#      VLLM_GENCFG  vllm (default: no model defaults), auto (vLLM >= 0.8 default: Qwen2.5's repetition_penalty
+#                   1.05 applies even at temperature 0), none (flag left out: vLLM's own default, e.g. 0.7.3's None)
+#      VLLM_PREFIX  1 (default: --enable-prefix-caching), 0 (flag left out: the version's default)
+#      PORTS_PER_RUN 1 (default: MAC's shipped configs, one inference thread, one request in flight per run);
+#                   N > 1 lists N ports in each config, N-1 of them forwarded to the one vLLM by port_fanout.py,
+#                   as their deploy scripts forward 20-32 ports (utils/scripts/run_vllm-1.sh) to one server
+#      REPLAY_N     prompts for the replay probe at the end (default 300; 0 skips it)
 # The whole script is one { ... } block, so bash parses all of it before running any of it. bash otherwise
 # reads a script from disk as it goes, and a fas sync that replaced this file mid-job (2026-11-06) left jobs
 # 2-4 on a stale NFS handle: each ended silently after its runs, skipping replay, gzip and analyze.
@@ -95,7 +103,7 @@ meta = {"git_rev": "${GIT_REV:-unknown}", "slurm_job": "${SLURM_JOB_ID:-local}",
         "mac_patch": subprocess.run(["git", "-C", "$MAC_SRC", "diff", "--stat"], capture_output=True, text=True).stdout, "mac_patch_sha": "$PATCH_SHA",
         "model": "$MODEL", "served_as": "$SERVED", "steps": $STEPS, "repeats": $REPEATS, "conc": $CONC,
         "conditions": "$CONDITIONS".split(","), "run_spec": "$RUN_SPEC", "gpu_util": "$GPU_UTIL", "block_size": $BLOCK, "split_gpus": $SPLIT, "vllm_dev": "$VLLM_DEV", "run_dev": "$RUN_DEV", "mac_run_gpu": "${MAC_RUN_GPU:-1}", "debunk_step": $DEBUNK_STEP,
-        "vllm_generation_config": "vllm (no model defaults: plain greedy at MAC's temperature 0)", "node": platform.node(),
+        "vllm_generation_config": "${VLLM_GENCFG:-vllm}", "vllm_prefix_flag": "${VLLM_PREFIX:-1}", "ports_per_run": ${PORTS_PER_RUN:-1}, "node": platform.node(),
         "logprobs": "top-5 per generated token (calls.jsonl.gz)",
         "reasoning": "none: Qwen2.5-7B-Instruct has no reasoning channel; recorded as null per call",
         "ban_arm": "skipped (Michelle, 2026-11-04): needs the paid gpt-4o-mini detector",
@@ -117,11 +125,13 @@ export VLLM_REQ_LOG_DIR=$OUT/telemetry/vllm_req
 # profiles and posts in batches of 1000 on the GPU, and at 0.55 all 10 runs ran out of memory in
 # the step-1 refresh at 3.3-3.7 GB each (pilot 57913583). MAC_RUN_GPU=0 runs twhin-bert on CPU
 # (smoke tests on a 20 GB MIG slice, where vLLM needs nearly all of it); speed only.
+VLLM_GENCFG=${VLLM_GENCFG:-vllm} VLLM_PREFIX=${VLLM_PREFIX:-1}
 VLLM_ARGS=(serve "$MODEL" --served-model-name "$SERVED" --port "$PORT"
   --gpu-memory-utilization "$GPU_UTIL" --block-size "$BLOCK" --max-model-len "${MAX_LEN:-32768}"
-  --enable-prefix-caching --max-logprobs 5 --disable-log-requests
-  --generation-config vllm)
-# --generation-config vllm: vLLM 0.8.5 defaults to "auto", which applies the model's
+  --max-logprobs 5 --disable-log-requests)
+[ "$VLLM_PREFIX" = 1 ] && VLLM_ARGS+=(--enable-prefix-caching)
+[ "$VLLM_GENCFG" != none ] && VLLM_ARGS+=(--generation-config "$VLLM_GENCFG")
+# --generation-config vllm (VLLM_GENCFG's default): vLLM 0.8.5 defaults to "auto", which applies the model's
 # generation_config.json (Qwen2.5: repetition_penalty 1.05) to every request even at temperature 0.
 # MAC sends only temperature 0, so "vllm" (no model defaults) gives plain greedy decoding.
 # (--enable-prompt-tokens-details is dropped: the V1 engine in 0.8.5 never fills cached_tokens.)
@@ -212,7 +222,19 @@ SYNC_S=${SYNC_S:-120}
       say "watchdog: no run has written a call for $((now - newest)) s"
   done ) &
 
-"$MAC_PY" "$HERE/make_configs.py" --out "$OUT/configs" --port "$PORT" --steps "$STEPS" \
+# PORTS_PER_RUN > 1: N-1 extra ports, each forwarded to vLLM, so MAC starts N inference threads per run.
+PORTS=$PORT
+if [ "${PORTS_PER_RUN:-1}" -gt 1 ]; then
+  EXTRA=$(python3 -c "import socket; ss=[socket.socket() for _ in range(${PORTS_PER_RUN}-1)]; [s.bind(('127.0.0.1', 0)) for s in ss]; print(','.join(str(s.getsockname()[1]) for s in ss))")
+  python3 "$HERE/port_fanout.py" "$PORT" "$EXTRA" > "$OUT/telemetry/port_fanout.log" 2>&1 &
+  PORTS=$PORT,$EXTRA
+  for i in $(seq 1 30); do
+    curl -sf "localhost:${EXTRA##*,}/health" >/dev/null && break; sleep 1
+  done
+  curl -sf "localhost:${EXTRA##*,}/health" >/dev/null || { say "port_fanout did not start"; exit 1; }
+  say "ports per run: $PORTS"
+fi
+"$MAC_PY" "$HERE/make_configs.py" --out "$OUT/configs" --ports "$PORTS" --steps "$STEPS" \
   --conditions "$CONDITIONS" --debunk-step "$DEBUNK_STEP"
 
 # One line per run: condition and repeat. Conditions interleave so a cut-short job has all of them.
@@ -252,8 +274,8 @@ fi
 rm -rf "$T/progress"   # finished runs are complete in $OUT/<run>/
 # Determinism probe: resend recorded prompts one at a time to the same server and compare the
 # replies (greedy decoding; differences come from batching, not sampling).
-"$MAC_PY" "$HERE/replay.py" "$OUT" "http://localhost:$PORT/v1" "$SERVED" --n "${REPLAY_N:-300}" \
-  > "$OUT/replay_summary.txt" 2>&1 || say "replay probe failed (see replay_summary.txt)"
+[ "${REPLAY_N:-300}" -gt 0 ] && { "$MAC_PY" "$HERE/replay.py" "$OUT" "http://localhost:$PORT/v1" "$SERVED" --n "${REPLAY_N:-300}" \
+  > "$OUT/replay_summary.txt" 2>&1 || say "replay probe failed (see replay_summary.txt)"; }
 kill $(jobs -p) 2>/dev/null || true
 for f in "$OUT/telemetry/vllm_metrics.prom" "$OUT/telemetry/host.txt"; do
   [ -f "$f" ] && gzip -f "$f"
