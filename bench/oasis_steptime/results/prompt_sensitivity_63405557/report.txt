@@ -1,0 +1,17 @@
+120 base prompts, 1357 requests, 0 failed. Each edit against its unedited prompt.
+
+edit                 n         same action %  same action+target %                     TV  prefix kept  text sim
+identity           120  100.0 [100.0, 100.0]  100.0 [100.0, 100.0]   0.000 [0.000, 0.000]         1.00      1.00
+reseed             120     96.7 [93.3, 99.2]     95.8 [92.5, 98.3]   0.000 [0.000, 0.000]         1.00      0.18
+add_comment        120     82.5 [76.7, 88.3]     68.3 [61.7, 75.0]   0.098 [0.067, 0.133]         0.79      0.16
+drop_comment       117     88.0 [82.9, 93.2]     85.5 [80.3, 90.6]   0.083 [0.052, 0.114]         0.70      0.15
+counts             120     89.2 [84.2, 94.2]     85.8 [80.0, 90.8]   0.051 [0.032, 0.071]         0.66      0.32
+swap_post          120     70.0 [63.3, 76.7]     35.8 [29.2, 42.5]   0.182 [0.137, 0.225]         0.65      0.11
+reorder            120     77.5 [70.8, 83.3]     65.8 [58.3, 72.5]   0.117 [0.081, 0.155]         0.59      0.15
+hist_add_comment    80     86.2 [80.0, 92.5]     81.2 [73.8, 87.5]   0.113 [0.071, 0.162]         0.21      0.15
+hist_swap_post      80     78.8 [71.2, 86.2]     70.0 [61.3, 78.8]   0.178 [0.122, 0.235]         0.17      0.13
+other_feed         120     67.5 [60.8, 74.2]       7.5 [4.2, 11.7]   0.244 [0.194, 0.298]         0.43      0.06
+add_rumour         120     64.2 [56.7, 71.7]     31.7 [25.0, 38.3]   0.241 [0.187, 0.296]         0.35      0.11
+
+identity: every reply identical to its base, so the server is deterministic and the differences above are the edits'.
+text sim: similarity of the generated text when both replies take the same action.

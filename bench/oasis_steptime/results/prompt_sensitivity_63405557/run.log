@@ -1,0 +1,30 @@
+{"block": "/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_sys_a/lru", "arm": "iso_int", "branches": ["b1", "b18", "b28", "b34"], "n_base": 120, "requests": 1357, "per_variant": {"base": 120, "identity": 120, "reseed": 120, "add_comment": 120, "drop_comment": 117, "counts": 120, "swap_post": 120, "reorder": 120, "other_feed": 120, "add_rumour": 120, "hist_add_comment": 80, "hist_swap_post": 80}, "prompt_chars": 41295701, "est_prompt_tokens": 11471028, "rumour_posts_in_pool": 23, "seed": 0, "concurrency": 8}
+[ps] server up in 58 s: /scratch/michelleliu/mw_ps_63405557/stage/mw-smallville/bin/python -m sglang.launch_server --model-path Qwen/Qwen3-4B-Instruct-2507 --host 127.0.0.1 --port 44879 --enable-deterministic-inference --attention-backend triton --mem-fraction-static 0.85 --context-length 65536 --chunked-prefill-size 4096 --cuda-graph-max-bs 64 --tool-call-parser qwen25 --random-seed 0 --enable-metrics --enable-cache-report --decode-log-interval 1 --schedule-policy fcfs --disable-radix-cache
+[ps] 50/1357 done, 0 errors, 194 s
+[ps] 100/1357 done, 0 errors, 331 s
+[ps] 150/1357 done, 0 errors, 521 s
+[ps] 200/1357 done, 0 errors, 696 s
+[ps] 250/1357 done, 0 errors, 842 s
+[ps] 300/1357 done, 0 errors, 979 s
+[ps] 350/1357 done, 0 errors, 1129 s
+[ps] 400/1357 done, 0 errors, 1328 s
+[ps] 450/1357 done, 0 errors, 1485 s
+[ps] 500/1357 done, 0 errors, 1625 s
+[ps] 550/1357 done, 0 errors, 1813 s
+[ps] 600/1357 done, 0 errors, 1951 s
+[ps] 650/1357 done, 0 errors, 2132 s
+[ps] 700/1357 done, 0 errors, 2252 s
+[ps] 750/1357 done, 0 errors, 2368 s
+[ps] 800/1357 done, 0 errors, 2523 s
+[ps] 850/1357 done, 0 errors, 2676 s
+[ps] 900/1357 done, 0 errors, 2819 s
+[ps] 950/1357 done, 0 errors, 2980 s
+[ps] 1000/1357 done, 0 errors, 3144 s
+[ps] 1050/1357 done, 0 errors, 3287 s
+[ps] 1100/1357 done, 0 errors, 3479 s
+[ps] 1150/1357 done, 0 errors, 3614 s
+[ps] 1200/1357 done, 0 errors, 3720 s
+[ps] 1250/1357 done, 0 errors, 3906 s
+[ps] 1300/1357 done, 0 errors, 4075 s
+[ps] 1350/1357 done, 0 errors, 4242 s
+[ps] 1357/1357 done, 0 errors, 4243 s
