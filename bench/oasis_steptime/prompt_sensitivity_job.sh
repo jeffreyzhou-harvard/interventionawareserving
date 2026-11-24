@@ -28,14 +28,7 @@ trap 'rm -rf "$MW_LOCAL_DIR"' EXIT
 source "$HERE/pack_stage.sh"
 stage_all "$MW_LOCAL_DIR/stage"
 ENV=$MW_SGL_ENV
-export PATH="$ENV/bin:$PATH"
-set +u; source /etc/profile.d/lmod.sh 2>/dev/null || true; module load gcc/12.2.0-fasrc01; set -u
-export CC=$(command -v gcc) CXX=$(command -v g++)
-export CUDA_HOME=/n/sw/helmod-rocky8/apps/Core/cuda/12.9.1-fasrc01/cuda
-export PATH="$PATH:$CUDA_HOME/bin"
-C=$HOME/.cache/mw-smallville
-export TVM_FFI_CACHE_DIR=$C/tvm-ffi TRITON_CACHE_DIR=$C/triton TORCHINDUCTOR_CACHE_DIR=$C/inductor
-export MAX_JOBS=${SLURM_CPUS_PER_TASK:-4} HF_HUB_OFFLINE=1
+source "$HERE/sgl_toolchain.sh"
 
 PS="$ENV/bin/python $HERE/prompt_sensitivity.py"
 $PS pairs "$BLOCK" --arm "$ARM" --json "$OUT/pairs.json" | tee "$OUT/pairs.txt"

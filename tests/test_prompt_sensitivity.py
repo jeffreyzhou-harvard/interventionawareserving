@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import importlib.util
 import json
+import math
 import random
 import subprocess
 import sys
@@ -54,7 +55,7 @@ def response(name, target, dist):
     for t in toks:
         tops = [{"token": t, "logprob": 0.0}]
         if t == first:
-            tops = [{"token": k, "logprob": float(__import__("math").log(v))} for k, v in dist.items()]
+            tops = [{"token": k, "logprob": math.log(v)} for k, v in dist.items()]
         lp.append({"token": t, "logprob": 0.0, "top_logprobs": tops})
     args = json.dumps({"post_id": target, "content": f"text about {target}"})
     return {"choices": [{"index": 0, "message": {"role": "assistant", "content": None, "tool_calls": [
@@ -82,7 +83,9 @@ def test_feed_messages_skips_feeds_that_do_not_rerender():
 
 
 def _pool():
-    recs = [((0, 5), {"request": {"messages": messages([post(1, "a", [10])], [post(2, "b", [20, 21]), post(3, "c")])}}),
+    # agent 0 liked post 1 after its history feed, so edits must leave post 1 there
+    recs = [((0, 5), {"request": {"messages": messages([post(1, "a", [10]), post(7, "g", [70])],
+                                                       [post(2, "b", [20, 21]), post(3, "c")])}}),
             ((1, 5), {"request": {"messages": messages([post(1, "a", [10])], [post(4, "water is contaminated", [30])])}}),
             ((2, 6), {"request": {"messages": messages([post(5, "e")], [post(6, "f", [60])])}})]
     return recs, ps.Pool(recs, ps.dc.RUMOUR.pattern)
@@ -107,7 +110,7 @@ def test_each_edit_changes_only_its_feed(name):
         assert nc(after) == nc(before) + 1 and ids(after) == ids(before)
         new = [c for p in after for c in p["comments"] if c not in [d for q in before for d in q["comments"]]]
         assert len(new) == 1 and new[0]["post_id"] in ids(before)
-        assert new[0]["comment_id"] not in pool.comments
+        assert new[0]["comment_id"] not in {c["comment_id"] for c in pool.comments}
     elif name == "drop_comment":
         assert nc(after) == nc(before) - 1
     elif name == "counts":
@@ -115,6 +118,8 @@ def test_each_edit_changes_only_its_feed(name):
             sum(p["num_likes"] + p["num_shares"] for p in before) + 1
     elif name.endswith("swap_post"):
         assert len(after) == len(before) and len(set(ids(after)) - set(ids(before))) == 1
+        if name.startswith("hist_"):
+            assert 1 in ids(after)   # the post the agent acted on stays
     elif name == "reorder":
         assert sorted(ids(after)) == sorted(ids(before)) and ids(after) != ids(before)
     elif name == "other_feed":
@@ -130,6 +135,18 @@ def test_edits_that_cannot_apply_return_none():
     one = [m[0], m[-1]]
     assert ps.make_variant(one, "hist_add_comment", random.Random(0), pool, (9, 9)) is None   # no history feed
     assert ps.make_variant(one, "reorder", random.Random(0), pool, (9, 9)) is None   # one post
+    assert ps.make_variant(m, "hist_swap_post", random.Random(0), pool, (9, 9)) is None   # only the acted-on post
+
+
+def test_history_edit_falls_back_to_the_next_history_feed():
+    _, pool = _pool()
+    m = messages([post(1, "a")], [post(2, "b")])     # oldest feed: only post 1, which the agent liked
+    m[4:4] = [{"role": "user", "content": feed([post(8, "h"), post(9, "i")])},
+              {"role": "assistant", "content": "", "tool_calls": [
+                  {"id": "y", "type": "function", "function": {"name": "do_nothing", "arguments": "{}"}}]},
+              {"role": "tool", "content": "{'success': True}"}]
+    out = ps.make_variant(m, "hist_swap_post", random.Random(0), pool, (9, 9))
+    assert [i for i, (x, y) in enumerate(zip(m, out)) if x != y] == [4]
 
 
 # ---------------------------------------------------------------- responses
@@ -137,10 +154,9 @@ def test_edits_that_cannot_apply_return_none():
 def test_actions_name_dist_and_tv():
     r = response("create_comment", 7, {"create": 0.6, "quote": 0.3, "like": 0.1})
     assert ps.actions(r) == [("create_comment", 7)]
-    d, mass, chosen = ps.name_dist(r)
-    assert chosen == "create" and mass == pytest.approx(1.0)
+    d = ps.name_dist(r)
     assert d == pytest.approx({"create": 0.6, "quote": 0.3, "like": 0.1})
-    q = ps.name_dist(response("like_post", 7, {"like": 0.7, "create": 0.3}))[0]
+    q = ps.name_dist(response("like_post", 7, {"like": 0.7, "create": 0.3}))
     assert ps.tv(d, d) == 0 and ps.tv(d, q) == pytest.approx(0.5 * (0.3 + 0.3 + 0.6))
     text = {"choices": [{"message": {"role": "assistant", "content": "hi"}, "logprobs": None}]}
     assert ps.actions(text) == [("text", None)] and ps.name_dist(text) is None
@@ -151,7 +167,7 @@ def test_actions_name_dist_and_tv():
 def test_bootstrap_interval_contains_estimate():
     est, lo, hi = ps.bootstrap([1.0] * 8 + [0.0] * 2)
     assert est == 0.8 and lo <= est <= hi
-    assert ps.bootstrap([None, None]) == (None, None, None)
+    assert ps.bootstrap([None, None]) is None
 
 
 # ---------------------------------------------------------------- end to end
@@ -210,7 +226,7 @@ def run_cli(*args):
 def test_pairs_run_report_end_to_end(tmp_path):
     block = write_block(tmp_path)
     out = run_cli("pairs", block, "--json", tmp_path / "pairs.json")
-    assert "same seed in 18 (crn)" in out
+    assert "same seed in 18" in out and "not all crn" not in out
     summ = json.load(open(tmp_path / "pairs.json"))["summary"]
     assert summ["identical prompt"]["n"] == 9 and summ["identical prompt"]["tv"][0] == 0.0
     assert summ["current | feed: post in one branch only (rumour)"]["n"] == 9
