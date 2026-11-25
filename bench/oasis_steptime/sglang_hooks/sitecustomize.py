@@ -296,6 +296,134 @@ if _DIR:
         cls.add_one_req = add_one_req
         _loaded("PrefillAdder.add_one_req")
 
+    def _patch_hicache(mod):
+        """Per-second HiCache traffic (kind "hicache" in kv_<pid>.jsonl; 2026-11-25, systems figures).
+        HiRadixCache overrides evict, so the RadixCache.evict record above never sees it. Counts, in
+        tokens: backed up device -> host (write_backup, the write-through copies), demoted (device
+        copy dropped, host copy kept), dropped (no host copy: must be recomputed), host-evicted
+        (host copy freed), loaded back host -> device by the stock path (load_s: time inside load_back,
+        i.e. allocation and enqueue; the copy runs on its own stream; mw_prefetch.py logs its own loads),
+        and the device and host pool state when the record is written. A record covers the events
+        between m_first and m_last (monotonic); it is written at the first event at least 1 s after
+        the previous record, so an idle gap never smears counts across it."""
+        cls = getattr(mod, "HiRadixCache", None)
+        if cls is None:
+            return
+        st = {"agg": None, "t": 0.0}
+
+        def agg():
+            if st["agg"] is None:
+                st["agg"] = {"backup_calls": 0, "backup_tokens": 0, "backup_failed": 0,
+                             "demoted_tokens": 0, "dropped_tokens": 0, "host_evict_calls": 0,
+                             "host_evicted_tokens": 0, "load_calls": 0, "load_tokens": 0,
+                             "load_s": 0.0, "load_skipped": 0, "evict_calls": 0, "evict_s": 0.0}
+            return st["agg"]
+
+        def tick(tree):
+            g = st["agg"]
+            if g is not None:   # events can sit in the aggregate through an idle gap: keep their span
+                m = time.monotonic()
+                g.setdefault("m_first", m)
+                g["m_last"] = m
+            now = time.time()
+            if st["agg"] is None or now - st["t"] < 1.0:
+                return
+            st["t"] = now
+            host = {}
+            try:
+                hp = tree.cache_controller.mem_pool_host
+                host = {"size": int(hp.size), "free": int(hp.available_size())}
+            except Exception:  # noqa: BLE001
+                pass
+            rec, st["agg"] = st["agg"], None
+            rec["load_s"] = round(rec["load_s"], 6)
+            rec["evict_s"] = round(rec["evict_s"], 6)
+            _kv_write({"kind": "hicache", **rec, "pool": _pool(tree),
+                       "host_pool": host})
+
+        def wrap(name, fn):
+            orig = getattr(cls, name, None)
+            if orig is None:
+                return
+            def w(self, *a, **kw):
+                return fn(orig, self, *a, **kw)
+            setattr(cls, name, w)
+            _loaded(f"HiRadixCache.{name} (mw hicache counters)")
+
+        def write_backup(orig, self, node, *a, **kw):
+            n = orig(self, node, *a, **kw)
+            try:
+                g = agg()
+                g["backup_calls"] += 1
+                g["backup_tokens"] += int(n or 0)
+                g["backup_failed"] += 0 if n else 1
+                tick(self)
+            except Exception:  # noqa: BLE001
+                pass
+            return n
+
+        def counted(key):
+            def f(orig, self, *a, **kw):
+                n = orig(self, *a, **kw)
+                try:
+                    agg()[key] += int(n or 0)
+                except Exception:  # noqa: BLE001
+                    pass
+                return n
+            return f
+
+        def evict_host(orig, self, num_tokens, *a, **kw):
+            try:
+                hp = self.cache_controller.mem_pool_host
+                f0 = hp.available_size()
+            except Exception:  # noqa: BLE001
+                hp = None
+            out = orig(self, num_tokens, *a, **kw)
+            try:
+                g = agg()
+                g["host_evict_calls"] += 1
+                if hp is not None:
+                    g["host_evicted_tokens"] += int(hp.available_size() - f0)
+                tick(self)
+            except Exception:  # noqa: BLE001
+                pass
+            return out
+
+        def load_back(orig, self, *a, **kw):
+            t = time.perf_counter()
+            out = orig(self, *a, **kw)
+            try:
+                g = agg()
+                g["load_calls"] += 1
+                if out is None:
+                    g["load_skipped"] += 1
+                else:
+                    g["load_tokens"] += len(out)
+                    g["load_s"] += time.perf_counter() - t
+                tick(self)
+            except Exception:  # noqa: BLE001
+                pass
+            return out
+
+        def evict(orig, self, *a, **kw):
+            t = time.perf_counter()
+            out = orig(self, *a, **kw)
+            try:
+                g = agg()
+                g["evict_calls"] += 1
+                g["evict_s"] += time.perf_counter() - t
+                tick(self)
+            except Exception:  # noqa: BLE001
+                pass
+            return out
+
+        wrap("write_backup", write_backup)
+        wrap("_evict_backuped", counted("demoted_tokens"))
+        wrap("_evict_regular", counted("dropped_tokens"))
+        wrap("evict_host", evict_host)
+        wrap("load_back", load_back)
+        wrap("evict", evict)
+
     def _patch_schedule_policy(mod):
         _patch_policy(mod)
         _patch_admit(mod)
@@ -315,7 +443,14 @@ if _DIR:
                 "sglang.srt.managers.schedule_policy": _patch_schedule_policy,
                 "sglang.srt.observability.req_time_stats": _patch_time_stats,
                 "sglang.srt.mem_cache.radix_cache": _patch_evict,
-                "sglang.srt.managers.schedule_batch": _patch_retract}
+                "sglang.srt.managers.schedule_batch": _patch_retract,
+                "sglang.srt.mem_cache.hiradix_cache": _patch_hicache}
+
+    def _chain(first, second):
+        def patch(mod):
+            first(mod)
+            second(mod)
+        return patch
 
     if os.environ.get("MW_SGL_PREFETCH") or os.environ.get("MW_SGL_EVICT"):
         def _prefetch_patch(name):
@@ -325,14 +460,10 @@ if _DIR:
             return patch
         _PATCHES.update({
             "sglang.srt.managers.scheduler": _prefetch_patch("patch_scheduler"),
-            "sglang.srt.mem_cache.hiradix_cache": _prefetch_patch("patch_hiradix"),
+            "sglang.srt.mem_cache.hiradix_cache": _chain(_PATCHES["sglang.srt.mem_cache.hiradix_cache"],
+                                                         _prefetch_patch("patch_hiradix")),
             "sglang.srt.entrypoints.http_server": _prefetch_patch("patch_http_server")})
     if os.environ.get("MW_SGL_EVICT"):
-        def _chain(first, second):
-            def patch(mod):
-                first(mod)
-                second(mod)
-            return patch
         _PATCHES["sglang.srt.mem_cache.radix_cache"] = _chain(
             _PATCHES["sglang.srt.mem_cache.radix_cache"], _prefetch_patch("patch_radix"))
 
