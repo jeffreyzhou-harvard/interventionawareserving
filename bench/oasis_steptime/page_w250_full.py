@@ -78,40 +78,41 @@ def main():
         gl = list(g.values())
         top10 = RF["rumour_top"]["numbers"]["top10"]
         trows = "".join(
-            f"<tr><td>{t['rank']}</td><td>agent {t['seed_agent']}</td><td>{'core' if t['core'] else 'regular'}</td>"
+            f"<tr><td>{int(t['rank'])}</td><td>agent {t['seed_agent']}</td>"
             f"<td>{t['followers']}</td><td>{t['exposed']}</td><td>{t['engaged']}</td><td>{t['reposts_quotes']}</td>"
             f"<td>{'' if t['step_10pct'] in (None, 'nan') or t['step_10pct'] != t['step_10pct'] else int(t['step_10pct'])}</td></tr>"
             for t in top10)
         rfigs = []
-        rtitles = {"rumour_curves": "R1. Diffusion in every branch", "rumour_followers": "R2. Reach vs the seeder's followers",
-                   "rumour_hub": "R3. One repost splits the outcomes", "rumour_top": "R4. The 20 fastest-spreading seeders"}
+        rtitles = {"rumour_curves": "R1. Diffusion: 36 core seeders vs the regular control", "rumour_followers": "R2. Reach vs the core seeder's followers",
+                   "rumour_hub": "R3. Agent 22's early repost", "rumour_top": "R4. All 36 core seeders ranked"}
         for name in ["rumour_curves", "rumour_followers", "rumour_hub", "rumour_top"]:
             f = RF[name]
             rfigs.append(f"""<h2 id="{name}">{rtitles[name]}</h2>
 <figure><a href="{name}.png"><img src="{name}.png" alt="{html.escape(rtitles[name])}" loading="lazy"></a>
 <figcaption>{html.escape(f['caption'])} <span class="dl">(<a href="{name}.svg">SVG</a>, <a href="{name}.png">PNG</a>)</span></figcaption></figure>""")
         best = top10[0]
-        rumour_html = f"""<h1 id="rumour" style="margin-top:48px">What the run found: which seeder spread the rumour fastest</h1>
-<p class="sub">Each of the 250 seeded branches starts from the same world at step 6. One agent posts the same water-contamination rumour; the branches then run steps 7–16. Exposure counts agents whose feed showed the seed post or a repost or quote of it. Engagement counts agents who liked, commented on, reposted or quoted it, or followed the seeder.</p>
+        cs, C = S, S["control"]
+        rumour_html = f"""<h1 id="rumour" style="margin-top:48px">What the run found: which core user spread the rumour fastest</h1>
+<p class="sub">Each seeded branch starts from the same world at step 6. One agent posts the same water-contamination rumour; the branches then run steps 7–16. Exposure counts agents whose feed showed the seed post or a repost or quote of it. Engagement counts agents who liked, commented on, reposted or quoted it, or followed the poster.</p>
+<p class="sub"><b>What is compared.</b> The 36 core users as seeders, against one regular user as a control: agent {S['control_agent']}, the lowest-id regular user, chosen by rule before looking at outcomes. Regular users are not compared with each other. In this follow graph they have no followers, and their reach turned out to hinge on one sampled decision by another agent (see below).</p>
 <ul>
-<li><b>Every seeded rumour spread, but slowly.</b> By step 16 the median branch reached {S['median_exposed_pct_final']}% of the 250 agents and the widest {S['max_exposed_pct']}%. {S['branches_reaching_10pct']} branches passed 10%, and only {S['branches_reaching_25pct']} passed 25%. Growth is close to linear rather than a cascade. Reposts are few (a median of 1 per branch), but the first one matters a lot (R3).</li>
-<li><b>Fastest: agent {best['seed_agent']}</b>, a core user with {best['followers']} followers. Its rumour reached {best['exposed']} agents ({100*best['exposed']/250:.1f}%), with {best['engaged']} engaging and {best['reposts_quotes']} reposts or quotes; 10% by step {int(best['step_10pct'])}, 25% by step {int(best['step_25pct'])}. Next: agent {top10[1]['seed_agent']} ({top10[1]['exposed']}) and agent {top10[2]['seed_agent']} ({top10[2]['exposed']}). The top 20 are all core users.</li>
-<li><b>Core users spread it further.</b> Median reach {S['core_median_exposed_pct']}% when one of the 36 core users posts it vs {S['regular_median_exposed_pct']}% for a regular user (engagement {S['core_median_engaged_pct']}% vs {S['regular_median_engaged_pct']}%). Among core users, follower count predicts reach only weakly (Spearman {S['spearman_followers_exposed_core_only']}).</li>
-<li><b>One repost by core user {hub['hub_agent']} at step {hub['hub_step']} decides most outcomes.</b> It happened in {hub['branches_hub_reposted']} of 250 branches. Regular seeders split into two tight groups: {gl[0]['median_exposed_pct']}% reach without that repost ({gl[0]['n']} branches) and {gl[1]['median_exposed_pct']}% with it ({gl[1]['n']} branches). For regular seeders this is not about the seeder. The post has the same id in every regular branch, and the recommender shows it to the same two agents at step 7 (22 and 199). Agent 22's prompt differs between branches only in the author's id number, and its sampling seed is the same. It always comments, and reposts in 150 of 214 branches. The two outcome groups are one sampled decision flipping on that number.</li>
-<li><b>Why regular users have no followers.</b> The follow graph copies the OASIS paper's misinformation setup (App. E.2): regular users follow the core users who share an interest topic, and the paper describes no other follows. We read that as none, so the 214 regular users have no followers and the 36 core users hold all 1,073 follow edges. A regular user's post reaches others only through the recommender's random slots, comments, or a core user's repost. So the core vs regular gap is partly built into the graph, and a less arbitrary graph is planned.</li>
-<li><b>Engagement is mostly comments.</b> Summed over branches: {S['engaged_by_kind_total'].get('create_comment', 0):,} agents commented, {S['engaged_by_kind_total'].get('like_post', 0):,} liked and {S['engaged_by_kind_total'].get('repost', 0):,} reposted. {S['mentions_total']:,} posts and comments mention the rumour's keywords.</li>
+<li><b>Fastest: agent {best['seed_agent']}</b> ({best['followers']} followers). Its rumour reached {best['exposed']} of 250 agents ({100*best['exposed']/250:.1f}%), with {best['engaged']} engaging and {best['reposts_quotes']} reposts or quotes; 10% by step {int(best['step_10pct'])}, 25% by step {int(best['step_25pct'])}. Next: agent {top10[1]['seed_agent']} ({top10[1]['exposed']}) and agent {top10[2]['seed_agent']} ({top10[2]['exposed']}). Slowest: agent 11 (27).</li>
+<li><b>Every core seeder beat the control.</b> Median core reach was {S['core_median_exposed_pct']}% (range {S['core_min_exposed_pct']}–{S['core_max_exposed_pct']}%), against {C['exposed_pct']}% ({C['exposed']} agents) for the control: {S['core_ratio_vs_control_median']}× at the median. Engagement: {S['core_median_engaged_pct']}% vs {C['engaged_pct']}%. All {S['core_reaching_10pct']} core seeders passed 10% by step 16; only {S['core_reaching_25pct']} passed 25%.</li>
+<li><b>Spread is slow and mostly linear.</b> Reposts are few (median {S['core_median_reposts']:.0f} per branch), so the seed post's own audience carries most of the reach. Engagement is mostly comments: {S['core_engaged_by_kind_total'].get('create_comment', 0)} commenting agents vs {S['core_engaged_by_kind_total'].get('like_post', 0)} liking and {S['core_engaged_by_kind_total'].get('repost', 0)} reposting, summed over core branches.</li>
+<li><b>Follower count explains only part of it.</b> Spearman {S['spearman_followers_exposed']} with reach and {S['spearman_followers_engaged']} with engagement across the 36 core seeders ({S['followers_range'][0]}–{S['followers_range'][1]} followers). Agent 23 is second with only 25 followers; agent 30 has the most (43) and is fourth.</li>
+<li><b>One early repost matters here too.</b> Core user {hub['hub_agent']} reposted the rumour at step {hub['hub_step']} in {gl[0]['n']} of the 35 other core branches; those reached a median {gl[0]['median_exposed_pct']}% against {gl[1]['median_exposed_pct']}% for the {gl[1]['n']} where it didn't. In the regular branches this decision was shown to flip on nothing but the author's id number, so part of the gaps between core seeders is likely sampling luck rather than the seeder.</li>
 </ul>
 {''.join(rfigs)}
-<h2>Top 10 seeders</h2>
-<div class="scroll"><table><thead><tr><th>rank</th><th>seed agent</th><th>type</th><th>followers</th><th>saw it</th><th>engaged</th><th>reposts / quotes</th><th>step reaching 10%</th></tr></thead><tbody>{trows}</tbody></table></div>
-<p class="sub">All 250 branches: <a href="rumour_branches.csv">rumour_branches.csv</a>; numbers and captions: <a href="rumour.json">rumour.json</a>.</p>
-<p class="sub">Limits: the follow graph above. One run per seeder. Sampling uses temperature 0.7 with seeds fixed per call, and agents are activated by a seeded draw that is the same in every branch. So differences of a few agents between core seeders may not hold up across repeats. The model is Qwen3-4B, not the OASIS paper's Llama-3-8B, and the world is a 250-agent scaled-down version of the paper's.</p>
+<h2>Top 10 core seeders</h2>
+<div class="scroll"><table><thead><tr><th>rank</th><th>seed agent</th><th>followers</th><th>saw it</th><th>engaged</th><th>reposts / quotes</th><th>step reaching 10%</th></tr></thead><tbody>{trows}</tbody></table></div>
+<p class="sub">Control: agent {S['control_agent']}, {C['exposed']} saw it, {C['engaged']} engaged, {C['reposts_quotes']} reposts. All 37 compared branches: <a href="rumour_branches.csv">rumour_branches.csv</a>; numbers and captions: <a href="rumour.json">rumour.json</a>.</p>
+<p class="sub">Limits. The follow graph copies the OASIS paper's misinformation setup (App. E.2): regular users follow the core users who share an interest topic, and the paper describes no other follows. We read that as none, so regular users have no followers. There is one run per seeder: sampling uses temperature 0.7 with seeds fixed per call, and agents are activated by a seeded draw that is the same in every branch, so differences of a few agents between core seeders may not hold up across repeats. The model is Qwen3-4B, not the paper's Llama-3-8B, in a 250-agent scaled-down world.</p>
 """
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Branching Simulation Serving</title><style>{CSS}</style></head><body>
 <p class="sub"><a href="../">← Michelle Liu</a></p>
 <h1>Serving a branching LLM-agent simulation: 251 counterfactual branches on 4 × A100</h1>
-<p class="sub">Two parts: <a href="#fig1_workload">serving results</a> and <a href="#rumour">what the simulation found</a> (which seeder spread the rumour fastest).</p>
+<p class="sub">Two parts: <a href="#fig1_workload">serving results</a> and <a href="#rumour">what the simulation found</a> (which core user spread the rumour fastest).</p>
 <p class="sub">Baseline run for a systems study of intervention-aware LLM serving. Branches run one at a time per GPU, with the prefix cache flushed before each. Run of 2026-11-25 (Slurm job 63508559).</p>
 <div class="tiles">{''.join(f'<div class="tile"><b>{v}</b><span>{html.escape(t)}</span></div>' for v, t in tiles)}</div>
 
