@@ -68,10 +68,49 @@ def main():
         f"<tr><td>{s}</td><td>{v['achieved']}</td><td>{v['host']}</td><td>{v['within']}</td><td>{v['ctrl']}</td>"
         f"<td>{v['other']}</td><td>{n4['mean_queue_s'][s]}</td><td>{n4['mean_prefill_s'][s]}</td>"
         f"<td>{n4['mean_decode_s'][s]}</td></tr>" for s, v in n5["by_step"].items())
+    rumour_html = ""
+    rj = os.path.join(a.figures, "rumour.json")
+    if os.path.exists(rj):
+        R = json.load(open(rj))
+        S, RF = R["summary"], {f["name"]: f for f in R["figures"]}
+        hub = S["hub"]
+        g = hub["groups"]
+        gl = list(g.values())
+        top10 = RF["rumour_top"]["numbers"]["top10"]
+        trows = "".join(
+            f"<tr><td>{t['rank']}</td><td>agent {t['seed_agent']}</td><td>{'core' if t['core'] else 'regular'}</td>"
+            f"<td>{t['followers']}</td><td>{t['exposed']}</td><td>{t['engaged']}</td><td>{t['reposts_quotes']}</td>"
+            f"<td>{'' if t['step_10pct'] in (None, 'nan') or t['step_10pct'] != t['step_10pct'] else int(t['step_10pct'])}</td></tr>"
+            for t in top10)
+        rfigs = []
+        rtitles = {"rumour_curves": "R1. Diffusion in every branch", "rumour_followers": "R2. Reach vs the seeder's followers",
+                   "rumour_hub": "R3. One repost splits the outcomes", "rumour_top": "R4. The 20 fastest-spreading seeders"}
+        for name in ["rumour_curves", "rumour_followers", "rumour_hub", "rumour_top"]:
+            f = RF[name]
+            rfigs.append(f"""<h2 id="{name}">{rtitles[name]}</h2>
+<figure><a href="{name}.png"><img src="{name}.png" alt="{html.escape(rtitles[name])}" loading="lazy"></a>
+<figcaption>{html.escape(f['caption'])} <span class="dl">(<a href="{name}.svg">SVG</a>, <a href="{name}.png">PNG</a>)</span></figcaption></figure>""")
+        best = top10[0]
+        rumour_html = f"""<h1 id="rumour" style="margin-top:48px">What the run found: which seeder spread the rumour fastest</h1>
+<p class="sub">Each of the 250 seeded branches starts from the same world at step 6. One agent posts the same water-contamination rumour; the branches then run steps 7–16. Exposure counts agents whose feed showed the seed post or a repost or quote of it. Engagement counts agents who liked, commented on, reposted or quoted it, or followed the seeder.</p>
+<ul>
+<li><b>Every seeded rumour spread, but slowly.</b> By step 16 the median branch reached {S['median_exposed_pct_final']}% of the 250 agents and the widest {S['max_exposed_pct']}%. {S['branches_reaching_10pct']} branches passed 10%, and only {S['branches_reaching_25pct']} passed 25%. Growth is close to linear rather than a cascade. Reposts are few (a median of 1 per branch), but the first one matters a lot (R3).</li>
+<li><b>Fastest: agent {best['seed_agent']}</b>, a core user with {best['followers']} followers. Its rumour reached {best['exposed']} agents ({100*best['exposed']/250:.1f}%), with {best['engaged']} engaging and {best['reposts_quotes']} reposts or quotes; 10% by step {int(best['step_10pct'])}, 25% by step {int(best['step_25pct'])}. Next: agent {top10[1]['seed_agent']} ({top10[1]['exposed']}) and agent {top10[2]['seed_agent']} ({top10[2]['exposed']}). The top 20 are all core users.</li>
+<li><b>Core users spread it further.</b> Median reach {S['core_median_exposed_pct']}% when one of the 36 core users posts it vs {S['regular_median_exposed_pct']}% for a regular user (engagement {S['core_median_engaged_pct']}% vs {S['regular_median_engaged_pct']}%). Among core users, follower count predicts reach only weakly (Spearman {S['spearman_followers_exposed_core_only']}).</li>
+<li><b>One repost by core user {hub['hub_agent']} at step {hub['hub_step']} decides most outcomes.</b> It happened in {hub['branches_hub_reposted']} of 250 branches. Regular seeders split into two tight groups: {gl[0]['median_exposed_pct']}% reach without that repost ({gl[0]['n']} branches) and {gl[1]['median_exposed_pct']}% with it ({gl[1]['n']} branches). For a regular seeder, whether this one hub passes it on matters more than anything about the seeder.</li>
+<li><b>Engagement is mostly comments.</b> Summed over branches: {S['engaged_by_kind_total'].get('create_comment', 0):,} agents commented, {S['engaged_by_kind_total'].get('like_post', 0):,} liked and {S['engaged_by_kind_total'].get('repost', 0):,} reposted. {S['mentions_total']:,} posts and comments mention the rumour's keywords.</li>
+</ul>
+{''.join(rfigs)}
+<h2>Top 10 seeders</h2>
+<div class="scroll"><table><thead><tr><th>rank</th><th>seed agent</th><th>type</th><th>followers</th><th>saw it</th><th>engaged</th><th>reposts / quotes</th><th>step reaching 10%</th></tr></thead><tbody>{trows}</tbody></table></div>
+<p class="sub">All 250 branches: <a href="rumour_branches.csv">rumour_branches.csv</a>; numbers and captions: <a href="rumour.json">rumour.json</a>.</p>
+<p class="sub">Limits: one run per seeder. Sampling uses temperature 0.7 with seeds fixed per call, and agents are activated by a seeded draw that is the same in every branch. So differences of a few agents between core seeders may not hold up across repeats. The model is Qwen3-4B, not the OASIS paper's Llama-3-8B, and the world is a 250-agent scaled-down version of the paper's.</p>
+"""
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Branching Simulation Serving</title><style>{CSS}</style></head><body>
 <p class="sub"><a href="../">← Michelle Liu</a></p>
 <h1>Serving a branching LLM-agent simulation: 251 counterfactual branches on 4 × A100</h1>
+<p class="sub">Two parts: <a href="#fig1_workload">serving results</a> and <a href="#rumour">what the simulation found</a> (which seeder spread the rumour fastest).</p>
 <p class="sub">Baseline run for a systems study of intervention-aware LLM serving. Branches run one at a time per GPU, with the prefix cache flushed before each. Run of 2026-11-25 (Slurm job 63508559).</p>
 <div class="tiles">{''.join(f'<div class="tile"><b>{v}</b><span>{html.escape(t)}</span></div>' for v, t in tiles)}</div>
 
@@ -89,7 +128,8 @@ def main():
 <div class="scroll"><table><thead><tr><th>step</th><th>achieved hit %</th><th>from host tier %</th><th>within-branch prefix %</th><th>prefix shared with control %</th><th>prefix shared with best other branch %</th><th>queued s</th><th>prefill s</th><th>decode s</th></tr></thead><tbody>{rows}</tbody></table></div>
 <p class="sub">Percentages are shares of all prompt tokens at that step. Times are means per request. Download: <a href="per_step.csv">per_step.csv</a>, <a href="branches.csv">branches.csv</a> (one row per branch), <a href="figures.json">figures.json</a> (every number and caption).</p>
 
-<h2>Caveats</h2>
+{rumour_html}
+<h2>Caveats (serving results)</h2>
 <ul>
 <li>Extra GPU and node telemetry (DCGM counters, 1-s PCIe, per-core CPU) was attached 2.1 h into the 5.7 h job, so figures 6 and 7 cover only the last 3.6 h. That monitor ran as one extra process on core 0. Branches took 327.7 s on average before it attached (93 branches) and 325.5 s after (155 branches).</li>
 <li>The MIG and A100 runs are separate jobs on different nodes, though they use the same code, server flags and branches.</li>
