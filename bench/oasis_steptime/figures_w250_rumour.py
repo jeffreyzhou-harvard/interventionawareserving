@@ -201,9 +201,12 @@ def main():
          f"Reach is decided mostly by whether core user {hub} reposts the rumour at step {hub_step}, the first "
          f"step after it is posted. That happened in {int(d.hub_reposted.sum())} of {len(d)} branches. Among "
          "regular seeders (no followers), the branches split into two tight groups: 12-14 agents reached without "
-         f"that repost, and 31-35 with it. Agent {hub} is active at step {hub_step} in every branch (seeded "
-         "activation); whether it reposts depends on whether the rumour is in its feed and on what it writes. "
-         "Lines: median; bands: min-max over the branches in each group.", numbers["hub"])
+         f"that repost, and 31-35 with it. In every regular branch the post has the same id and is shown at step "
+         f"{hub_step} to the same two agents ({hub} and 199) by the recommender's random slots. Agent {hub}'s prompt "
+         "differs between branches only in the post's author id, and its sampling seed is the same; it always "
+         "comments, and reposts in 150 of 214. So the split reflects one sampled decision that flips on the "
+         "author's id number, not anything about the seeder. Lines: median; bands: min-max over the branches in "
+         "each group.", numbers["hub"])
 
     summary = {"branches": int(len(d)), "exposed_total_mean": round(float(d.exposed.mean()), 1),
                "branches_reaching_10pct": int(d.step_10pct.notna().sum()),
