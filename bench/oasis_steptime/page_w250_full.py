@@ -27,10 +27,40 @@ ul{padding-left:20px}li{margin:3px 0}
 """
 
 
+def sched_section(sdir, out):
+    """Branch-scheduling section (docs/adaptive_scheduler.md), from figures_sched.py's figures.json."""
+    F = {f["name"]: f for f in json.load(open(os.path.join(sdir, "figures.json")))}
+    for f in os.listdir(sdir):
+        if f.endswith((".png", ".svg")):
+            shutil.copy(os.path.join(sdir, f), os.path.join(out, f))
+    pol = F["sched3_policy"]["numbers"]
+    titles = {"sched1_calibration": "S1. Calibration: simulated vs measured cache hit",
+              "sched2_time_model": "S2. Calibration: step-time model",
+              "sched3_policy": "S3. Makespan by group size",
+              "sched4_per_step": "S4. Why splitting groups does not help",
+              "sched5_cachesize": "S5. Cache size and request order"}
+    figs = "".join(f"""<h2 id="{n}">{t}</h2>
+<figure><a href="{n}.png"><img src="{n}.png" alt="{html.escape(t)}" loading="lazy"></a>
+<figcaption>{html.escape(F[n]['caption'])} <span class="dl">(<a href="{n}.svg">SVG</a>, <a href="{n}.png">PNG</a>)</span></figcaption></figure>"""
+                   for n, t in titles.items())
+    gain = 100 * (1 - pol["agent"]["63"] / pol["seq_flush"])
+    return f"""<h1 id="sched" style="margin-top:48px">Scheduling the branches together (simulated)</h1>
+<p class="sub">The run above wastes most of its reuse: 68% of prompt tokens had already been computed by another branch, but only 30% came from cache. How should one server order 63 branches' calls to recover that? Every branch's prompts are the same under any schedule (deterministic inference), so the recorded token stream of this run can be replayed through a cache simulator for any schedule. The simulator and a step-time model are calibrated on this run (S1, S2), then used to compare schedules (S3–S5). These are predictions; a GPU validation run comes next.</p>
+<ul>
+<li><b>Run every branch together and order requests by agent.</b> All 63 branches per GPU together, with the proxy releasing each step's calls agent by agent, are predicted at {pol['agent']['63']:.2f} h per GPU against {pol['seq_flush']:.2f} h for the schedule as run ({gain:.0f}% less), computing about half as many prompt tokens.</li>
+<li><b>Negative result: shrinking groups as the cache fills.</b> The scheduler first proposed splitting groups when their predicted working set outgrows the cache (63 branches early, down to 1 by the last step). It is slower than fixed groups of 16 ({pol['adaptive_dfs']:.2f} h). The working-set model was too pessimistic: calls for the same agent run back to back, so its shared prefix is reused while still resident, and splitting only gives up reuse at the late steps, where prompts are longest.</li>
+<li><b>Order is what protects a small cache.</b> If each branch sends its calls as one burst, large groups thrash in a small cache (at 63k tokens, all 63 together become slower than one at a time). Ordering by agent keeps them near 4.4 h at every cache size tested.</li>
+</ul>
+{figs}
+<p class="sub">Not modelled: KV held by in-flight requests, request retractions, decode-batching gains (the model gives concurrency none) and client CPU limits. Design and method: docs/adaptive_scheduler.md in the project repository.</p>
+"""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--figures", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--sched", help="figures_sched.py output dir: adds the branch-scheduling section")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     d = json.load(open(os.path.join(a.figures, "figures.json")))
@@ -68,6 +98,7 @@ def main():
         f"<tr><td>{s}</td><td>{v['achieved']}</td><td>{v['host']}</td><td>{v['within']}</td><td>{v['ctrl']}</td>"
         f"<td>{v['other']}</td><td>{n4['mean_queue_s'][s]}</td><td>{n4['mean_prefill_s'][s]}</td>"
         f"<td>{n4['mean_decode_s'][s]}</td></tr>" for s, v in n5["by_step"].items())
+    sched_html = sched_section(a.sched, a.out) if a.sched else ""
     rumour_html = ""
     rj = os.path.join(a.figures, "rumour.json")
     if os.path.exists(rj):
@@ -112,7 +143,7 @@ def main():
 <title>Branching Simulation Serving</title><style>{CSS}</style></head><body>
 <p class="sub"><a href="../">← Michelle Liu</a></p>
 <h1>Serving a branching LLM-agent simulation: 251 counterfactual branches on 4 × A100</h1>
-<p class="sub">Two parts: <a href="#fig1_workload">serving results</a> and <a href="#rumour">what the simulation found</a> (which core user spread the rumour fastest).</p>
+<p class="sub">Three parts: <a href="#fig1_workload">serving results</a>, <a href="#sched">scheduling the branches together</a> (simulated, calibrated on this run) and <a href="#rumour">what the simulation found</a> (which core user spread the rumour fastest).</p>
 <p class="sub">Baseline run for a systems study of intervention-aware LLM serving. Branches run one at a time per GPU, with the prefix cache flushed before each. Run of 2026-11-25 (Slurm job 63508559).</p>
 <div class="tiles">{''.join(f'<div class="tile"><b>{v}</b><span>{html.escape(t)}</span></div>' for v, t in tiles)}</div>
 
@@ -130,6 +161,7 @@ def main():
 <div class="scroll"><table><thead><tr><th>step</th><th>achieved hit %</th><th>from host tier %</th><th>within-branch prefix %</th><th>prefix shared with control %</th><th>prefix shared with best other branch %</th><th>queued s</th><th>prefill s</th><th>decode s</th></tr></thead><tbody>{rows}</tbody></table></div>
 <p class="sub">Percentages are shares of all prompt tokens at that step. Times are means per request. Download: <a href="per_step.csv">per_step.csv</a>, <a href="branches.csv">branches.csv</a> (one row per branch), <a href="figures.json">figures.json</a> (every number and caption).</p>
 
+{sched_html}
 {rumour_html}
 <h2>Caveats (serving results)</h2>
 <ul>
@@ -137,7 +169,7 @@ def main():
 <li>The MIG and A100 runs are separate jobs on different nodes, though they use the same code, server flags and branches.</li>
 <li>Cross-branch reuse is measured offline, as the longest common token prefix with other branches' prompts for the same agent and step. It is an upper bound on what running branches together could reuse, not a measured speed-up.</li>
 <li>{n4['aborted_requests']} of {h['llm_calls']:,} requests (0.35%) ended in an abort. 248 of these are one call, agent 147 at step 7, which aborted in 248 of the 251 branches. So the aborts are a property of that prompt, not of load.</li>
-<li>The concurrent counterpart of this run, which would test cross-branch reuse directly, has not been run yet.</li>
+<li>The concurrent counterpart of this run, which would test cross-branch reuse directly, has not been run yet. The scheduling section's numbers are predictions from a simulator calibrated on this run.</li>
 </ul>
 <p class="sub">Simulated agents and content only. No personal data. Figures and code: Michelle Liu.</p>
 </body></html>"""

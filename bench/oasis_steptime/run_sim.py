@@ -106,6 +106,9 @@ def parse_args():
     p.add_argument("--temperature", type=float, default=0.7)
     p.add_argument("--timeout", type=float, default=3600.0)
     p.add_argument("--start-gate", help="dir: write <sim>.ready once built, then wait for go")
+    p.add_argument("--step-gate", help="dir: before each LLM step s write <sim>.at.<s> and wait for <sim>.go.<s> "
+                   "(the adaptive scheduler releases branches step by step and parks the rest); after the last "
+                   "step write <sim>.at.<last+1>")
     p.add_argument("--local-dir",
                    help="node-local dir for the sim DB and DB snapshots, copied to --out at the end")
     p.add_argument("--out", required=True)
@@ -239,6 +242,26 @@ def checkpoint(env, root, step, extra):
         json.dump({"step": step, "path": final, "wall": time.time()}, f)
     os.replace(os.path.join(root, "latest.json.tmp"), os.path.join(root, "latest.json"))
     return round(time.monotonic() - t, 2)
+
+
+def mark(gate, name, **extra):
+    """Atomic marker file (rename), so a poller never sees a half-written one."""
+    tmp = os.path.join(gate, f".{name}.tmp")
+    with open(tmp, "w") as f:
+        f.write(json.dumps({"m": time.monotonic(), "wall": time.time(), **extra}))
+    os.replace(tmp, os.path.join(gate, name))
+
+
+async def step_gate(gate, sim, step, n_calls=None):
+    """Park at the boundary before `step` until the scheduler releases this sim for it. The marker carries the
+    number of LLM calls this sim will make in `step` (one per active agent), which the orchestrator passes to the
+    proxy so agent dispatch can release the step's calls once all of them are in."""
+    t = time.monotonic()
+    mark(gate, f"{sim}.at.{step}", n_calls=n_calls)
+    go = os.path.join(gate, f"{sim}.go.{step}")
+    while not os.path.exists(go):
+        await asyncio.sleep(0.02)
+    return {"m_at": round(t, 4), "wait_s": round(time.monotonic() - t, 4)}
 
 
 async def main(a):
@@ -399,6 +422,7 @@ async def main(a):
                 "warmup_sim": (snap_meta or {}).get("warmup_sim", a.sim if a.mode == "warmup" else None)}
     key_sim = (snap_meta or {}).get("warmup_sim") if a.mode == "branch" else None
     manual = a.mode != "continue"
+    gate_log = []
     for step in ([first] if manual else []) + llm_steps:
         nxt = step + 1
         if a.prefetch_hints and nxt in llm_steps:
@@ -410,6 +434,9 @@ async def main(a):
                        if a.activation < 1 or a.core_agents > 0 else None)
             tele.send_prefetch_hint(nxt, sched[nxt], key_sim if step == first and manual else None,
                                     horizon)
+        if a.step_gate and not (step == first and manual):
+            gate_wait = await step_gate(a.step_gate, a.sim, step, len(sched[step]))
+            gate_log.append({"step": step, **gate_wait})
         if step == first and manual:
             actions = {} if seed_k < 0 else {env.agent_graph.get_agent(seed_k): [ManualAction(
                 action_type=ActionType.CREATE_POST, action_args={"content": t})
@@ -426,6 +453,11 @@ async def main(a):
                 **ck_extra, "stable_ids_state": stable.state() if stable else None})
         print(json.dumps({"sim": a.sim, "step": step, "step_s": round(r["m_end"] - r["m_start"], 2),
                           "checkpoint_s": ck_s}), flush=True)
+    if a.step_gate:
+        mark(a.step_gate, f"{a.sim}.at.{llm_steps[-1] + 1}")
+        meta["step_gate"] = gate_log
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=1)
     await tele.drain()
     lag.cancel()
     if stable:

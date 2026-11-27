@@ -1,0 +1,43 @@
+{
+ "model": "dur = a + b*computed + c*cached + d*max_completion",
+ "source": [
+  "/home/michellelxliu/ias-sched-evict/outputs/w250_full_seq/analysis_full/calls.csv",
+  "/home/michellelxliu/ias-sched-evict/outputs/w250_full_seq/analysis_full/steps.csv"
+ ],
+ "a": 0.0,
+ "b_computed": 0.0001413255538744335,
+ "c_cached": 7.638550842888971e-05,
+ "d_maxcomp": 0.002295153634473818,
+ "in_sample": {
+  "r2": 0.9829468767642643,
+  "mape_pct": 4.44715654643137,
+  "total_err_pct": 0.560104388526427,
+  "steps": 2510
+ },
+ "leave_one_shard_out": {
+  "s0": {
+   "r2": 0.981727697986856,
+   "mape_pct": 4.461728654694685,
+   "total_err_pct": 0.38221120971082445,
+   "steps": 630
+  },
+  "s1": {
+   "r2": 0.9835145428144122,
+   "mape_pct": 4.54568842129443,
+   "total_err_pct": 1.1617116074775722,
+   "steps": 630
+  },
+  "s2": {
+   "r2": 0.9826182681309552,
+   "mape_pct": 4.498122660305719,
+   "total_err_pct": 0.30803536186563696,
+   "steps": 630
+  },
+  "s3": {
+   "r2": 0.9836726119318157,
+   "mape_pct": 4.300141053264646,
+   "total_err_pct": 0.38998407768091936,
+   "steps": 620
+  }
+ }
+}

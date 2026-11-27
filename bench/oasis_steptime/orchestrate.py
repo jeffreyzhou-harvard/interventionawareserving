@@ -64,6 +64,8 @@ def branch_steps(item, plan):
         return len(item["branches"]) * item.get("steps", plan["steps"])
     if item["do"] == "rounds":
         return len(item["branches"]) * rounds_max_steps(item, plan)
+    if item["do"] == "adaptive":
+        return len(item["branches"]) * item.get("steps", plan["steps"])
     return 0
 
 
@@ -557,6 +559,211 @@ class Runner:
         return {"segments": len(segs), "stopped": stop, "fork_step": fork, "last_step": last,
                 "ok": all(s["ok"] for s in segs)}
 
+    # ---- adaptive branch scheduler (adaptive_sched.py; docs/adaptive_scheduler.md) ----
+    def pool_tokens(self, server, item):
+        """The server's GPU KV pool in tokens (SGLang max_total_num_tokens), else the item's pool_tokens."""
+        st, body = http("GET", server + "/get_server_info")
+        if st == 200:
+            def find(x):
+                if isinstance(x, dict):
+                    if isinstance(x.get("max_total_num_tokens"), (int, float)):
+                        return int(x["max_total_num_tokens"])
+                    for v in x.values():
+                        r = find(v)
+                        if r:
+                            return r
+                if isinstance(x, list):
+                    for v in x:
+                        r = find(v)
+                        if r:
+                            return r
+                return None
+            try:
+                got = find(json.loads(body))
+                if got:
+                    return got, "server"
+            except ValueError:
+                pass
+        return int(item["pool_tokens"]), "plan"
+
+    def run_adaptive(self, item, block, bdir, proxy, server, cpus):
+        """Run item["branches"] of a world from its snapshot under a branch schedule (docs/adaptive_scheduler.md).
+
+        Every branch is one client process for the whole run, started together with --step-gate; a client parks
+        at each step boundary until the executor releases it, so a branch waiting for its turn keeps its state
+        in memory (no checkpoint/restart). Group sizes per step come from item["groups"]:
+          "all"              every branch runs every step together (the policy the trace replay favours)
+          {"fixed": K}       groups of K, run one after another for the whole horizon
+          "capacity"         the capacity split tree (adaptive_sched.group_sizes from item["profile"] and the
+                             server's KV pool), walked depth-first (order "dfs") or level by level ("bfs")
+        Within a group, step s+1 is released when all its branches finished step s (lockstep). item["dispatch"]
+        ("agent" | "fcfs") sets the proxy's dispatch order for the item. The cache is flushed once, first.
+        Guard (item["guard"], default on): when the server retracts requests during a group-step (KV exhausted
+        mid-decode), the remaining steps' profile is scaled by `backoff` and the group re-planned, so groups
+        only shrink; with "all"/"fixed" the guard switches to the capacity rule from that point."""
+        import adaptive_sched as AS
+        m_item0 = mono()  # client_ready_s is measured from here (was from the orchestrator's start)
+        rep = item.get("repeat", 0)
+        name = f"{item['name']}.r{rep}"
+        gate = os.path.join(bdir, "gates", name + ".steps")
+        shutil.rmtree(gate, ignore_errors=True)
+        os.makedirs(gate)
+        os.makedirs(os.path.join(bdir, "clients"), exist_ok=True)
+        with open(os.path.join(self.snap_dir(item["world"]), "snapshot.json")) as f:
+            fork = json.load(f)["next_step"]
+        n_steps = item.get("steps", self.plan["steps"])
+        steps = list(range(fork + 1, fork + 1 + n_steps))
+        B = len(item["branches"])
+        pool, pool_src = self.pool_tokens(server, item)
+        C = item.get("capacity_tokens") or AS.capacity(pool, item.get("fill", 0.9), item.get("host_ratio", 0.0),
+                                                        item.get("host_weight", 1.0))
+        prof = []
+        if item.get("profile"):  # aligned by offset from the fork; steps past its horizon repeat its last step
+            src = sorted(AS.load_profile(item["profile"]), key=lambda p: p.step)
+            prof = [AS.StepProfile(s, src[min(i, len(src) - 1)].W, src[min(i, len(src) - 1)].T,
+                                   src[min(i, len(src) - 1)].calls) for i, s in enumerate(steps)]
+        rule = item.get("groups", "all")
+
+        def sizes_for(rule, prof):
+            if rule == "all":
+                return {s: B for s in steps}
+            if isinstance(rule, dict) and "fixed" in rule:
+                return {s: int(rule["fixed"]) for s in steps}
+            if rule == "capacity":
+                return AS.group_sizes(prof, C, item.get("k_max", B))
+            raise ValueError(f"groups: {rule}")
+
+        how, dispatch = item.get("order", "dfs"), item.get("dispatch", "fcfs")
+        guard, backoff = item.get("guard", True), item.get("backoff", 1.25)
+        st_, body = http("POST", proxy + "/mw/config", {"dispatch": dispatch})
+        if st_ != 200:
+            raise RuntimeError(f"proxy /mw/config dispatch: {st_} {body[:200]}")
+        metrics_path = os.path.join(bdir, "metrics.csv")
+        flushes = [self.flush(server)]
+
+        sims = {b: f"{name}.{b}" for b in item["branches"]}
+        procs = {}
+        for b, sim in sims.items():
+            cmd = self.client_cmd({**item, "steps": n_steps}, item["world"], sim, b, "branch", bdir, proxy)
+            cmd += ["--step-gate", gate]
+            procs[b] = self.spawn(cmd, os.path.join(bdir, "clients", f"{sim}.log"), f"client:{sim}",
+                                  cpus["clients"], cwd=bdir)
+
+        def at(b, s):
+            return os.path.exists(os.path.join(gate, f"{sims[b]}.at.{s}"))
+
+        def n_calls(b, s):
+            """Calls branch b will make in step s, from its gate marker (None from an older client)."""
+            try:
+                with open(os.path.join(gate, f"{sims[b]}.at.{s}")) as f:
+                    return json.load(f).get("n_calls")
+            except (OSError, ValueError):
+                return None
+
+        def wait_at(bs, s, timeout=None):
+            """Wait until every branch in bs parked at step s; returns the branches that died (or timed out)."""
+            t = mono()
+            while True:
+                pend = [b for b in bs if not at(b, s)]
+                if not pend:
+                    return []
+                dead = [b for b in pend if procs[b].poll() is not None]
+                if dead:
+                    return dead
+                if timeout and mono() - t > timeout:
+                    return pend
+                time.sleep(0.02)
+
+        def window_metrics(w0, w1):
+            """Peak used KV tokens and peak retracted-request count the proxy scraped in [w0, w1] (wall)."""
+            peak = retract = 0.0
+            try:
+                with open(metrics_path) as f:
+                    hdr = f.readline().strip().split(",")
+                    iw, iu = hdr.index("wall"), hdr.index("sglang:num_used_tokens")
+                    ir = hdr.index("sglang:num_retracted_reqs")
+                    for line in f:
+                        r = line.rstrip("\n").split(",")
+                        try:
+                            w = float(r[iw])
+                            if w0 <= w <= w1:
+                                peak = max(peak, float(r[iu] or 0))
+                                retract = max(retract, float(r[ir] or 0))
+                        except (ValueError, IndexError):
+                            continue
+            except (OSError, ValueError):
+                pass
+            return peak, retract
+
+        failed = wait_at(list(sims), steps[0], timeout=1800)
+        t_ready = mono()
+        ok, segs, replans = not failed, [], []
+        sizes = sizes_for(rule, prof)
+        work = [(list(item["branches"]), steps, 0)]  # (branches, steps left, depth)
+        while work and ok:
+            bs, st, depth = work.pop(0) if how == "bfs" else work.pop()
+            n, children, rest = AS.split(bs, st, sizes)
+            if len(bs) == 1:
+                n, children, rest = len(st), [], []
+            seg = {"branches": bs, "k": len(bs), "start": st[0], "depth": depth, "steps": []}
+            w_seg = time.time()
+            for s in st[:n]:
+                if dispatch == "agent":  # the proxy releases step s's calls once all the group's calls are in
+                    exp = {sims[b]: n_calls(b, s) for b in bs}
+                    if all(v is not None for v in exp.values()):
+                        st_, body = http("POST", proxy + "/mw/expect", {"step": s, "sims": exp})
+                        if st_ != 200:
+                            raise RuntimeError(f"proxy /mw/expect: {st_} {body[:200]}")
+                m0, w0 = mono(), time.time()
+                for b in bs:
+                    open(os.path.join(gate, f"{sims[b]}.go.{s}"), "w").close()
+                bad = wait_at(bs, s + 1)
+                w1 = time.time()
+                peak, retract = window_metrics(w0, w1)
+                seg["steps"].append({"step": s, "m_release": m0, "wall_release": w0, "s": round(mono() - m0, 3),
+                                     "peak_used_tokens": peak, "retractions": retract})
+                if bad:
+                    ok, seg["failed"] = False, bad
+                    break
+                left = [x for x in st if x > s]
+                if guard and retract > 0 and left and len(bs) > 1:
+                    if not prof:
+                        raise RuntimeError("guard needs item['profile'] to re-plan")
+                    prof = [AS.StepProfile(p.step, p.W * backoff, p.T * backoff, p.calls) if p.step in left else p
+                            for p in prof]
+                    rule = "capacity"
+                    sizes = {**sizes, **{x: min(sizes[x], v) for x, v in sizes_for(rule, prof).items() if x in left}}
+                    replans.append({"after_step": s, "group": len(bs), "retractions": retract,
+                                    "sizes": {x: sizes[x] for x in left}})
+                    seg["replan"] = replans[-1]
+                    rest = left
+                    children = [bs]  # re-split below from the new sizes
+                    break
+            seg.update(n=len(seg["steps"]), wall_start=w_seg, wall_end=time.time(), pool_tokens=pool)
+            if seg["n"]:  # a split at its first step (e.g. the root of a fixed-K tree) runs nothing: not a segment
+                segs.append(seg)
+                self.phases.write(json.dumps({"block": block["id"], "do": "adaptive_segment", "name": item["name"],
+                                              **seg}, default=str) + "\n")
+                self.phases.flush()
+                print(f"[orchestrate] adaptive {item['name']}: {'  ' * depth}{len(bs)} branches steps "
+                      f"{st[0]}..{st[0] + seg['n'] - 1} {round(seg['wall_end'] - w_seg, 1)} s"
+                      + (" (re-planned)" if seg.get("replan") else ""), flush=True)
+            kids = [(c, rest, depth + 1 if c != bs else depth) for c in children if c and rest]
+            work += kids if how == "bfs" else kids[::-1]
+        codes = {}
+        for b, p in procs.items():
+            if not ok and p.poll() is None:
+                self.kill(p)
+            codes[sims[b]] = p.wait()
+        http("POST", proxy + "/mw/config", {"dispatch": "fcfs"})
+        return {"sims": list(sims.values()), "flushes": flushes, "exit_codes": codes, "segments": len(segs),
+                "groups": item.get("groups", "all"), "dispatch": dispatch, "order": how,
+                "pool_tokens": pool, "pool_source": pool_src, "capacity_tokens": C, "fork_step": fork,
+                "client_ready_s": round(t_ready - m_item0, 1), "sizes_initial": sizes_for(item.get("groups", "all"), prof)
+                if (item.get("groups", "all") != "capacity" or prof) else None,
+                "replans": replans, "failed_start": failed,
+                "ok": ok and all(c == 0 for c in codes.values()) and all(f["ok"] for f in flushes)}
+
     def run_item(self, item, block, bdir, proxy, server, cpus):
         self.cur_block = block
         rec = {"block": block["id"], "do": item["do"], "name": item.get("name", item["do"]),
@@ -579,6 +786,8 @@ class Runner:
             rec.update(self.run_clients(item, bdir, proxy, server, cpus))
         elif item["do"] == "rounds":
             rec.update(self.run_rounds(item, block, bdir, proxy, server, cpus))
+        elif item["do"] == "adaptive":
+            rec.update(self.run_adaptive(item, block, bdir, proxy, server, cpus))
         elif item["do"] == "calibrate":
             cmd = [self.plan.get("proxy_python", sys.executable), os.path.join(HERE, "calibrate.py"),
                    "--proxy", proxy, "--server", server, "--model", self.plan["model"],
