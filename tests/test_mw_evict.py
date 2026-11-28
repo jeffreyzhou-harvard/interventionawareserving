@@ -420,3 +420,41 @@ def test_horizon_is_ignored_by_the_prefetcher_plan():
     m, _ = model()
     m.on_hint({"sim": "s", "step": 2, "agents": [0], "horizon": {"1": [5], "9": [1]}})
     assert sorted(m.plans["s"]) == [2, 9]  # a horizon step at or before `step` is dropped
+
+
+def test_queued_calls_stay_needed_past_the_stale_timeout():
+    """Review 2026-11-27: under lockstep a step's calls all arrive in the first seconds and can wait longer than
+    MW_EV_STALE_S; their prefixes must keep priority 0."""
+    m, clock = model(MW_EV_STALE_S="60")
+    arrive(m, "s", 1, [0, 1], finish=False)
+    clock.t += 61
+    assert m.distance("s", 0) == 0 and m.distance("s", 1) == 0
+
+
+def test_finishes_keep_a_sim_live():
+    m, clock = model(MW_EV_STALE_S="60")
+    arrive(m, "s", 1, [0, 1], finish=False)
+    clock.t += 50
+    m.on_finish(rid("s", 1, 0))
+    clock.t += 50  # 100 s since its last arrival, 50 s since a finish
+    assert m.distance("s", 0) == 2
+
+
+def test_lockstep_peer_activity_at_the_same_step_keeps_an_idle_branch_live():
+    m, clock = model(MW_EV_STALE_S="60")
+    arrive(m, "a", 1, [0, 1])            # branch a is done with step 1 and waits at the barrier
+    arrive(m, "b", 1, [0, 1], finish=False)
+    clock.t += 55
+    m.on_finish(rid("b", 1, 0))          # branch b still working on step 1
+    clock.t += 30                        # a idle 85 s, b active 30 s ago at a's step
+    assert m.distance("a", 0) == 2
+    clock.t += 61                        # nobody at step 1 active for 91 s
+    assert m.distance("a", 0) is None
+
+
+def test_a_branch_left_behind_at_an_earlier_step_goes_stale():
+    m, clock = model(MW_EV_STALE_S="60")
+    arrive(m, "a", 1, [0, 1])
+    clock.t += 61
+    arrive(m, "b", 2, [0, 1])            # others moved on to step 2; a never came back
+    assert m.distance("a", 0) is None

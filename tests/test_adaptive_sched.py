@@ -265,8 +265,15 @@ async def _proxy_pair(tmp_path, tag, **over):
     seen = []
 
     async def upstream_chat(request):
-        seen.append((await request.json())["rid"])
-        return web.json_response({"choices": [{"message": {"content": "ok"}}]})
+        body = await request.json()
+        seen.append(body["rid"])
+        await asyncio.sleep(over.get("upstream_delay", 0.0))
+        if over.get("fail_first") and len(seen) == 1:
+            return web.json_response({"error": "boom"}, status=500)
+        msg = {"content": json.dumps(body["messages"])}
+        if body["messages"] and body["messages"][-1].get("tool"):
+            msg["tool_calls"] = [{"id": "call_random", "type": "function", "function": {"name": "f", "arguments": "{}"}}]
+        return web.json_response({"choices": [{"message": msg}]})
 
     async def metrics(request):
         return web.Response(text="")
@@ -279,7 +286,8 @@ async def _proxy_pair(tmp_path, tag, **over):
     out = tmp_path / tag
     args = SimpleNamespace(upstream=str(up_srv.make_url("")).rstrip("/"), out=str(out), top_logprobs=5,
                            max_tokens=16, priority="none", poll=60.0, dispatch="agent", window=0.2, window_max=2.0,
-                           spacing=0.002, barrier_timeout=over.get("barrier_timeout", 30.0))
+                           spacing=0.002, barrier_timeout=over.get("barrier_timeout", 30.0),
+                           memo=over.get("memo", "off"), memo_max=over.get("memo_max", 100))
     px = P.Proxy(args)
     app = web.Application()
     app.on_startup.append(px.start)
@@ -296,11 +304,12 @@ async def _proxy_pair(tmp_path, tag, **over):
     return srv.make_url(""), seen, close, out
 
 
-async def _call(cs, base, branch, agent, step=7):
+async def _call(cs, base, branch, agent, step=7, messages=None, rng=None, status=200):
     h = {"X-MW-Sim": f"x.{branch}", "X-MW-Branch": branch, "X-MW-Agent": str(agent), "X-MW-Step": str(step),
-         "X-MW-Call": "0", "X-MW-RNG-Key": json.dumps([branch])}
-    async with cs.post(base.join(URL("/v1/chat/completions")), json={"messages": []}, headers=h) as r:
-        assert r.status == 200
+         "X-MW-Call": "0", "X-MW-RNG-Key": json.dumps(rng if rng is not None else [branch])}
+    async with cs.post(base.join(URL("/v1/chat/completions")), json={"messages": messages or []}, headers=h) as r:
+        assert r.status == status
+        return await r.json()
 
 
 def _recs(out):
@@ -368,3 +377,83 @@ def test_proxy_new_item_resets_released_steps(tmp_path):
 
     recs = asyncio.run(run())
     assert [r["dispatch_mode"] for r in recs] == ["complete"] * 6
+
+
+# ----------------------------------------------------------------------------- proxy: groups, memo (review 2026-11-27)
+def test_proxy_two_groups_at_the_same_step_do_not_supersede_each_other(tmp_path):
+    async def run():
+        base, seen, close, out = await _proxy_pair(tmp_path, "groups")
+        async with aiohttp.ClientSession() as cs:
+            for sims in ({"x.b0": 2}, {"x.b1": 2}):
+                async with cs.post(base.join(URL("/mw/expect")), json={"step": 7, "sims": sims}) as r:
+                    assert r.status == 200
+            await asyncio.gather(*[_call(cs, base, b, a) for b in ("b0", "b1") for a in (2, 1)])
+        await close()
+        return [json.loads(x) for x in open(out / "dispatch_log.jsonl")]
+
+    log = asyncio.run(run())
+    assert sorted((x["mode"], x["calls"]) for x in log) == [("complete", 2), ("complete", 2)]
+
+
+def test_proxy_memo_serves_identical_calls_once(tmp_path):
+    async def run():
+        base, seen, close, out = await _proxy_pair(tmp_path, "memo", memo="on", upstream_delay=0.2)
+        async with aiohttp.ClientSession() as cs:
+            async with cs.post(base.join(URL("/mw/config")), json={"dispatch": "fcfs"}):
+                pass
+            same = [{"role": "user", "content": "hi"}]
+            r = await asyncio.gather(*[_call(cs, base, b, 4, messages=same, rng=["crn"]) for b in ("b0", "b1", "b2")])
+            r.append(await _call(cs, base, "b3", 4, messages=same, rng=["crn"]))  # after: a completed hit
+            r.append(await _call(cs, base, "b4", 4, messages=[{"role": "user", "content": "other"}], rng=["crn"]))
+            r.append(await _call(cs, base, "b5", 4, messages=same, rng=["b5"]))  # own RNG key: different seed
+        await close()
+        return seen, r, _recs(out)
+
+    seen, r, recs = asyncio.run(run())
+    assert len(seen) == 3  # one shared request, "other", and b5's own seed
+    assert r[0] == r[1] == r[2] == r[3]
+    kinds = sorted(x["memo"] for x in recs)
+    assert kinds == ["hit", "leader", "leader", "leader", "wait", "wait"]
+    lead = next(x["rid"] for x in recs if x["memo"] == "leader" and x["branch"] in ("b0", "b1", "b2"))
+    assert {x["memo_of"] for x in recs if x["memo"] in ("hit", "wait")} == {lead}
+
+
+def test_proxy_memo_rekeys_tool_call_ids_per_caller_and_off_switch(tmp_path):
+    async def run():
+        base, seen, close, out = await _proxy_pair(tmp_path, "memo_tools", memo="on")
+        async with aiohttp.ClientSession() as cs:
+            async with cs.post(base.join(URL("/mw/config")), json={"dispatch": "fcfs"}):
+                pass
+            m = [{"role": "user", "content": "x", "tool": True}]
+            a = await _call(cs, base, "b0", 4, messages=m, rng=["crn"])
+            b = await _call(cs, base, "b1", 4, messages=m, rng=["crn"])
+            async with cs.post(base.join(URL("/mw/config")), json={"memo": "off"}):
+                pass
+            await _call(cs, base, "b2", 4, messages=m, rng=["crn"])
+        await close()
+        return seen, a, b
+
+    seen, a, b = asyncio.run(run())
+    assert len(seen) == 2  # b1 reused b0's answer; with memo off b2 asks again
+    ida = a["choices"][0]["message"]["tool_calls"][0]["id"]
+    assert ida != "call_random" and ida == b["choices"][0]["message"]["tool_calls"][0]["id"]
+
+
+def test_proxy_memo_failed_leader_makes_waiters_ask_themselves(tmp_path):
+    async def run():
+        base, seen, close, out = await _proxy_pair(tmp_path, "memo_fail", memo="on", upstream_delay=0.2,
+                                                   fail_first=True)
+        async with aiohttp.ClientSession() as cs:
+            async with cs.post(base.join(URL("/mw/config")), json={"dispatch": "fcfs"}):
+                pass
+            same = [{"role": "user", "content": "hi"}]
+            t0 = asyncio.create_task(_call(cs, base, "b0", 4, messages=same, rng=["crn"], status=500))
+            await asyncio.sleep(0.05)
+            t1 = asyncio.create_task(_call(cs, base, "b1", 4, messages=same, rng=["crn"]))
+            await asyncio.gather(t0, t1)
+        await close()
+        return seen, _recs(out)
+
+    seen, recs = asyncio.run(run())
+    assert len(seen) == 2
+    assert sorted(x["memo"] for x in recs) == ["fallback", "leader"]

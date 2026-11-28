@@ -248,6 +248,8 @@ class Runner:
                 env["MW_SGL_PREFETCH"] = "both" if v is True else str(v)
             elif k == "mw-evict":
                 env["MW_SGL_EVICT"] = "schedule" if v is True else str(v)
+            elif k == "mw-load-wait-forward":  # HiCache load-back waits for the forward stream (review 2026-11-27)
+                env["MW_SGL_LOAD_WAIT_FORWARD"] = "1"
             elif k.startswith("mw-ev-"):
                 env["MW_EV_" + k[len("mw-ev-"):].replace("-", "_").upper()] = str(v)
             elif k.startswith("mw-pf-"):
@@ -635,7 +637,8 @@ class Runner:
 
         how, dispatch = item.get("order", "dfs"), item.get("dispatch", "fcfs")
         guard, backoff = item.get("guard", True), item.get("backoff", 1.25)
-        st_, body = http("POST", proxy + "/mw/config", {"dispatch": dispatch})
+        # memo: serve byte-identical calls once (proxy.py --memo; off unless the item says "on")
+        st_, body = http("POST", proxy + "/mw/config", {"dispatch": dispatch, "memo": item.get("memo", "off")})
         if st_ != 200:
             raise RuntimeError(f"proxy /mw/config dispatch: {st_} {body[:200]}")
         metrics_path = os.path.join(bdir, "metrics.csv")
@@ -717,13 +720,15 @@ class Runner:
                 m0, w0 = mono(), time.time()
                 for b in bs:
                     open(os.path.join(gate, f"{sims[b]}.go.{s}"), "w").close()
-                bad = wait_at(bs, s + 1)
+                # a hung (not dead) client must not stall the item forever (review 2026-11-27)
+                bad = wait_at(bs, s + 1, timeout=float(item.get("step_timeout_s", 4 * 3600)))
                 w1 = time.time()
                 peak, retract = window_metrics(w0, w1)
                 seg["steps"].append({"step": s, "m_release": m0, "wall_release": w0, "s": round(mono() - m0, 3),
                                      "peak_used_tokens": peak, "retractions": retract})
                 if bad:
                     ok, seg["failed"] = False, bad
+                    seg["timed_out"] = [b for b in bad if procs[b].poll() is None]
                     break
                 left = [x for x in st if x > s]
                 if guard and retract > 0 and left and len(bs) > 1:
@@ -755,7 +760,7 @@ class Runner:
             if not ok and p.poll() is None:
                 self.kill(p)
             codes[sims[b]] = p.wait()
-        http("POST", proxy + "/mw/config", {"dispatch": "fcfs"})
+        http("POST", proxy + "/mw/config", {"dispatch": "fcfs", "memo": "off"})
         return {"sims": list(sims.values()), "flushes": flushes, "exit_codes": codes, "segments": len(segs),
                 "groups": item.get("groups", "all"), "dispatch": dispatch, "order": how,
                 "pool_tokens": pool, "pool_source": pool_src, "capacity_tokens": C, "fork_step": fork,

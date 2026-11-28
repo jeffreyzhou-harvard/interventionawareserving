@@ -58,6 +58,15 @@ tree cache's LRU eviction strategy with one that evicts the prefix whose next us
 from the agent schedule (hints, else arrival order). Also in mw_prefetch.py; patches the same Scheduler
 and HTTP hooks plus RadixCache.cache_(un)finished_req and _split_node (tag nodes with their agent).
 Works with or without --enable-hierarchical-cache and with any MW_SGL_PREFETCH mode.
+
+MW_SGL_LOAD_WAIT_FORWARD=1 (2026-11-28, docs/reviews/2026-11-27-systems-review.md section 3): stock HiCache load-back
+(HiCacheController.start_loading) makes its copy stream wait only on the scheduler stream. Under the overlap
+scheduler the batch launched last may still be running on forward_stream, and with MW_SGL_NO_OUTPUT_INSERT a
+finished request's slots (including the one that batch still writes for the request's extra overlap step) are
+freed and can be handed to a load-back, whose host -> device copy that batch then overwrites. Pilot 63714890 saw
+host-loaded prefixes that were not bit-exact. This makes the load stream also wait for everything queued on the
+scheduler's forward_stream (the same wait mw_prefetch.py's own copies do). Logged as
+"HiCacheController.start_loading(wait forward)" in "loaded"; counts in kv_<pid>.jsonl as "load_wait_forward".
 """
 import os
 import sys
@@ -439,7 +448,40 @@ if _DIR:
         if extra:
             add(extra)
 
+    _LWF = {"n": 0, "fwd": None}
+
+    def _patch_cache_controller(mod):
+        cls = getattr(mod, "HiCacheController", None)
+        if cls is None or os.environ.get("MW_SGL_LOAD_WAIT_FORWARD") != "1":
+            return
+        orig = cls.start_loading
+
+        def start_loading(self, *a, **kw):
+            fs = _LWF["fwd"]
+            if self.load_queue and fs is not None:
+                self.load_stream.wait_stream(fs)  # after the batch still in flight, not only the scheduler stream
+                _LWF["n"] += 1
+                if _LWF["n"] in (1, 10, 100, 1000) or _LWF["n"] % 10000 == 0:
+                    _kv_write({"kind": "load_wait_forward", "n": _LWF["n"]})
+            return orig(self, *a, **kw)
+        cls.start_loading = start_loading
+        _loaded("HiCacheController.start_loading(wait forward)")
+
+    def _patch_scheduler_fwd(mod):
+        cls = getattr(mod, "Scheduler", None)
+        if cls is None or os.environ.get("MW_SGL_LOAD_WAIT_FORWARD") != "1":
+            return
+        orig = cls.get_next_batch_to_run
+
+        def get_next_batch_to_run(self, *a, **kw):
+            if _LWF["fwd"] is None:
+                _LWF["fwd"] = getattr(self, "forward_stream", None)
+            return orig(self, *a, **kw)
+        cls.get_next_batch_to_run = get_next_batch_to_run
+        _loaded("Scheduler.get_next_batch_to_run(forward stream for load-back)")
+
     _PATCHES = {"sglang.srt.server_args": _patch_server_args,
+                "sglang.srt.managers.cache_controller": _patch_cache_controller,
                 "sglang.srt.managers.schedule_policy": _patch_schedule_policy,
                 "sglang.srt.observability.req_time_stats": _patch_time_stats,
                 "sglang.srt.mem_cache.radix_cache": _patch_evict,
@@ -459,10 +501,11 @@ if _DIR:
                 getattr(mw_prefetch, name)(mod, _loaded)
             return patch
         _PATCHES.update({
-            "sglang.srt.managers.scheduler": _prefetch_patch("patch_scheduler"),
+            "sglang.srt.managers.scheduler": _chain(_patch_scheduler_fwd, _prefetch_patch("patch_scheduler")),
             "sglang.srt.mem_cache.hiradix_cache": _chain(_PATCHES["sglang.srt.mem_cache.hiradix_cache"],
                                                          _prefetch_patch("patch_hiradix")),
             "sglang.srt.entrypoints.http_server": _prefetch_patch("patch_http_server")})
+    _PATCHES.setdefault("sglang.srt.managers.scheduler", _patch_scheduler_fwd)
     if os.environ.get("MW_SGL_EVICT"):
         _PATCHES["sglang.srt.mem_cache.radix_cache"] = _chain(
             _PATCHES["sglang.srt.mem_cache.radix_cache"], _prefetch_patch("patch_radix"))

@@ -477,7 +477,8 @@ class ScheduleModel:
         self.rank = {}       # (sim, step) -> calls of that step seen so far (first call per agent)
         self.cur = {}        # sim -> latest step seen
         self.n = {}          # sim -> agents per step seen without a plan
-        self.t_last = {}     # sim -> clock of its latest request or hint
+        self.t_last = {}     # sim -> clock of its latest request, finish or hint
+        self.t_step = {}     # step -> clock of the latest request or finish of any sim at that step
         self.waiting = {}    # (sim, agent) -> {(step, rid)} calls queued or running, not finished
         self._memo, self._t_memo = {}, 0.0
         self.stats = {"hints": 0, "calls": 0, "finished": 0, "tagged": 0, "known": 0, "unknown": 0,
@@ -527,7 +528,7 @@ class ScheduleModel:
         for x in [x for x in w if x[0] < step]:  # a newer step's call: older ones are over (aborts)
             w.discard(x)
         w.add((step, rid))  # a set: a retracted request re-queued under its rid counts once
-        self.t_last[sim] = self.clock()
+        self.t_last[sim] = self.t_step[step] = self.clock()
         self.stats["calls"] += 1
         self._touch()
 
@@ -542,12 +543,24 @@ class ScheduleModel:
             w.discard((step, rid))
             if not w:
                 del self.waiting[(sim, agent)]
+        self.t_last[sim] = self.t_step[step] = self.clock()
         self.stats["finished"] += 1
         self._touch()
 
     def _stale(self, sim):
+        """No activity of its own for evict_stale_s, and none from any sim at its current step either. Under lockstep
+        (orchestrate do=adaptive) a branch whose calls of step t are done sits idle until the slowest branch finishes
+        t, which can take longer than evict_stale_s; it is still live while any branch at step t is active
+        (adversarial review 2026-11-27: otherwise every sim went stale mid-step and eviction fell back to LRU)."""
+        now = self.clock()
         t = self.t_last.get(sim)
-        return t is None or self.clock() - t > self.cfg.evict_stale_s
+        if t is None:
+            return True
+        if now - t <= self.cfg.evict_stale_s:
+            return False
+        c = self.cur.get(sim)
+        ts = self.t_step.get(c) if c is not None else None
+        return ts is None or now - ts > self.cfg.evict_stale_s
 
     def _planned(self, sim, step, agent):
         """(position, N) of agent in sim's plan for step; None if not in it; False if no plan."""
@@ -560,10 +573,10 @@ class ScheduleModel:
             return None
 
     def _direct(self, sim, agent):
+        if self.waiting.get((sim, agent)):  # queued or running: needed now, however long it has waited
+            return 0
         if self._stale(sim):
             return None
-        if self.waiting.get((sim, agent)):
-            return 0
         cur = self.cur.get(sim)
         rec = self.seen.get((sim, agent))
         if rec is None:  # not called in this sim yet: its first planned step

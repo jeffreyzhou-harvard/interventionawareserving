@@ -19,9 +19,9 @@ The serving question: **one SGLang server on one GPU gets 63 branches. In what o
 calls run to minimise makespan?** The outputs must stay the same under every schedule. Inference is deterministic
 and the RNG is keyed per branch, so a schedule should change only timing, never content. The stub run confirmed
 this (500 of 500 prompts byte-identical across schedules), and so did the pilot for one-at-a-time and agent-order
-dispatch (2,640 of 2,640 prompts each identical to the A100 run). **One exception was found:** KV loaded back from
-the HiCache host tier is sometimes not bit-exact, so a schedule that triggers host load-backs can change outputs
-(section 7, finding 3).
+dispatch (2,640 of 2,640 prompts each identical to the A100 run). **One exception was found:** some prefixes loaded
+back from the HiCache host tier while other requests were finishing were not bit-exact, so a schedule can change
+outputs (section 7, finding 3). The likely cause is a stream race in the load-back, not host tiering itself.
 
 **Baseline.** Job 63508559 ran the branches one at a time per GPU, flushing the cache before each branch, on
 4×A100-SXM4-80GB with 63 branches per GPU. It took 5.42 h per GPU (5 h 48 min for the job). Prefix-cache hit was
@@ -188,19 +188,29 @@ alternative and as the retraction guard's fallback.
       are bit-exact in every logprob; device-only differences in cached-prefix length are harmless (199 of 200).
       All 7 non-exact calls trace to KV loaded back from host memory: 3 requests did the load (4–4.3k host
       tokens each) and 4 reused that KV, with the same difference in every copy, so the stored KV itself differs.
-      Four other large load-backs were exact. The mechanism is unverified (a race between write-through and
-      eviction, or a read before the load finishes). Agent dispatch had no host hits at step 7, which is likely
-      why it stayed exact. Before the full run: test host load-back exactness on its own, or turn HiCache off.
+      Four other large load-backs were exact, and so were all 118 host-hit calls in seq (47 of ≥1k tokens), where
+      one branch runs at a time. Agent dispatch had only 7 small host hits, so its exactness says nothing about
+      HiCache. Likely mechanism (adversarial review, docs/reviews/2026-11-27-systems-review.md section 3;
+      unverified): stock `start_loading` makes the host→device copy wait only on the scheduler stream, so under
+      the overlap scheduler it can run while the last-launched batch is still writing, and
+      `MW_SGL_NO_OUTPUT_INSERT` frees a finished request's slots, including the one that batch writes for its
+      extra overlap step; a load-back can be given that slot. Fix under test: `mw-load-wait-forward`
+      (sglang_hooks/sitecustomize.py) makes the copy also wait on the forward stream.
    4. **Dispatch worked** (no rank-order violations within a batch, mean hold 0.61 s, max 1.10 s), but the 0.3 s
-      quiescence window released step 8 in two batches (266 then 38 calls). **Fixed 2026-11-27:** each agent makes
+      quiescence window released steps 8, 14 and 16 in two batches each, the late one a single branch's calls (38, 34
+      and 39). **Fixed 2026-11-27:** each agent makes
       exactly one call per step (82,827 of 82,827 calls in the A100 trace), so a branch's call count for a step is
       known in advance. The client writes it into its step-gate marker, the orchestrator posts the group's counts to
       the proxy (`POST /mw/expect`) before releasing the step, and the proxy releases the step's calls as one sorted
       batch once all are in (timeout 120 s; `dispatch_log.jsonl` records each batch). The quiet window remains only
       as a fallback when no counts were posted.
-   5. **Caveats.** Items ran in one fixed order on one server (agent, fcfs, seq); seq flushes per branch, but fcfs
-      started on agent's leftover cache. `client_ready_s` was measured from orchestrator start (fixed after the
-      run). One repeat only.
+   5. **Caveats.** Items ran in one fixed order on one server (agent, fcfs, seq). Each item starts with a flush,
+      which also clears the host tier, so leftover cache is not a confound (corrected per the review).
+      `client_ready_s` was measured from orchestrator start (fixed after the run). One repeat; 8 branches, not 63.
+   6. **The regime is a small-cache one (review).** On this slice the pool binds even for one branch. On the A100
+      cache the simulator gives agent order only +2.6 hit points and ~1.5% makespan over branch-order arrival at
+      K=63, so the 0.69× should not be quoted for the A100. The fair A100 baselines are all branches on stock
+      SGLang (fcfs) and one at a time without a flush.
 2. A full concurrent A100 run on 4 GPUs with `groups: "all"` and `dispatch: "agent"`, using the same server block
    as `plans/w250/full_s*.json`. Its measured makespan is compared against the 4.35–4.42 h prediction.
 
