@@ -214,6 +214,55 @@ alternative and as the retraction guard's fallback.
 2. A full concurrent A100 run on 4 GPUs with `groups: "all"` and `dispatch: "agent"`, using the same server block
    as `plans/w250/full_s*.json`. Its measured makespan is compared against the 4.35–4.42 h prediction.
 
+## 8. Full A100 run with every optimization (job 64557587, 2026-11-28)
+
+Plans `plans/w250/fullsys_s0..s3.json` (make_w250_fullsys.py --evpf): 4 shards on one 4×A100 node, 251 branches, steps
+7–16, all branches of a shard in lockstep with agent-order dispatch, call memo on, HiCache load-back wait fix,
+schedule-aware eviction and prefetch, `cuda-graph-max-bs 256`. Baseline: the sequential run, job 63508559.
+Numbers from `fullsys_vs_seq.py` (`<run>/prelim_vs_seq.json`).
+
+| | Sequential baseline | All optimizations |
+|---|---|---|
+| Job wall time | 5 h 48 min | 2 h 57 min (1.97×) |
+| Item time summed over shards | 81,919 s | 40,510 s (2.02×) |
+| GPU cost | ~72M TRES-s | 36.7M TRES-s |
+| Calls answered by memo | — | 30,330 of 82,825 (37%) |
+| Prompt tokens sent to the server | 635M | 478M |
+| Prompt tokens computed (not cached) | 443M | 218M (−51%) |
+| Server-side cache hit | 30.2% | 54.4% |
+| Output tokens generated | 8.07M | 5.21M |
+
+**Answer identity.** 82,435 of 82,825 answers equal the baseline's (content, tool calls, finish reason, top-5
+logprobs). `fullsys_divergence.py` attributes the 387 mismatches:
+- **381 come from 8 lost calls, 3 in the baseline and 5 in this run.** The proxy's upstream connection to SGLang
+  dropped (`ServerDisconnectedError` / `ECONNRESET` in proxy.log, most likely SGLang closing a pooled keep-alive
+  connection as the proxy reused it; unverified). The exception became a 500 with no call record, OASIS logged
+  "Agent N error: 500" and the agent skipped its action, so that branch diverged from that step on. Every one of the
+  381 is in a branch that lost a call, at or after the loss. Branches hit: baseline b213, b118, b202; this run b3,
+  b24, b1, b2, b6. Fixed 2026-11-29: `proxy.forward` retries a dropped connection up to 4 times with a suffixed
+  rid and logs it to `upstream_retries.jsonl` (test `test_proxy_retries_dropped_upstream_connection`).
+- **6 are same-prompt numerical differences**: step 16, agent 16, branches b156, b164, b56 (shard 1) and b41,
+  b53, b97 (shard 2), all memo leaders. Tokens, text and tool arguments are identical; only logprob values differ
+  (up to 0.11). None used host-tier KV; their device-cached prefix lengths differ from the baseline's (e.g. 4,770
+  against 5,098 tokens). Cause unverified. Candidates: a prefix-split or chunk-boundary dependence in prefill, or
+  the >64 decode batches now under CUDA graphs. Next check: replay these 6 prompts on one slice with the cached
+  prefix forced to the baseline's and to this run's length. Details: `<run>/diag_same_prompt_roots.json`.
+
+So the optimizations did not change any simulated behaviour; the lost-call bug affects both runs. For the figures,
+compare on the 243 branches that lost no call in either run, or rerun with the retry fix.
+
+**Figures** (`figures_w250_compare.py`, outputs `outputs/w250_fullsys/figures/`, captions and numbers in
+`figures.json`; token numbers on the 243 branches with no lost call, times on the whole run):
+- `cmp1_time`: per GPU 5.63-5.72 h → 2.75-2.88 h (1.99-2.07×); job 5.80 → 2.95 h; 72.3M → 36.7M TRES-s.
+- `cmp2_steps`: speed-up per step falls from 30× at step 7 to 1.2-1.4× at steps 14-16. The early steps are almost all
+  memo (prompts still identical across branches); late steps gain only from cross-branch prefix sharing.
+- `cmp3_work`: computed prefill 429M → 209M tokens (−51%); 153M prompt tokens and 2.79M output tokens (36%) skipped by
+  the memo; server-side hit 30.3% → 54.7%.
+- `cmp4_reuse_by_step`: computed / cached / memo share of prompt tokens per step for both runs.
+- `cmp5_utilisation`: KV pool 30% → 93% used, running requests median 15 → 72, but tensor-pipe (28% → 27%) and DRAM
+  activity unchanged: the gain is less work, not busier GPUs. Late steps are where the remaining time is, and
+  decode attention at full pool is the likely limit (unverified).
+
 ## Reproduce
 
 ```

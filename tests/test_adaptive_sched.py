@@ -270,6 +270,10 @@ async def _proxy_pair(tmp_path, tag, **over):
         await asyncio.sleep(over.get("upstream_delay", 0.0))
         if over.get("fail_first") and len(seen) == 1:
             return web.json_response({"error": "boom"}, status=500)
+        if len(seen) <= over.get("drop_first", 0):  # the server drops the connection mid-request
+            request.transport.abort()
+            await asyncio.sleep(0.05)
+            return web.Response()
         msg = {"content": json.dumps(body["messages"])}
         if body["messages"] and body["messages"][-1].get("tool"):
             msg["tool_calls"] = [{"id": "call_random", "type": "function", "function": {"name": "f", "arguments": "{}"}}]
@@ -457,3 +461,23 @@ def test_proxy_memo_failed_leader_makes_waiters_ask_themselves(tmp_path):
     seen, recs = asyncio.run(run())
     assert len(seen) == 2
     assert sorted(x["memo"] for x in recs) == ["fallback", "leader"]
+
+
+def test_proxy_retries_dropped_upstream_connection(tmp_path):
+    """A dropped upstream connection (job 64557587: ServerDisconnectedError -> 500 -> OASIS skipped the action)
+    is retried with a suffixed rid; the caller gets the answer and the retry is logged. Memo off and on."""
+    for memo in ("off", "on"):
+        async def run():
+            base, seen, close, out = await _proxy_pair(tmp_path, f"drop_{memo}", memo=memo, drop_first=2)
+            async with aiohttp.ClientSession() as cs:
+                async with cs.post(base.join(URL("/mw/config")), json={"dispatch": "fcfs"}):
+                    pass
+                r = await _call(cs, base, "b0", 3, messages=[{"role": "user", "content": "hi"}], rng=["crn"])
+            await close()
+            return seen, r, _recs(out), out
+        seen, r, recs, out = asyncio.run(run())
+        assert len(seen) == 3 and seen[1] == seen[0] + ".retry1" and seen[2] == seen[0] + ".retry2"
+        assert json.loads(r["choices"][0]["message"]["content"]) == [{"role": "user", "content": "hi"}]
+        assert [x["status"] for x in recs] == [200]
+        log = [json.loads(line) for line in open(out / "upstream_retries.jsonl")]
+        assert [x["attempt"] for x in log] == [1, 2] and all(x["will_retry"] for x in log)

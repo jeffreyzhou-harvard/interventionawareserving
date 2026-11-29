@@ -62,7 +62,7 @@ import os
 import time
 from collections import OrderedDict
 
-from aiohttp import ClientSession, ClientTimeout, TCPConnector, web
+from aiohttp import ClientConnectionError, ClientSession, ClientTimeout, TCPConnector, web
 
 METRICS = ("sglang:num_running_reqs", "sglang:num_queue_reqs", "sglang:token_usage",
            "sglang:gen_throughput", "sglang:cache_hit_rate", "sglang:num_used_tokens",
@@ -140,6 +140,7 @@ class Proxy:
         self.memo_done = OrderedDict()  # memo key -> (status, out, leader rid, t_send, t_recv)
         self.memo_flight = {}           # memo key -> future of (status, out, leader rid, t_send, t_recv)
         self.memo_stats = {"leader": 0, "hit": 0, "wait": 0, "fallback": 0}
+        self.upstream_retries = 0  # dropped upstream connections retried (forward)
 
     def sink(self, sim):
         if sim not in self.files:
@@ -160,13 +161,40 @@ class Proxy:
         for f in self.files.values():
             f.close()
 
+    UPSTREAM_RETRIES = 4
+
     async def forward(self, method, path, body):
+        """Send to SGLang. A dropped connection (SGLang closing a pooled keep-alive connection as we reuse it:
+        ServerDisconnectedError / ECONNRESET) is retried instead of surfacing as a 500, which made OASIS skip that
+        agent's action (3 calls in job 63508559, 5 in 64557587; each diverged its branch). A retry resends the
+        same body (seed included, so deterministic inference gives the same answer) with a suffixed rid, and is
+        logged to upstream_retries.jsonl."""
         t_send = mono()
-        async with self.http.request(method, self.a.upstream + path, data=body,
-                                     headers={"Content-Type": "application/json"}) as r:
-            out = await r.read()
-            status = r.status
-        return status, out, t_send, mono()
+        for attempt in range(self.UPSTREAM_RETRIES + 1):
+            data = body
+            if attempt:
+                try:
+                    j = json.loads(body)
+                    if isinstance(j, dict) and "rid" in j:
+                        j["rid"] = f"{j['rid']}.retry{attempt}"
+                        data = json.dumps(j).encode()
+                except ValueError:
+                    pass
+            try:
+                async with self.http.request(method, self.a.upstream + path, data=data,
+                                             headers={"Content-Type": "application/json"}) as r:
+                    out = await r.read()
+                    status = r.status
+                return status, out, t_send, mono()
+            except ClientConnectionError as e:
+                self.upstream_retries += 1
+                with open(os.path.join(self.a.out, "upstream_retries.jsonl"), "a") as f:
+                    f.write(json.dumps({"m": mono(), "wall": time.time(), "path": path, "attempt": attempt + 1,
+                                        "will_retry": attempt < self.UPSTREAM_RETRIES,
+                                        "error": f"{type(e).__name__}: {e}"}) + "\n")
+                if attempt == self.UPSTREAM_RETRIES:
+                    raise
+                await asyncio.sleep(0.2 * (attempt + 1))
 
     def slot(self, headers):
         s = {k: headers.get(h) for k, h in SLOT_HEADERS.items()}
