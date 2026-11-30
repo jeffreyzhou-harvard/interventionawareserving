@@ -3,11 +3,24 @@
 rumour-spread check (her next step 1, 2026-11-06).
 
     modal run scripts/modal_oasis.py --smoke                        # image, both envs, harness imports, plan dry run
+    modal run scripts/modal_oasis.py --run-id evict2 --no-output-cache --blocks "mru:radix-eviction-policy=mru;lpm:schedule-policy=lpm"  # one server per block
     modal run --detach scripts/modal_oasis.py --run-id rumour1      # personas, warm-up, ctrl + b1, checks
     modal run --detach scripts/modal_oasis.py --run-id rumour2 --profiles-from rumour1 --seed-text "..."
     IASERVE_MODAL_GPU=L4 modal run --detach scripts/modal_oasis.py --run-id rumour_l4   # sixth of the KV pool: eviction from step 1
     modal run --detach scripts/modal_oasis.py --run-id rumour1_nocache --no-radix-cache --profiles-from rumour1
+    modal run --detach scripts/modal_oasis.py --run-id warmfork1 --profiles-from evict2 --no-output-cache \
+        --blocks "lpm:schedule-policy=lpm" \
+        --arms "k2warm_int=staggered;stagger=1;flush=none;rewarm|iso_int=sequential;flush=each|seqwarm_int=sequential;flush=each;rewarm|k2stag_int=staggered;stagger=1;flush=before|k2_int=concurrent;flush=before"
+        # the "warm every branch from the snapshot's KV" test (docs/branch_overlap.md): arms in order,
+        # layouts and flushes per arm, rewarm = restore the snapshot's KV by re-prefilling the warm-up's
+        # last-step prompts (orchestrate.py); IASERVE_OASIS_MEM_GB="128,176" for --enable-hierarchical-cache
     modal run --detach scripts/modal_oasis.py --determinism-tests --run-id det_0510      # SGLang's own tests + cache_invariance.py
+    modal run --detach scripts/modal_oasis.py --run-id group1 --profiles-from evict2 --no-output-cache \
+        --follow-graph "ring:k=4,p=0.1,seed=7" --branches ctrl,b1,b2,b10,b12,b17,b19,b22,b24 \
+        --blocks "hic:schedule-policy=lpm,enable-hierarchical-cache,hicache-ratio=1.5,hicache-write-policy=write_through" \
+        --arms "iso_int=sequential;flush=each|near0_int=concurrent;flush=before;branches=b1+b2|..."
+        # branches grouped by seed distance (docs/branch_grouping.md): follow_graph.py plan prints
+        # --branches and --arms; group_reuse.py reports cross-branch reuse per grouping
     IASERVE_OASIS_IMAGE=lmsysorg/sglang:v0.5.23 modal run scripts/modal_oasis.py --smoke  # a newer SGLang: smoke first
 
 One container does, in order:
@@ -361,7 +374,10 @@ def build_plan(spec: Dict[str, Any], env_info: Dict[str, Any], profiles_dir: str
         "worlds": {world: {"n_agents": n, "seed": 7, "profiles": f"{profiles_dir}/profiles_{n}.csv"}},
         "branches": branches,
         "client": {"apply-order": "fixed", "rng": "keyed", "stable-ids": True, "stable-sample": True,
-                   "seed-text": spec["seed_text"], "warmup-text": spec["warmup_text"]},
+                   "seed-text": spec["seed_text"], "warmup-text": spec["warmup_text"],
+                   # a seeded follow graph (follow_graph.py), the same in the warm-up and every branch
+                   **({"follow-graph": spec["follow_graph"], "follow-feed": spec["follow_feed"]}
+                      if spec.get("follow_graph", "none") != "none" else {})},
         "cpu": {"server": 3, "proxy": 1},
         "server": {
             "enable-deterministic-inference": bool(spec["deterministic"]),
@@ -378,24 +394,108 @@ def build_plan(spec: Dict[str, Any], env_info: Dict[str, Any], profiles_dir: str
             "schedule-policy": "fcfs",
             # next step 2: with the prefix cache off, outputs cannot depend on cached-prefix length
             "disable-radix-cache": not spec.get("radix_cache", True),
-            # --server-extra: further flags for the plan server, e.g. disable-overlap-schedule
-            **{k: True for k in spec.get("server_extra", [])},
+            # --server-extra: further flags for every block's server, e.g. disable-overlap-schedule
+            **spec.get("server_extra", {}),
         },
         "port": SERVER_PORT,
         "proxy_port": PROXY_PORT,
         "deadline_margin_s": 0,
-        "blocks": [{"id": "fcfs", "items": [
-            {"do": "probe"},
-            {"do": "warmup", "world": world},
-            # "iso" prefix: analyze.py pairs concurrent arms with it (same_work, gain_1)
-            {"do": "arm", "name": "iso_int", "family": "iso", "workload": "intervention", "world": world,
-             "branches": list(spec["branches"]), "layout": "sequential", "flush": "each", "repeat": 0},
-            *([{"do": "arm", "name": f"k{len(spec['branches'])}_int", "family": f"k{len(spec['branches'])}",
-                "workload": "intervention", "world": world, "branches": list(spec["branches"]),
-                "layout": "concurrent", "flush": "before", "repeat": 0}]
-              if spec.get("concurrent") and len(spec["branches"]) > 1 else []),
-        ]}],
+        "blocks": [{"id": b["id"], **({"server": b["server"]} if b.get("server") else {}),
+                    "items": _block_items(spec, world, warmup=(i == 0))}
+                   for i, b in enumerate(spec.get("blocks") or [{"id": "fcfs"}])],
     }
+
+
+def _parse_arms(text: str, branches: List[str], world: str) -> List[Dict[str, Any]]:
+    """'k2warm_int=staggered;stagger=1;flush=none;rewarm|iso_int=sequential;flush=each' -> arm
+    items, in order. Per arm: name=layout (sequential, concurrent, staggered), then options
+    flush=before|each|none, stagger=N (LLM steps branch j-1 finishes before branch j starts),
+    rewarm (restore the snapshot's KV first; orchestrate.py), repeat=N, branches=b1+b2 (this arm
+    runs only these branches, from --branches; default all). analyze.py needs one sequential arm
+    whose name starts with "iso" as the same-work and gain_1 reference; crossover.py reports every
+    other arm against it."""
+    items: List[Dict[str, Any]] = []
+    for spec in text.split("|"):
+        spec = spec.strip()
+        if not spec:
+            continue
+        head, *opts = [x.strip() for x in spec.split(";")]
+        name, _, layout = head.partition("=")
+        layout = layout or "sequential"
+        if not name or layout not in ("sequential", "concurrent", "staggered"):
+            raise SystemExit(f"--arms: bad arm {spec!r}")
+        item: Dict[str, Any] = {"do": "arm", "name": name, "family": name.split("_")[0], "workload": "intervention",
+                                "world": world, "branches": list(branches), "layout": layout, "flush": "before", "repeat": 0}
+        for o in opts:
+            k, _, v = o.partition("=")
+            if k == "flush" and v in ("before", "each", "none"):
+                item["flush"] = v
+            elif k == "stagger":
+                item["stagger_steps"] = int(v)
+            elif k == "rewarm" and not v:
+                item["rewarm"] = True
+            elif k == "repeat":
+                item["repeat"] = int(v)
+            elif k == "branches" and v:
+                sub = [b.strip() for b in v.split("+") if b.strip()]
+                bad = [b for b in sub if b not in branches]
+                if bad or len(set(sub)) != len(sub):
+                    raise SystemExit(f"--arms: branches {sub} in {spec!r} must be distinct and in --branches {branches}")
+                item["branches"] = sub
+            else:
+                raise SystemExit(f"--arms: unknown option {o!r} in {spec!r}")
+        items.append(item)
+    if not any(i["layout"] == "sequential" and i["name"].startswith("iso") for i in items):
+        raise SystemExit("--arms: include a sequential arm named iso* (the same-work and gain_1 reference)")
+    return items
+
+
+def _block_items(spec: Dict[str, Any], world: str, warmup: bool) -> List[Dict[str, Any]]:
+    """Probe, the warm-up (first block only: its snapshot is shared by the run, as in her
+    cross_job plans' fcfs2/fcfs3 blocks), then the arms: --arms when given, else the sequential
+    arm and the concurrent arm."""
+    k = len(spec["branches"])
+    if spec.get("arms"):
+        return [{"do": "probe"}, *([{"do": "warmup", "world": world}] if warmup else []),
+                *_parse_arms(spec["arms"], spec["branches"], world)]
+    return [
+        {"do": "probe"},
+        *([{"do": "warmup", "world": world}] if warmup else []),
+        # "iso" prefix: analyze.py pairs concurrent arms with it (same_work, gain_1)
+        {"do": "arm", "name": "iso_int", "family": "iso", "workload": "intervention", "world": world,
+         "branches": list(spec["branches"]), "layout": "sequential", "flush": "each", "repeat": 0},
+        *([{"do": "arm", "name": f"k{k}_int", "family": f"k{k}", "workload": "intervention", "world": world,
+            "branches": list(spec["branches"]), "layout": "concurrent", "flush": "before", "repeat": 0}]
+          if spec.get("concurrent") and k > 1 else []),
+    ]
+
+
+def _parse_flags(text: str) -> Dict[str, Any]:
+    """'a-flag,other=3' -> {"a-flag": True, "other": "3"} (orchestrate.py renders values as strings)."""
+    out: Dict[str, Any] = {}
+    for item in text.split(","):
+        item = item.strip().lstrip("-")
+        if not item:
+            continue
+        k, _, v = item.partition("=")
+        out[k.strip()] = v.strip() if v else True
+    return out
+
+
+def _parse_blocks(text: str) -> List[Dict[str, Any]]:
+    """'lru;mru:radix-eviction-policy=mru;mru_lpm:radix-eviction-policy=mru,schedule-policy=lpm'
+    -> one block per ';' item, id before ':', that block's server flags after it."""
+    blocks: List[Dict[str, Any]] = []
+    for item in text.split(";"):
+        item = item.strip()
+        if not item:
+            continue
+        bid, _, flags = item.partition(":")
+        bid = bid.strip()
+        if not bid or any(c in bid for c in "/ \\.") or bid in {b["id"] for b in blocks}:
+            raise SystemExit(f"--blocks: bad or repeated block id {bid!r}")
+        blocks.append({"id": bid, "server": _parse_flags(flags)})
+    return blocks or [{"id": "fcfs", "server": {}}]
 
 
 def _gzip_file(p: Path) -> None:
@@ -442,13 +542,23 @@ def smoke_check(spec: Dict[str, Any]) -> Dict[str, Any]:
                        capture_output=True, text=True)
     checks["server_env"] = r.stdout.strip() if r.returncode == 0 else f"FAIL: {r.stderr[-400:]}"
     plan = build_plan(spec, {"gpu_mem_gib": 24}, "/x")
+    try:  # the server's CLI, with the hook: a wrong flag or value fails here, not after an hour on a GPU
+        _adapt_flags(plan["server"], also=["export-metrics-to-file", "export-metrics-to-file-dir"])
+        for b in plan["blocks"]:
+            if b.get("server"):
+                _adapt_flags(b["server"])
+        ev = sorted(_server_options()["choices"].get("--radix-eviction-policy", []))
+        checks["server_flags"] = f"ok; --radix-eviction-policy choices with the hook: {ev}"
+    except Exception as e:  # noqa: BLE001
+        checks["server_flags"] = f"FAIL: {e}"
     plan_path = Path("/tmp/smoke_plan.json")
     plan_path.write_text(json.dumps(plan))
     r = subprocess.run([sys.executable, f"{HARNESS}/orchestrate.py", "--plan", str(plan_path), "--out", "/tmp/smoke_out",
                         "--dry-run"], capture_output=True, text=True, cwd=HARNESS)
     checks["orchestrate_dry_run"] = r.stdout.strip() if r.returncode == 0 else f"FAIL: {r.stderr[-800:]}"
-    checks["run_sim_help"] = "seed-text" in subprocess.run([CLIENT_PY, f"{HARNESS}/run_sim.py", "--help"],
-                                                            capture_output=True, text=True, cwd=HARNESS).stdout
+    help_text = subprocess.run([CLIENT_PY, f"{HARNESS}/run_sim.py", "--help"],
+                               capture_output=True, text=True, cwd=HARNESS).stdout
+    checks["run_sim_help"] = all(f in help_text for f in ("seed-text", "follow-graph", "follow-feed"))
     try:
         os.sched_setaffinity(0, {sorted(os.sched_getaffinity(0))[0]})
         checks["sched_setaffinity"] = f"ok ({len(os.sched_getaffinity(0))} cpus allowed)"
@@ -461,28 +571,46 @@ def smoke_check(spec: Dict[str, Any]) -> Dict[str, Any]:
 _SERVER_OPTS: Dict[str, Any] = {}
 
 
-def _server_options() -> set:
-    """Every --option the installed sglang.launch_server accepts (its --help), once per container."""
+def _server_options() -> Dict[str, Any]:
+    """What the installed sglang.launch_server accepts, from its --help with sglang_hooks loaded the
+    way orchestrate.py loads it (the hook extends --radix-eviction-policy's choices): "opts", every
+    --option; "choices", option -> the values it lists. Once per container."""
     import re
 
     if "opts" not in _SERVER_OPTS:
-        r = subprocess.run([sys.executable, "-m", "sglang.launch_server", "--help"], capture_output=True, text=True, timeout=900)
-        _SERVER_OPTS["opts"] = set(re.findall(r"--[a-z0-9][a-z0-9-]*", r.stdout + r.stderr))
-    return _SERVER_OPTS["opts"]
+        hook_dir = Path("/tmp/mw_help_hook")
+        hook_dir.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ, MW_SGL_HOOK_DIR=str(hook_dir),
+                   PYTHONPATH=f"{HARNESS}/sglang_hooks" + (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""))
+        r = subprocess.run([sys.executable, "-m", "sglang.launch_server", "--help"], capture_output=True, text=True, timeout=900,
+                           env=env)
+        text = r.stdout + r.stderr
+        _SERVER_OPTS["opts"] = set(re.findall(r"--[a-z0-9][a-z0-9-]*", text))
+        _SERVER_OPTS["choices"] = {k: {x.strip() for x in v.split(",")}
+                                   for k, v in re.findall(r"(--[a-z0-9][a-z0-9-]*) \{([^}]+)\}", text)}
+    return _SERVER_OPTS
 
 
 def _adapt_flags(flags: Dict[str, Any], also: List[str] = ()) -> Dict[str, Any]:
     """Plan flags against this SGLang's CLI: renamed flags are translated (0.5.23 split
-    --cuda-graph-max-bs into -decode and -prefill, so the old name is ambiguous), unknown ones
-    raise before the server is launched. `also` names flags orchestrate.py adds itself."""
-    opts = _server_options()
+    --cuda-graph-max-bs into -decode and -prefill, so the old name is ambiguous); unknown flags, and
+    values outside an option's listed choices, raise before the server is launched (evict1 lost two
+    blocks to `--radix-eviction-policy mru`, which 0.5.10's CLI refuses without the hook). `also`
+    names flags orchestrate.py adds itself."""
+    so = _server_options()
+    opts, choices = so["opts"], so["choices"]
     out = dict(flags)
     if "--cuda-graph-max-bs" not in opts and "--cuda-graph-max-bs-decode" in opts and "cuda-graph-max-bs" in out:
         out["cuda-graph-max-bs-decode"] = out.pop("cuda-graph-max-bs")
         print("=== server flags: --cuda-graph-max-bs -> --cuda-graph-max-bs-decode", flush=True)
-    missing = [k for k in out if f"--{k}" not in opts]
+    # mw-* are the harness's own pseudo-flags (orchestrate.py harness_flags, e.g. mw-prefetch=both)
+    missing = [k for k in out if f"--{k}" not in opts and not k.startswith("mw-")]
     if missing:
         raise RuntimeError(f"this SGLang has no option(s) {missing}; its CLI lists {len(opts)} options")
+    for k, v in out.items():
+        allowed = choices.get(f"--{k}")
+        if allowed and v is not True and str(v) not in allowed:
+            raise RuntimeError(f"this SGLang does not accept --{k} {v}; it lists {sorted(allowed)}")
     for k in also:
         if f"--{k}" not in opts:
             print(f"!!! this SGLang has no --{k}, which orchestrate.py passes; the block will fail", flush=True)
@@ -499,7 +627,7 @@ def _server_cmd_args(flags: Dict[str, Any]) -> List[str]:
     return out
 
 
-@app.function(gpu=GPU, cpu=4.0, memory=16 * 1024, timeout=2 * 3600, volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol},
+@app.function(gpu=GPU, cpu=4.0, memory=16 * 1024, timeout=3 * 3600, volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol},
               secrets=secrets)
 def run_determinism_tests(spec: Dict[str, Any]) -> bytes:
     """Her deterministic server alone: SGLang's own determinism tests and cache_invariance.py."""
@@ -577,8 +705,16 @@ def run_determinism_tests(spec: Dict[str, Any]) -> bytes:
     return _tar_bytes(det)
 
 
-@app.function(gpu=GPU, cpu=8.0, memory=32 * 1024, timeout=4 * 3600, volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol},
-              secrets=secrets)
+# Memory: evict1 (2026-11-07) summed to 35 GB resident at step 12 (scheduler 9 GB, tokenizer and
+# detokenizer 6.6 GB each, client 1 GB) and the 32 GB container was killed twice; Modal re-ran it
+# from the start (35 min lost, and orchestrate appended the restarted runs to the same records).
+# IASERVE_OASIS_MEM_GB="request,limit" raises the container's RAM, e.g. "128,176" for a server with
+# --enable-hierarchical-cache (its host KV pool is --hicache-ratio x the device pool, pinned).
+_MEM = tuple(int(x) * 1024 for x in os.environ.get("IASERVE_OASIS_MEM_GB", "48,96").split(","))
+
+
+@app.function(gpu=GPU, cpu=8.0, memory=(_MEM[0], _MEM[-1]), timeout=4 * 3600,
+              volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol}, secrets=secrets)
 def run_pilot(spec: Dict[str, Any]) -> bytes:
     run_dir = Path(RUNS_DIR) / spec["run_id"]
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -593,8 +729,13 @@ def run_pilot(spec: Dict[str, Any]) -> bytes:
     profiles_dir = _ensure_profiles(spec, run_dir, env_info)
     timings["profiles_s"] = round(time.time() - t0, 1)
 
+    r = subprocess.run([sys.executable, "-m", "sglang.check_env"], capture_output=True, text=True, timeout=600)
+    (run_dir / "sglang_check_env.txt").write_text(r.stdout + r.stderr)  # the upstream bug template asks for it
     plan = build_plan(spec, env_info, str(profiles_dir))
     plan["server"] = _adapt_flags(plan["server"], also=["export-metrics-to-file", "export-metrics-to-file-dir"])
+    for b in plan["blocks"]:
+        if b.get("server"):
+            b["server"] = _adapt_flags(b["server"])
     plan_path = run_dir / "plan.json"
     plan_path.write_text(json.dumps(plan, indent=1))
     pilot = run_dir / "pilot"
@@ -625,6 +766,10 @@ def run_pilot(spec: Dict[str, Any]) -> bytes:
     t0 = time.time()
     rc_an = _stream([CLIENT_PY, f"{HARNESS}/analyze.py", str(pilot)], pilot / "analyze.log", cwd=HARNESS, tag="analyze")
     timings["analyze_s"], timings["analyze_rc"] = round(time.time() - t0, 1), rc_an
+    timings["prefetch_report_rc"] = _stream([CLIENT_PY, f"{HARNESS}/prefetch_report.py", str(pilot)],
+                                            pilot / "prefetch_report.log", cwd=HARNESS, tag="prefetch")
+    timings["group_reuse_rc"] = _stream([CLIENT_PY, f"{HARNESS}/group_reuse.py", str(pilot)],
+                                        pilot / "group_reuse.log", cwd=HARNESS, tag="groups")
     rc_rc = _stream([sys.executable, f"{HARNESS}/rumour_check.py", str(pilot), "--out", str(run_dir / "rumour_check.json"),
                      *(["--keywords", spec["keywords"]] if spec.get("keywords") else [])],
                     run_dir / "rumour_check.log", cwd=HARNESS, tag="rumour")
@@ -707,6 +852,10 @@ def main(
     fetch: bool = False,
     server_extra: str = "",
     no_output_cache: bool = False,
+    blocks: str = "",
+    arms: str = "",
+    follow_graph: str = "none",
+    follow_feed: str = "",
 ) -> None:
     run_id = run_id or time.strftime("rumour_%Y%m%d_%H%M%S")
     spec = {
@@ -716,10 +865,30 @@ def main(
         "persona_seed": persona_seed, "embedder": embedder, "profiles_from": profiles_from,
         "context_length": context_length, "deterministic": deterministic, "keywords": keywords,
         "concurrent": concurrent, "radix_cache": radix_cache, "gpu": GPU,
-        "server_extra": [x.strip().lstrip("-") for x in server_extra.split(",") if x.strip()],
+        "server_extra": _parse_flags(server_extra),
         "no_output_cache": no_output_cache,
+        # --arms: the arms of every block, in order (_parse_arms); default: iso_int then k<K>_int
+        "arms": arms,
+        # --blocks: one server per block, each with its own flags on top of the plan's (e.g.
+        # "lru;mru:radix-eviction-policy=mru"); every block runs the same arms
+        "blocks": _parse_blocks(blocks),
         "base_image": BASE_IMAGE, "model": MODEL,
+        # --follow-graph: follows seeded into the warm-up world (follow_graph.py); with one, the
+        # in-network feed defaults to newest-first (--follow-feed recent), else a new followee
+        # post rarely reaches it (world.set_follow_feed)
+        "follow_graph": follow_graph,
+        "follow_feed": follow_feed or ("recent" if follow_graph != "none" else "likes"),
     }
+    if arms:  # a typo in --arms should fail here, not after the container has booted
+        _parse_arms(arms, spec["branches"], "w")
+    if follow_graph != "none":  # so should a bad --follow-graph
+        import importlib.util
+        fg_spec = importlib.util.spec_from_file_location("follow_graph", HARNESS_LOCAL / "follow_graph.py")
+        fg = importlib.util.module_from_spec(fg_spec)
+        fg_spec.loader.exec_module(fg)
+        fg.parse_spec(follow_graph)
+        if spec["follow_feed"] not in ("likes", "recent"):
+            raise SystemExit(f"--follow-feed {spec['follow_feed']!r}: likes or recent")
     if smoke:
         res = smoke_check.remote(spec)
         print(json.dumps({k: v for k, v in res["env"].items() if k != "nvidia_smi"}, indent=2))

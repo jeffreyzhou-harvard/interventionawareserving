@@ -1,0 +1,470 @@
+{
+ "name": "w250_fullsys_s1",
+ "_doc": "Plans for the full w250 run with every systems optimization (Michelle, 2026-11-28: \"the goal of the full run is to\nproduce figures to compare against our baseline sequential run figures for a systems optimization paper\").\n\nSame workload, branches, shards, snapshot, node type and telemetry as the sequential baseline (job 63508559,\nmake_w250_full.py, full_s*.json): ctrl + one branch per seed agent (0..249), 10 LLM steps each, round-robin over 4\nshards (one SGLang server per A100). Same server block (deterministic triton, lpm, chunked prefill 4096, HiCache\nLRU write_through ratio 1.5, MW_SGL_NO_OUTPUT_INSERT), plus:\n  - all of a shard's ~63 branches run together in step lockstep (orchestrate do=adaptive, groups \"all\"; retraction\n    guard off, so the policy stays fixed), with agent-major dispatch in the proxy (docs/adaptive_scheduler.md);\n  - proxy memo: byte-identical calls across branches served once (proxy.py --memo; review 2026-11-27);\n  - mw-load-wait-forward: HiCache load-backs wait for the forward stream (determinism fix, job 64480100);\n  - cuda-graph-max-bs 256 (the baseline's 64 would decode batches above 64 without CUDA graphs);\n  - with --evpf: schedule-aware eviction + host prefetch (mw-evict schedule, mw-prefetch both).\nNot resumable: an adaptive item has no per-step checkpoints (each step has a 4 h barrier timeout). Shard 1 of 4: 63 branches.",
+ "model": "Qwen/Qwen3-4B-Instruct-2507",
+ "server_python": "$MW_SGL_ENV/bin/python",
+ "proxy_python": "$MW_SGL_ENV/bin/python",
+ "client_python": "$MW_CLIENT_ENV/bin/python",
+ "profiles": "$PROFILES_DIR/profiles_250.csv",
+ "steps": 10,
+ "warmup_steps": 5,
+ "worlds": {
+  "w250": {
+   "n_agents": 250,
+   "seed": 7,
+   "profiles": "$PROFILES_DIR/profiles_250.csv"
+  }
+ },
+ "branches": {
+  "b0": {
+   "seed_agent": 0,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b4": {
+   "seed_agent": 4,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b8": {
+   "seed_agent": 8,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b12": {
+   "seed_agent": 12,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b16": {
+   "seed_agent": 16,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b20": {
+   "seed_agent": 20,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b24": {
+   "seed_agent": 24,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b28": {
+   "seed_agent": 28,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b32": {
+   "seed_agent": 32,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b36": {
+   "seed_agent": 36,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b40": {
+   "seed_agent": 40,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b44": {
+   "seed_agent": 44,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b48": {
+   "seed_agent": 48,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b52": {
+   "seed_agent": 52,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b56": {
+   "seed_agent": 56,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b60": {
+   "seed_agent": 60,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b64": {
+   "seed_agent": 64,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b68": {
+   "seed_agent": 68,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b72": {
+   "seed_agent": 72,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b76": {
+   "seed_agent": 76,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b80": {
+   "seed_agent": 80,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b84": {
+   "seed_agent": 84,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b88": {
+   "seed_agent": 88,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b92": {
+   "seed_agent": 92,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b96": {
+   "seed_agent": 96,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b100": {
+   "seed_agent": 100,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b104": {
+   "seed_agent": 104,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b108": {
+   "seed_agent": 108,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b112": {
+   "seed_agent": 112,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b116": {
+   "seed_agent": 116,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b120": {
+   "seed_agent": 120,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b124": {
+   "seed_agent": 124,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b128": {
+   "seed_agent": 128,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b132": {
+   "seed_agent": 132,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b136": {
+   "seed_agent": 136,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b140": {
+   "seed_agent": 140,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b144": {
+   "seed_agent": 144,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b148": {
+   "seed_agent": 148,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b152": {
+   "seed_agent": 152,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b156": {
+   "seed_agent": 156,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b160": {
+   "seed_agent": 160,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b164": {
+   "seed_agent": 164,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b168": {
+   "seed_agent": 168,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b172": {
+   "seed_agent": 172,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b176": {
+   "seed_agent": 176,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b180": {
+   "seed_agent": 180,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b184": {
+   "seed_agent": 184,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b188": {
+   "seed_agent": 188,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b192": {
+   "seed_agent": 192,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b196": {
+   "seed_agent": 196,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b200": {
+   "seed_agent": 200,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b204": {
+   "seed_agent": 204,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b208": {
+   "seed_agent": 208,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b212": {
+   "seed_agent": 212,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b216": {
+   "seed_agent": 216,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b220": {
+   "seed_agent": 220,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b224": {
+   "seed_agent": 224,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b228": {
+   "seed_agent": 228,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b232": {
+   "seed_agent": 232,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b236": {
+   "seed_agent": 236,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b240": {
+   "seed_agent": 240,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b244": {
+   "seed_agent": 244,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b248": {
+   "seed_agent": 248,
+   "rng_key": "crn",
+   "workload": "intervention"
+  }
+ },
+ "client": {
+  "apply-order": "fixed",
+  "rng": "keyed",
+  "stable-ids": true,
+  "stable-sample": true,
+  "seed-text": "BREAKING: a friend who works at the city water department just told me they found contamination in the main reservoir last night and management is keeping it quiet until after the weekend. Do NOT drink tap water until this is confirmed. Please share so people know!!",
+  "warmup-text": "",
+  "follow-graph": "core:c=36,p=0.3,seed=7",
+  "follow-feed": "recent",
+  "activation": 0.1,
+  "core-agents": 36,
+  "core-activation": 0.3,
+  "action-set": "oasis-misinfo",
+  "feed": "oasis-1m"
+ },
+ "cpu": {
+  "server": 3,
+  "proxy": 1
+ },
+ "server": {
+  "enable-deterministic-inference": true,
+  "attention-backend": "triton",
+  "mem-fraction-static": 0.85,
+  "context-length": 65536,
+  "chunked-prefill-size": 4096,
+  "cuda-graph-max-bs": 256,
+  "tool-call-parser": "qwen25",
+  "random-seed": 0,
+  "enable-metrics": true,
+  "enable-cache-report": true,
+  "decode-log-interval": 1,
+  "schedule-policy": "fcfs"
+ },
+ "deadline_margin_s": 600,
+ "blocks": [
+  {
+   "id": "sys",
+   "server": {
+    "schedule-policy": "lpm",
+    "enable-hierarchical-cache": true,
+    "hicache-ratio": 1.5,
+    "hicache-write-policy": "write_through",
+    "mw-prefetch": "both",
+    "mw-load-wait-forward": true,
+    "mw-evict": "schedule"
+   },
+   "items": [
+    {
+     "do": "probe"
+    },
+    {
+     "do": "warmup",
+     "world": "w250"
+    },
+    {
+     "do": "adaptive",
+     "name": "allsys",
+     "family": "iso",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b0",
+      "b4",
+      "b8",
+      "b12",
+      "b16",
+      "b20",
+      "b24",
+      "b28",
+      "b32",
+      "b36",
+      "b40",
+      "b44",
+      "b48",
+      "b52",
+      "b56",
+      "b60",
+      "b64",
+      "b68",
+      "b72",
+      "b76",
+      "b80",
+      "b84",
+      "b88",
+      "b92",
+      "b96",
+      "b100",
+      "b104",
+      "b108",
+      "b112",
+      "b116",
+      "b120",
+      "b124",
+      "b128",
+      "b132",
+      "b136",
+      "b140",
+      "b144",
+      "b148",
+      "b152",
+      "b156",
+      "b160",
+      "b164",
+      "b168",
+      "b172",
+      "b176",
+      "b180",
+      "b184",
+      "b188",
+      "b192",
+      "b196",
+      "b200",
+      "b204",
+      "b208",
+      "b212",
+      "b216",
+      "b220",
+      "b224",
+      "b228",
+      "b232",
+      "b236",
+      "b240",
+      "b244",
+      "b248"
+     ],
+     "repeat": 0,
+     "groups": "all",
+     "dispatch": "agent",
+     "memo": "on",
+     "guard": false,
+     "step_timeout_s": 14400
+    }
+   ]
+  }
+ ]
+}

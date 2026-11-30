@@ -363,11 +363,13 @@ def phase_worlds(a):
         path = os.path.join(a.out, f"profiles_{n}.csv")
         with open(path, "w", newline="", encoding="utf-8") as h:
             w = csv.writer(h)
+            # topics: the persona's two interest topics (OASIS's topic-based follow rule,
+            # follow_graph.py core:...); OASIS ignores the column
             w.writerow(["", "user_id", "name", "username", "following_agentid_list",
-                        "previous_tweets", "user_char", "description"])
+                        "previous_tweets", "user_char", "description", "topics"])
             for i, p in enumerate(ps[:n]):  # the first n personas: worlds are nested
                 w.writerow([i, i, p["realname"], p["username"], str(follow[i]), "[]",
-                            p["persona"], p["bio"]])
+                            p["persona"], p["bio"], json.dumps(p.get("topics") or [])])
         print(f"wrote {path}: {n} agents, {len(edges)} follow edges")
 
 

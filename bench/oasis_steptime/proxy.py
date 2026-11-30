@@ -24,6 +24,32 @@ Chat completions
 POST /mw/preprefill {sim, agent, step, messages} (R4.4): a prefix-only request (max_tokens 1)
   with the tools and sampling parameters of that agent's last call, recorded as kind
   "preprefill".
+POST /mw/schedule {sim, step, agents, key_sim}: the next step's agent order for the server's KV
+  prefetcher (docs/kv_host_prefetch.md), forwarded to SGLang's POST /mw/prefetch (added by
+  sglang_hooks/mw_prefetch.py when MW_SGL_PREFETCH is set; 404 otherwise) and recorded in
+  <out>/prefetch_hints.jsonl.
+--dispatch agent (docs/adaptive_scheduler.md): holds chat calls and forwards them in batches sorted by (step, agent,
+  call, arrival). When the orchestrator has posted the step's expected calls (POST /mw/expect {step, sims: {sim:
+  n_calls}}, sent before it releases a lockstep group), a step's batch goes out once every expected call is in
+  ("complete"), or after --barrier-timeout s ("timeout"); calls for a step already released go straight through
+  ("late"). Without an expectation it falls back to a quiet window ("window"): flush when no new call has arrived
+  for --window seconds (or the oldest has waited --window-max). Either way calls are forwarded one every
+  --spacing seconds so they reach the server's queue in that order: the same agent's call from every concurrent
+  branch arrives back to back and shares its prefix while it is resident, also when the queue is longer than
+  the 128 requests above which SGLang's longest-prefix-match policy falls back to FCFS. Each record gets
+  dispatch, dispatch_mode, m_released and hold_s; each batch is logged in <out>/dispatch_log.jsonl. POST /mw/config {"dispatch": "fcfs"|"agent"} switches it per item.
+  Expectations are per lockstep group: two groups may run the same step at once (POST /mw/expect with disjoint
+  sims); a call joins the expectation that lists its sim, and "late" means its own group's batch already went out.
+--memo on (adversarial review 2026-11-27, docs/reviews/2026-11-27-systems-review.md): branches share the "crn" RNG
+  key, so the same agent's call at the same step gets the same seed in every branch, and its prompt is often byte
+  identical across branches (36.6% of calls per GPU in job 63508559; 93% at step 7). Under deterministic inference
+  the server's answer is then identical too, so the proxy sends each distinct request once (single flight, keyed on
+  the request body without rid/priority) and returns the same bytes to every caller. Only status-200 answers are
+  reused; a failed leader makes each waiter send its own request. Tool-call ids are rekeyed per caller as usual (they
+  are keyed on rng_key, agent, step, call, so they agree too). Records get memo: "leader" | "hit" | "wait" | null
+  and memo_of (the leader's rid); hit/wait records copy the leader's usage, so token sums over records count the
+  work the clients asked for, not what the server did (use memo == "hit"/"wait" to separate). Completed answers are
+  kept for --memo-max entries (LRU). POST /mw/config {"memo": "on"|"off"} switches it per item (and clears it).
 Polls /metrics every --poll seconds into <out>/metrics.csv (R4.1).
 
 Usage: python proxy.py --upstream http://127.0.0.1:30000 --port 30010 --out DIR
@@ -34,8 +60,9 @@ import hashlib
 import json
 import os
 import time
+from collections import OrderedDict
 
-from aiohttp import ClientSession, ClientTimeout, TCPConnector, web
+from aiohttp import ClientConnectionError, ClientSession, ClientTimeout, TCPConnector, web
 
 METRICS = ("sglang:num_running_reqs", "sglang:num_queue_reqs", "sglang:token_usage",
            "sglang:gen_throughput", "sglang:cache_hit_rate", "sglang:num_used_tokens",
@@ -56,6 +83,15 @@ def parse_args():
     p.add_argument("--max-tokens", type=int, default=1024)
     p.add_argument("--priority", choices=["none", "barrier"], default="none")
     p.add_argument("--poll", type=float, default=0.25)
+    p.add_argument("--dispatch", choices=["fcfs", "agent"], default="fcfs")
+    p.add_argument("--window", type=float, default=0.3, help="agent dispatch: quiescence before a flush (s)")
+    p.add_argument("--window-max", type=float, default=3.0, help="agent dispatch: longest hold (s)")
+    p.add_argument("--spacing", type=float, default=0.0005, help="agent dispatch: gap between forwards (s)")
+    p.add_argument("--barrier-timeout", type=float, default=120.0,
+                   help="agent dispatch: longest wait for a step's expected calls before releasing what is in (s)")
+    p.add_argument("--memo", choices=["off", "on"], default="off",
+                   help="serve byte-identical keyed calls once and share the answer (see the module doc)")
+    p.add_argument("--memo-max", type=int, default=20000, help="completed answers kept for --memo on")
     return p.parse_args()
 
 
@@ -95,6 +131,16 @@ class Proxy:
         self.seq = 0
         self.inflight = {}  # sim -> calls in flight
         self.last = {}      # (sim, agent) -> last chat request body
+        self.held = []      # agent dispatch: [(sort key, future)] waiting for the next flush
+        self.flusher = None
+        self.dispatches = 0
+        self.last_arrival = 0.0
+        self.expect = {}    # (step, gid) -> {"sims": {sim: n}, "count": {sim: k}, "held": [...], "m": t, "timer": task}
+        self.released = set()  # (step, sim) whose group's batch has gone out (later calls pass straight through)
+        self.memo_done = OrderedDict()  # memo key -> (status, out, leader rid, t_send, t_recv)
+        self.memo_flight = {}           # memo key -> future of (status, out, leader rid, t_send, t_recv)
+        self.memo_stats = {"leader": 0, "hit": 0, "wait": 0, "fallback": 0}
+        self.upstream_retries = 0  # dropped upstream connections retried (forward)
 
     def sink(self, sim):
         if sim not in self.files:
@@ -115,13 +161,40 @@ class Proxy:
         for f in self.files.values():
             f.close()
 
+    UPSTREAM_RETRIES = 4
+
     async def forward(self, method, path, body):
+        """Send to SGLang. A dropped connection (SGLang closing a pooled keep-alive connection as we reuse it:
+        ServerDisconnectedError / ECONNRESET) is retried instead of surfacing as a 500, which made OASIS skip that
+        agent's action (3 calls in job 63508559, 5 in 64557587; each diverged its branch). A retry resends the
+        same body (seed included, so deterministic inference gives the same answer) with a suffixed rid, and is
+        logged to upstream_retries.jsonl."""
         t_send = mono()
-        async with self.http.request(method, self.a.upstream + path, data=body,
-                                     headers={"Content-Type": "application/json"}) as r:
-            out = await r.read()
-            status = r.status
-        return status, out, t_send, mono()
+        for attempt in range(self.UPSTREAM_RETRIES + 1):
+            data = body
+            if attempt:
+                try:
+                    j = json.loads(body)
+                    if isinstance(j, dict) and "rid" in j:
+                        j["rid"] = f"{j['rid']}.retry{attempt}"
+                        data = json.dumps(j).encode()
+                except ValueError:
+                    pass
+            try:
+                async with self.http.request(method, self.a.upstream + path, data=data,
+                                             headers={"Content-Type": "application/json"}) as r:
+                    out = await r.read()
+                    status = r.status
+                return status, out, t_send, mono()
+            except ClientConnectionError as e:
+                self.upstream_retries += 1
+                with open(os.path.join(self.a.out, "upstream_retries.jsonl"), "a") as f:
+                    f.write(json.dumps({"m": mono(), "wall": time.time(), "path": path, "attempt": attempt + 1,
+                                        "will_retry": attempt < self.UPSTREAM_RETRIES,
+                                        "error": f"{type(e).__name__}: {e}"}) + "\n")
+                if attempt == self.UPSTREAM_RETRIES:
+                    raise
+                await asyncio.sleep(0.2 * (attempt + 1))
 
     def slot(self, headers):
         s = {k: headers.get(h) for k, h in SLOT_HEADERS.items()}
@@ -152,17 +225,151 @@ class Proxy:
         if s["kind"] == "call":
             self.last[(s["sim"], s["agent"])] = req
         self.inflight[s["sim"]] = n_inflight + 1
+        hold = None
+        if self.a.dispatch == "agent" and s["kind"] == "call":
+            hold = await self.hold((s["step"], s["agent"], s["call"], seq), s["sim"])
+        memo = None
         try:
-            status, out, t_send, t_recv = await self.forward(
-                "POST", "/v1/chat/completions", json.dumps(req).encode())
+            if getattr(self.a, "memo", "off") == "on" and s["kind"] == "call" and s["rng_key"] is not None:
+                status, out, t_send, t_recv, memo = await self.memo_forward(req)
+            else:
+                status, out, t_send, t_recv = await self.forward(
+                    "POST", "/v1/chat/completions", json.dumps(req).encode())
         finally:
             self.inflight[s["sim"]] -= 1
         upstream_ids = None
         if status == 200 and s["kind"] == "call" and s["rng_key"] is not None:
             out, upstream_ids = rekey_tool_calls(out, s)
         self.record(s, seq, req, status, out, m_in, wall_in, t_send, t_recv, n_inflight,
-                    request.headers.get("x-stainless-retry-count"), upstream_ids)
+                    request.headers.get("x-stainless-retry-count"), upstream_ids, hold, memo)
         return web.Response(body=out, status=status, content_type="application/json")
+
+    @staticmethod
+    def memo_key(req):
+        body = {k: v for k, v in req.items() if k not in ("rid", "priority")}
+        return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    async def memo_forward(self, req):
+        """Single-flight forward: (status, out, t_send, t_recv, {"memo": kind, "memo_of": leader rid, "memo_key"})."""
+        key = self.memo_key(req)
+        hit = self.memo_done.get(key)
+        if hit is not None:
+            self.memo_done.move_to_end(key)
+            self.memo_stats["hit"] += 1
+            st, out, lead, ts, tr = hit
+            return st, out, ts, tr, {"memo": "hit", "memo_of": lead, "memo_key": key}
+        fut = self.memo_flight.get(key)
+        if fut is not None:
+            st, out, lead, ts, tr = await asyncio.shield(fut)
+            if st == 200:
+                self.memo_stats["wait"] += 1
+                return st, out, ts, tr, {"memo": "wait", "memo_of": lead, "memo_key": key}
+            self.memo_stats["fallback"] += 1  # the leader failed: ask for ourselves, without memo
+            st, out, ts, tr = await self.forward("POST", "/v1/chat/completions", json.dumps(req).encode())
+            return st, out, ts, tr, {"memo": "fallback", "memo_of": lead, "memo_key": key}
+        fut = asyncio.get_running_loop().create_future()
+        self.memo_flight[key] = fut
+        self.memo_stats["leader"] += 1
+        try:
+            st, out, ts, tr = await self.forward("POST", "/v1/chat/completions", json.dumps(req).encode())
+        except BaseException:
+            fut.set_result((599, b"{}", req["rid"], mono(), mono()))
+            self.memo_flight.pop(key, None)
+            raise
+        fut.set_result((st, out, req["rid"], ts, tr))
+        self.memo_flight.pop(key, None)
+        if st == 200:
+            self.memo_done[key] = (st, out, req["rid"], ts, tr)
+            while len(self.memo_done) > self.a.memo_max:
+                self.memo_done.popitem(last=False)
+        return st, out, ts, tr, {"memo": "leader", "memo_of": None, "memo_key": key}
+
+    async def hold(self, key, sim):
+        """Agent dispatch: park this call until its batch is released in (step, agent, call) order."""
+        m0 = mono()
+        step = key[0]
+        if (step, sim) in self.released:  # e.g. a retry after its group's batch went out: nothing to order it against
+            return {"dispatch": "agent", "dispatch_mode": "late", "dispatch_batch": None, "dispatch_rank": None,
+                    "m_released": m0, "hold_s": 0.0}
+        fut = asyncio.get_running_loop().create_future()
+        ek = next((k for k, e in self.expect.items() if k[0] == step and sim in e["sims"]), None)
+        if ek is not None:
+            e = self.expect[ek]
+            e["held"].append((key, fut, m0))
+            e["count"][sim] += 1
+            if all(e["count"][x] >= n for x, n in e["sims"].items()):
+                asyncio.create_task(self.release(ek, "complete"))
+        else:
+            self.held.append((key, fut, m0))
+            self.last_arrival = m0
+            if self.flusher is None or self.flusher.done():
+                self.flusher = asyncio.create_task(self.flush_held())
+        rank, batch, m_rel, mode = await fut
+        return {"dispatch": "agent", "dispatch_mode": mode, "dispatch_batch": batch, "dispatch_rank": rank,
+                "m_released": m_rel, "hold_s": round(m_rel - m0, 4)}
+
+    async def expect_step(self, request):
+        """POST /mw/expect {"step": s, "sims": {sim: n_calls}}: the lockstep group about to run step s and how many
+        calls each branch will make; agent dispatch then releases step s's calls as one batch once all are in."""
+        b = await request.json()
+        step, sims = int(b["step"]), {k: int(v) for k, v in b["sims"].items()}
+        ek = (step, tuple(sorted(sims)))
+        # a stale expectation for any of these sims at this step (e.g. an aborted item): let its calls go
+        for k in [k for k, e in self.expect.items() if k[0] == step and set(e["sims"]) & set(sims)]:
+            old = self.expect.pop(k)
+            if old["timer"] is not None:
+                old["timer"].cancel()
+            await self.send_batch(old, step, "superseded")
+        for x in sims:
+            self.released.discard((step, x))
+        e = {"sims": sims, "count": {x: 0 for x in sims}, "held": [], "m": mono(), "timer": None}
+        self.expect[ek] = e
+        e["timer"] = asyncio.create_task(self.expire(ek, e))
+        return web.json_response({"step": step, "calls": sum(sims.values()), "sims": len(sims)})
+
+    async def expire(self, ek, e):
+        await asyncio.sleep(getattr(self.a, "barrier_timeout", 120.0))
+        if self.expect.get(ek) is e:
+            await self.release(ek, "timeout")
+
+    async def release(self, ek, why):
+        e = self.expect.pop(ek, None)
+        if e is None:
+            return
+        for x in e["sims"]:
+            self.released.add((ek[0], x))
+        if why != "timeout" and e["timer"] is not None:
+            e["timer"].cancel()
+        await self.send_batch(e, ek[0], why)
+
+    async def send_batch(self, e, step, why):
+        batch = sorted(e["held"], key=lambda x: x[0])
+        self.dispatches += 1
+        n = self.dispatches
+        with open(os.path.join(self.a.out, "dispatch_log.jsonl"), "a") as f:
+            f.write(json.dumps({"batch": n, "step": step, "mode": why, "calls": len(batch),
+                                "expected": sum(e["sims"].values()), "sims": len(e["sims"]),
+                                "short": {x: e["sims"][x] - k for x, k in e["count"].items() if k < e["sims"][x]},
+                                "m_expect": e["m"], "m_release": mono(),
+                                "wait_s": round(mono() - e["m"], 3)}) + "\n")
+        for i, (_, fut, _) in enumerate(batch):
+            if not fut.done():
+                fut.set_result((i, n, mono(), why))
+            await asyncio.sleep(self.a.spacing)  # let this request reach the server before the next
+
+    async def flush_held(self):
+        while self.held:
+            oldest = min(m for _, _, m in self.held)
+            now = mono()
+            if now - self.last_arrival < self.a.window and now - oldest < self.a.window_max:
+                await asyncio.sleep(min(self.a.window - (now - self.last_arrival),
+                                        self.a.window_max - (now - oldest)) + 0.001)
+                continue
+            batch, self.held = sorted(self.held, key=lambda x: x[0]), []
+            self.dispatches += 1
+            for i, (_, fut, _) in enumerate(batch):
+                fut.set_result((i, self.dispatches, mono(), "window"))
+                await asyncio.sleep(self.a.spacing)  # let this request reach the server before the next
 
     async def preprefill(self, request):
         m_in, wall_in = mono(), time.time()
@@ -182,8 +389,24 @@ class Proxy:
                     self.inflight.get(b["sim"], 0), None)
         return web.json_response({"ok": status == 200})
 
+    async def schedule(self, request):
+        m_in = mono()
+        b = await request.json()
+        fwd = {k: b.get(k) for k in ("sim", "step", "agents", "key_sim", "horizon")}
+        status, out, t_send, t_recv = await self.forward("POST", "/mw/prefetch",
+                                                         json.dumps(fwd).encode())
+        if "hints" not in self.files:
+            self.files["hints"] = open(os.path.join(self.a.out, "prefetch_hints.jsonl"), "a")
+        f = self.files["hints"]
+        f.write(json.dumps({**fwd, "n": len(fwd["agents"] or []), "status": status,
+                            "m_in": m_in, "m_up_send": t_send, "m_up_recv": t_recv,
+                            "m_client_send": b.get("m_client_send"), "wall": time.time(),
+                            "response": out.decode(errors="replace")[:200]}) + "\n")
+        f.flush()
+        return web.json_response({"ok": status == 200, "status": status})
+
     def record(self, s, seq, req, status, out, m_in, wall_in, t_send, t_recv, n_inflight,
-               retry, upstream_ids=None):
+               retry, upstream_ids=None, hold=None, memo=None):
         try:
             resp = json.loads(out)
         except ValueError:
@@ -195,20 +418,33 @@ class Proxy:
                "m_in": m_in, "wall_in": wall_in, "m_up_send": t_send, "m_up_recv": t_recv,
                "m_out": mono(), "retry_count": retry, "status": status,
                "reasoning": msg.get("reasoning_content"), "usage": resp.get("usage"),
-               "upstream_tool_call_ids": upstream_ids,
+               "upstream_tool_call_ids": upstream_ids, **(hold or {"dispatch": "fcfs"}),
+               **(memo or {"memo": None}),
                "request": req, "response": resp}
         f = self.sink(s["sim"])
         f.write(json.dumps(rec) + "\n")
         f.flush()
 
     async def config(self, request):
-        """POST /mw/config {"priority": "none"|"barrier"}: per-arm proxy settings."""
+        """POST /mw/config {"priority": "none"|"barrier", "dispatch": "fcfs"|"agent"}: per-arm proxy settings."""
         b = await request.json()
         if "priority" in b:
             self.a.priority = b["priority"]
+        if b.get("memo") in ("on", "off"):
+            self.a.memo = b["memo"]
+            self.memo_done.clear()  # each item starts cold, so items stay comparable
+            with open(os.path.join(self.a.out, "memo_stats.jsonl"), "a") as f:
+                f.write(json.dumps({"m": mono(), "wall": time.time(), "memo": b["memo"], **self.memo_stats}) + "\n")
+            self.memo_stats = {k: 0 for k in self.memo_stats}
+        if b.get("dispatch") in ("fcfs", "agent"):
+            self.a.dispatch = b["dispatch"]
+            for ek in list(self.expect):  # a new item starts: drop the last one's expectations
+                await self.release(ek, "reset")
+            self.released.clear()
         with open(os.path.join(self.a.out, "proxy_config_changes.jsonl"), "a") as f:
             f.write(json.dumps({"m": mono(), "wall": time.time(), **b}) + "\n")
-        return web.json_response({"priority": self.a.priority})
+        return web.json_response({"priority": self.a.priority, "dispatch": self.a.dispatch,
+                                  "memo": getattr(self.a, "memo", "off")})
 
     async def passthrough(self, request):
         status, out, _, _ = await self.forward(request.method, request.path_qs,
@@ -254,6 +490,8 @@ def main():
     app.router.add_post("/v1/chat/completions", proxy.chat)
     app.router.add_post("/mw/preprefill", proxy.preprefill)
     app.router.add_post("/mw/config", proxy.config)
+    app.router.add_post("/mw/expect", proxy.expect_step)
+    app.router.add_post("/mw/schedule", proxy.schedule)
     app.router.add_route("*", "/{tail:.*}", proxy.passthrough)
     web.run_app(app, host="127.0.0.1", port=args.port, print=None)
 

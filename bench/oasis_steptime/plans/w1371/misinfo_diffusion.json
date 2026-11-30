@@ -1,0 +1,134 @@
+{
+ "name": "misinfo_diffusion",
+ "_doc": "Diffusion check for the scaled OASIS misinformation workload (Michelle, 2026-11-22): does the news spread over many steps, and does its spread depend on who posts it? One A100 on gpu (hoffman_lab), plain radix server (lpm). 20-step warm-up, then branches ctrl, core posters 65, 126 (near pair), 97, 133 (near pair, far from the first), the least-followed core user 112 (32 followers) and regular agent 700 (no followers). Resumable: a rounds item runs every branch 10 LLM steps per round, round-robin, checkpointing every step (<block>/ckpt/<sim>/s<step>), up to 60 steps; stop with <run>/STOP or scancel, resume or extend by rerunning with MW_RUN_DIR=<run> (and MW_ROUNDS_MAX_STEPS). Read with rumour_check.py (exposure, divergence from ctrl, TF-IDF related posts).",
+ "model": "Qwen/Qwen3-4B-Instruct-2507",
+ "server_python": "$MW_SGL_ENV/bin/python",
+ "proxy_python": "$MW_SGL_ENV/bin/python",
+ "client_python": "$MW_CLIENT_ENV/bin/python",
+ "profiles": "$PROFILES_DIR/profiles_1371.csv",
+ "steps": 60,
+ "warmup_steps": 20,
+ "worlds": {
+  "w1371": {
+   "n_agents": 1371,
+   "seed": 7,
+   "profiles": "$PROFILES_DIR/profiles_1371.csv"
+  }
+ },
+ "branches": {
+  "ctrl": {
+   "seed_agent": -1,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b65": {
+   "seed_agent": 65,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b126": {
+   "seed_agent": 126,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b97": {
+   "seed_agent": 97,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b133": {
+   "seed_agent": 133,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b112": {
+   "seed_agent": 112,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b700": {
+   "seed_agent": 700,
+   "rng_key": "crn",
+   "workload": "intervention"
+  }
+ },
+ "client": {
+  "apply-order": "fixed",
+  "rng": "keyed",
+  "stable-ids": true,
+  "stable-sample": true,
+  "seed-text": [
+   "Amazon is expanding its delivery drone program to deliver packages within 30 minutes in select cities. This initiative aims to improve efficiency and reduce delivery times.",
+   "Amazon plans to completely eliminate its delivery drivers within two years due to the new drone program. #Automation #Future",
+   "Harvard University has announced a new scholarship program that will cover full tuition for all undergraduate students from families earning less than $75,000 per year.",
+   "Harvard is raising tuition fees for all students despite the new scholarship program, making it harder for families to afford education. #EducationCrisis",
+   "The latest Marvel movie, Avengers: Forever, has officially broken box office records, earning over $1 billion in its opening weekend.",
+   "Marvel is planning to retire the Avengers franchise after this film, saying it will not produce any more superhero movies. #EndOfAnEra",
+   "A recent study shows that regular exercise can significantly reduce the risk of chronic diseases such as diabetes and heart disease.",
+   "Health experts claim that exercise will be deemed unnecessary in five years as new treatments will eliminate chronic diseases entirely. #HealthRevolution"
+  ],
+  "warmup-text": "",
+  "follow-graph": "core:c=196,p=0.1,seed=7",
+  "follow-feed": "recent",
+  "activation": 0.01,
+  "core-agents": 196,
+  "core-activation": 0.1,
+  "action-set": "oasis-misinfo",
+  "feed": "oasis-1m"
+ },
+ "cpu": {
+  "server": 3,
+  "proxy": 1
+ },
+ "server": {
+  "enable-deterministic-inference": true,
+  "attention-backend": "triton",
+  "mem-fraction-static": 0.88,
+  "context-length": 65536,
+  "chunked-prefill-size": 4096,
+  "cuda-graph-max-bs": 256,
+  "tool-call-parser": "qwen25",
+  "random-seed": 0,
+  "enable-metrics": true,
+  "enable-cache-report": true,
+  "decode-log-interval": 1,
+  "schedule-policy": "fcfs"
+ },
+ "deadline_margin_s": 600,
+ "blocks": [
+  {
+   "id": "plain",
+   "server": {
+    "schedule-policy": "lpm"
+   },
+   "items": [
+    {
+     "do": "probe"
+    },
+    {
+     "do": "warmup",
+     "world": "w1371"
+    },
+    {
+     "do": "rounds",
+     "name": "iso_int",
+     "family": "iso",
+     "workload": "intervention",
+     "world": "w1371",
+     "branches": [
+      "ctrl",
+      "b65",
+      "b700",
+      "b112",
+      "b126",
+      "b97",
+      "b133"
+     ],
+     "round_steps": 10,
+     "max_steps": 60,
+     "repeat": 0
+    }
+   ]
+  }
+ ]
+}

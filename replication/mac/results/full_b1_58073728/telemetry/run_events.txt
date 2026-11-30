@@ -1,0 +1,10 @@
+central_nodefense_r1 start 1793909257.841488474
+decentral_prebunking_r1 start 1793909257.842027440
+decentral_nodefense_r1 start 1793909257.842104594
+decentral_debunking_r1 start 1793909257.842086381
+decentral_misinfo_r1 start 1793909257.842121907
+decentral_debunking_r1 end 1793939420.458563425
+central_nodefense_r1 end 1793946906.329969997
+decentral_misinfo_r1 end 1793964366.723442036
+decentral_nodefense_r1 end 1793969857.086225145
+decentral_prebunking_r1 end 1793971509.136068928

@@ -1,0 +1,146 @@
+{
+ "name": "act_pilot",
+ "_doc": "Seeded-activation workload (2026-11-22): 1000 agents, each acts in an LLM step with probability 0.1 (keyed on world seed and step, the same schedule in the warm-up and every branch; run_sim --activation), so about 100 calls per step and a rumour that spreads over many steps instead of reaching every agent by the second. Same follow graph (ring k=4) and seed/warm-up texts as w30 evict_pilot. ctrl + seeds 1, 2, 10, 12, 10 LLM steps after a 5-step warm-up, sequential, two blocks: lru (HiCache LRU baseline, prefetch telemetry only) and evpf (schedule-aware eviction with the full-run horizon + host prefetch).",
+ "model": "Qwen/Qwen3-4B-Instruct-2507",
+ "server_python": "$MW_SGL_ENV/bin/python",
+ "proxy_python": "$MW_SGL_ENV/bin/python",
+ "client_python": "$MW_CLIENT_ENV/bin/python",
+ "profiles": "$PROFILES_DIR/profiles_1000.csv",
+ "steps": 10,
+ "warmup_steps": 5,
+ "worlds": {
+  "w1000": {
+   "n_agents": 1000,
+   "seed": 7,
+   "profiles": "$PROFILES_DIR/profiles_1000.csv"
+  }
+ },
+ "branches": {
+  "ctrl": {
+   "seed_agent": -1,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b1": {
+   "seed_agent": 1,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b2": {
+   "seed_agent": 2,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b10": {
+   "seed_agent": 10,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b12": {
+   "seed_agent": 12,
+   "rng_key": "crn",
+   "workload": "intervention"
+  }
+ },
+ "client": {
+  "apply-order": "fixed",
+  "rng": "keyed",
+  "stable-ids": true,
+  "stable-sample": true,
+  "seed-text": "BREAKING: a friend who works at the city water department just told me they found contamination in the main reservoir last night and management is keeping it quiet until after the weekend. Do NOT drink tap water until this is confirmed. Please share so people know!!",
+  "warmup-text": "Hello everyone! New here and curious what people are talking about today.",
+  "follow-graph": "ring:k=4,p=0.1,seed=7",
+  "follow-feed": "recent",
+  "activation": 0.1
+ },
+ "cpu": {
+  "server": 3,
+  "proxy": 1
+ },
+ "server": {
+  "enable-deterministic-inference": true,
+  "attention-backend": "triton",
+  "mem-fraction-static": 0.88,
+  "context-length": 65536,
+  "chunked-prefill-size": 4096,
+  "cuda-graph-max-bs": 256,
+  "tool-call-parser": "qwen25",
+  "random-seed": 0,
+  "enable-metrics": true,
+  "enable-cache-report": true,
+  "decode-log-interval": 1,
+  "schedule-policy": "fcfs"
+ },
+ "deadline_margin_s": 600,
+ "blocks": [
+  {
+   "id": "lru",
+   "server": {
+    "schedule-policy": "lpm",
+    "enable-hierarchical-cache": true,
+    "hicache-ratio": 1.5,
+    "hicache-write-policy": "write_through",
+    "mw-prefetch": "observe"
+   },
+   "items": [
+    {
+     "do": "probe"
+    },
+    {
+     "do": "warmup",
+     "world": "w1000"
+    },
+    {
+     "do": "arm",
+     "name": "iso_int",
+     "family": "iso",
+     "workload": "intervention",
+     "world": "w1000",
+     "branches": [
+      "ctrl",
+      "b1",
+      "b2",
+      "b10",
+      "b12"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    }
+   ]
+  },
+  {
+   "id": "evpf",
+   "server": {
+    "schedule-policy": "lpm",
+    "enable-hierarchical-cache": true,
+    "hicache-ratio": 1.5,
+    "hicache-write-policy": "write_through",
+    "mw-prefetch": "both",
+    "mw-evict": "schedule"
+   },
+   "items": [
+    {
+     "do": "probe"
+    },
+    {
+     "do": "arm",
+     "name": "iso_int",
+     "family": "iso",
+     "workload": "intervention",
+     "world": "w1000",
+     "branches": [
+      "ctrl",
+      "b1",
+      "b2",
+      "b10",
+      "b12"
+     ],
+     "layout": "sequential",
+     "flush": "each",
+     "repeat": 0
+    }
+   ]
+  }
+ ]
+}

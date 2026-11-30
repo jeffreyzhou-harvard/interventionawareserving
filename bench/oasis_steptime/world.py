@@ -36,6 +36,28 @@ ACTIONS = [ActionType.CREATE_POST, ActionType.LIKE_POST, ActionType.REPOST, Acti
 PLATFORM_PARAMS = {"recsys_type": "random", "refresh_rec_post_count": 3, "max_rec_post_len": 3,
                    "following_post_count": 3}
 
+# OASIS paper's misinformation experiment (arXiv 2411.11581 Sec. 3.5): create post, repost, like,
+# dislike, follow, create comment, like comment, dislike comment; do nothing added (every OASIS
+# action set has it). Feed sizes from OASIS's own 1M-agent script
+# (examples/experiment/twitter_simulation_1M_agents/twitter_simulation_1m.py).
+ACTION_SETS = {
+    "default": list(ACTIONS),
+    "oasis-misinfo": [ActionType.CREATE_POST, ActionType.REPOST, ActionType.LIKE_POST,
+                      ActionType.DISLIKE_POST, ActionType.FOLLOW, ActionType.CREATE_COMMENT,
+                      ActionType.LIKE_COMMENT, ActionType.DISLIKE_COMMENT, ActionType.DO_NOTHING],
+}
+FEEDS = {"default": dict(PLATFORM_PARAMS),
+         "oasis-1m": {"recsys_type": "random", "refresh_rec_post_count": 2, "max_rec_post_len": 2,
+                      "following_post_count": 3}}
+
+
+def configure(action_set="default", feed="default"):
+    """Pick the agents' action set and the platform's feed sizes (read by build_env). Must be the
+    same in the warm-up and every branch (run_sim checks it against the snapshot)."""
+    global ACTIONS, PLATFORM_PARAMS
+    ACTIONS = list(ACTION_SETS[action_set])
+    PLATFORM_PARAMS = dict(FEEDS[feed])
+
 
 def _patch_quote_reports():
     """OASIS ca8caa5 bug: PlatformUtils._add_comments_to_posts sets num_reports only for common
@@ -61,6 +83,60 @@ def _patch_quote_reports():
 
 _patch_quote_reports()
 OASIS_PATCHES = ["quote_post_num_reports"]  # recorded in each sim's meta
+
+FOLLOW_ORDER_LIKES = '"ORDER BY post.num_likes DESC "'
+# created_at is the Twitter clock's time step, written as a string (Clock.get_time_step)
+FOLLOW_ORDER_RECENT = ('"ORDER BY CAST(post.created_at AS INTEGER) DESC, post.num_likes DESC, '
+                       'post.post_id DESC "')
+
+
+def set_follow_feed(mode):
+    """How the in-network part of a refresh (posts by followees, `following_post_count` of them)
+    is ordered. OASIS ca8caa5 orders by likes alone ("likes", the default): ties, which are
+    nearly every post in our worlds (likes are about 2% of actions), come back in scan order,
+    oldest first, so a new post by a followee, the rumour included, rarely reaches the feed
+    through the follow edge. "recent" orders by time step, then likes, then post id: the
+    newest followee posts first, a total order (so it is also the same in every branch). Only
+    matters with a follow graph (follow_graph.py); patched in the source, so a changed OASIS
+    fails here, not mid-run."""
+    if mode not in ("likes", "recent"):
+        raise ValueError(f"follow feed {mode!r}: likes or recent")
+    if mode == "likes":
+        return
+    if getattr(Platform, "_mw_follow_feed", None) == mode:
+        return
+    f = Platform.refresh
+    src = textwrap.dedent(inspect.getsource(f))
+    if src.count(FOLLOW_ORDER_LIKES) != 1:
+        raise RuntimeError("OASIS Platform.refresh changed; check the follow-feed patch")
+    ns = {}
+    exec(compile(src.replace(FOLLOW_ORDER_LIKES, FOLLOW_ORDER_RECENT), inspect.getsourcefile(f), "exec"),
+         f.__globals__, ns)
+    Platform.refresh = ns[f.__name__]
+    Platform._mw_follow_feed = mode
+    OASIS_PATCHES.append("follow_feed_recent")
+
+
+def seed_follows(platform, edges):
+    """Insert (follower, followee) follow rows at the start of a fresh world, with the
+    follower and following counts agents see in their prompts, as OASIS's older
+    generate_agents did from following_agentid_list (generate_twitter_agent_graph, which
+    build_env uses, ignores that column). Call after env.reset() has signed the agents up
+    (user_id = agent_id)."""
+    if not edges:
+        return 0
+    t = platform.sandbox_clock.get_time_step()
+    pu = platform.pl_utils
+    pu._execute_many_db_command(
+        "INSERT INTO follow (follower_id, followee_id, created_at) VALUES (?, ?, ?)",
+        [(f, e, t) for f, e in edges], commit=True)
+    pu._execute_many_db_command(
+        "UPDATE user SET num_followings = num_followings + 1 WHERE user_id = ?",
+        [(f,) for f, _ in edges], commit=True)
+    pu._execute_many_db_command(
+        "UPDATE user SET num_followers = num_followers + 1 WHERE user_id = ?",
+        [(e,) for _, e in edges], commit=True)
+    return len(edges)
 
 
 def subset_profiles(src, n, dst):

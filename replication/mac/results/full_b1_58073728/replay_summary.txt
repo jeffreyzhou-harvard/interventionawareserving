@@ -1,0 +1,2 @@
+replayed 300 prompts one at a time in 587s: 178 identical (59.3%)
+max |logprob delta| per prompt: median 1.35e-01, max 2.43e+00
