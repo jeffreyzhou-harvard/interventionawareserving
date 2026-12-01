@@ -1,0 +1,26 @@
+== B20_full_b20bg0
+  33837 calls, 85367070 prompt tokens, fixed openings 24.1% of them
+  share of prompt tokens reused                      all    central_nodefense_r1  decentral_nodefense_r1
+  measured                                          1.6%                    1.8%                    1.4%
+  inf                                              28.9%                   30.4%                   28.0%
+  vllm @285k                                        1.6%                    1.8%                    1.4%
+  keep-reused @285k                                 7.8%                    7.1%                    8.2%
+  keep-opening @285k                               10.2%                    7.8%                   11.6%
+  belady @285k                                     19.1%                   16.2%                   20.7%
+  vllm @954k                                       10.6%                    8.5%                   11.9%
+  keep-reused @954k                                20.2%                   19.7%                   20.6%
+  keep-opening @954k                               22.4%                   22.8%                   22.2%
+  belady @954k                                     28.4%                   29.8%                   27.5%
+== B20_full_b20bg1
+  42058 calls, 113235061 prompt tokens, fixed openings 24.3% of them
+  share of prompt tokens reused                      all  decentral_debunking_r1  decentral_prebunking_r
+  measured                                          3.2%                    1.1%                    5.4%
+  inf                                              28.4%                   26.7%                   30.1%
+  vllm @285k                                        3.2%                    1.1%                    5.3%
+  keep-reused @285k                                 6.3%                    4.0%                    8.6%
+  keep-opening @285k                                7.9%                    5.8%                    9.9%
+  belady @285k                                     18.2%                   16.4%                   20.1%
+  vllm @954k                                        8.7%                    6.6%                   10.8%
+  keep-reused @954k                                14.9%                   12.9%                   16.9%
+  keep-opening @954k                               20.2%                   18.4%                   21.9%
+  belady @954k                                     26.6%                   25.0%                   28.3%

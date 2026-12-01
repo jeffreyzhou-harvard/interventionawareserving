@@ -132,6 +132,7 @@ centralized (Fig. 2), de-bunking lowest, then ban, then pre-bunking, against no 
 | `modal_mac.py`, `port_fanout.py`, `probe_compare.py` | the repost probe on Modal (2026-11-22): `job.sh` in one A100 container per server setup (vLLM version, `--generation-config`, prefix caching, ports per run); `port_fanout.py` forwards extra ports to the one vLLM, as the authors' deploy scripts do; `probe_compare.py` puts each setup's runs against the paper's interval step by step |
 | `opt_analysis.py` | call-level analysis of job outputs: prompt anatomy, prefix reuse bounds and cache simulations, what de-bunking touches, identical prompts across runs |
 | `server_load.py`, `server_load_b20b_2026-11-30.txt` | where the vLLM server's time goes, from a job's Prometheus dump: throughput by requests in flight and a two-term time model |
+| `kv_policy_sim.py`, `kv_policy_sim_b20b_2026-11-30.txt` | offline replay of a job's calls against a model of vLLM's KV block pool under several eviction policies (tests in `tests/test_kv_policy_sim.py`) |
 | `compare_2026-11-19.txt` | `compare_paper.py` on jobs 1-4 with the verdict and diagnostics (Fig. 2 against `decentral_nodefense`) |
 
 ## How we judge the replication (Michelle, 2026-11-05: fewer repeats, judged against the paper's own spread)
@@ -307,6 +308,26 @@ decentral_prebunking r1, decentral_debunking r1 (20 requests in flight per run, 
   and optimal eviction 27-29%: the pool is spent on feeds that never recur.
 - 36-50% of feed characters repeat a post in another agent's feed at the same step, but at different positions, so
   an exact prefix cache cannot use them.
+
+**An eviction policy that would reuse the openings** (`kv_policy_sim.py`,
+[kv_policy_sim_b20b_2026-11-30.txt](kv_policy_sim_b20b_2026-11-30.txt)). The script replays each job's calls
+against a model of vLLM 0.8.5's block pool that includes the requests in flight. Run as vLLM, the model gives the
+reuse the server measured in both jobs (g0: 1.6% overall, 1.8% and 1.4% by run; g1: 3.2%, 1.1% and 5.3% against a
+measured 5.4%). Share of prompt tokens reused:
+
+| Policy | g0, 286k pool (as run) | g0, 954k pool (vLLM alone on an A100) | g1, 286k | g1, 954k |
+|---|---|---|---|---|
+| vLLM (free blocks reused in the order they were freed) | 1.6% | 10.6% | 3.2% | 8.7% |
+| keep-reused: a block that was reused while cached is evicted last (server only) | 7.8% | 20.2% | 6.3% | 14.9% |
+| keep-opening: the client marks each action prompt's opening, evicted last | 10.2% | 22.4% | 7.9% | 20.2% |
+| Optimal eviction (needs the future) | 19.1% | 28.4% | 18.2% | 26.6% |
+| Unbounded cache | 28.9% | 28.9% | 28.4% | 28.4% |
+
+- g0 is central_nodefense + decentral_nodefense, g1 is decentral_prebunking + decentral_debunking. The openings
+  are 24% of prompt tokens, so keep-opening at 954k gets 83-93% of what a hint on action prompts can reach.
+- With the time model above, going from 1.6% to 22.4% reuse is about 12% of server time. Not run on a GPU.
+- Both policies are a change to where `BlockPool.free_blocks` puts a freed block; keep-opening also needs the
+  opening's length per request. The 286k pool is what is left when the runs' twhin-bert shares the GPU.
 
 **Where arms can share work.**
 
