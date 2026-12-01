@@ -340,8 +340,23 @@ prompt and in no other (7,241 of 7,241 sampled), at the block the simulation ass
   within 0.4 points of the simulation, no allocation failed, and the free queue stayed consistent.
 - `job.sh` stops at start-up if the hook is asked for and not installed, and the hook's counters are in
   `telemetry/vllm_req/kv_keep_<pid>.json`.
-- Not yet shown: the effect on wall time, and that results stay inside the paper's intervals (replies are computed
-  as before, but timing changes batching, which changes greedy replies on this server).
+- On a GPU (Modal run `keep_smoke1`, 2026-11-30, `results/modal_keep_smoke1/`): one A100 container per setup,
+  B20 and B20K, each running decentral_nodefense r1 and central_nodefense r1 for 12 steps on the shared-GPU
+  layout (286k pool). The hook installed and the server stayed up; 0 call errors in both.
+
+  | | B20 (vLLM's order) | B20K (keep-opening) |
+  |---|---|---|
+  | Prompt tokens reused, server-wide | 3.0% | 15.2% |
+  | Reused, decentral / central run | 2.7% / 3.6% | 16.8% / 11.6% |
+  | Action call latency, decentral / central | 7.54 s / 7.84 s | 5.85 s / 6.29 s |
+  | Step wall time, decentral / central | 105.4 s / 71.5 s | 77.5 s / 58.8 s |
+
+  The simulation of the first 20 minutes of job g0 gave 2.9% and 12.5%. The time difference (about 20% per call)
+  is one pair of runs on two different machines and is larger than the time model's roughly 9% for this much
+  reuse, so it is not a measured speed-up yet.
+- Not yet shown: the speed-up with repeats, anything on the two-GPU layout (954k pool, where the replay gives
+  10.7% without the hook and 22.5% with it), and that 100-step results stay inside the paper's intervals. Replies
+  are computed as before, but timing changes batching, which changes greedy replies on this server.
 
 **Where arms can share work.**
 

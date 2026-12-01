@@ -1,0 +1,1558 @@
+{
+ "meta": {
+  "git_rev": "4325a1e43e5da5b3601a7728cfee438432225639",
+  "slurm_job": "keep_smoke1",
+  "mac_rev": "b6daeff24883a4c253858c4dab3261383f888243",
+  "mac_patch": " oasis/inference/inference_thread.py                | 79 ++++++++++++++++++++\n oasis/social_agent/agent.py                        | 19 +++++\n oasis/social_platform/channel.py                   | 44 ++++++++++++\n oasis/social_platform/process_recsys_posts.py      |  8 ++-\n oasis/social_platform/recsys.py                    |  7 +-\n .../twitter_simulation_large.py                    | 84 +++++++++++++++++++++-\n 6 files changed, 236 insertions(+), 5 deletions(-)\n",
+  "mac_patch_sha": "657619dfa46487d2",
+  "model": "Qwen/Qwen2.5-7B-Instruct",
+  "served_as": "/mnt/petrelfs/renqibing/workspace/models/qwen",
+  "steps": 12,
+  "repeats": 10,
+  "conc": 2,
+  "conditions": [
+   "central_nodefense",
+   "decentral_nodefense"
+  ],
+  "run_spec": "decentral_nodefense:r1,central_nodefense:r1",
+  "gpu_util": "0.45",
+  "block_size": 32,
+  "split_gpus": 0,
+  "vllm_dev": "0",
+  "run_dev": "0",
+  "mac_run_gpu": "1",
+  "debunk_step": 6,
+  "vllm_generation_config": "auto",
+  "vllm_prefix_flag": "1",
+  "ports_per_run": 20,
+  "node": "modal",
+  "kv_keep": "off",
+  "logprobs": "top-5 per generated token (calls.jsonl.gz)",
+  "reasoning": "none: Qwen2.5-7B-Instruct has no reasoning channel; recorded as null per call",
+  "ban_arm": "skipped (Michelle, 2026-11-04): needs the paid gpt-4o-mini detector",
+  "model_snapshot": "a09a35458c702b33eeacc393d103063234e8bc28",
+  "gpu": "NVIDIA A100-SXM4-80GB, 620.70.06, 81920 MiB",
+  "cpus": "unknown",
+  "mem": "unknown",
+  "t_job_start": 1796085526
+ },
+ "runs": [
+  {
+   "run": "central_nodefense_r1",
+   "done": {
+    "rc": 0,
+    "terminated": 0,
+    "t_start": 1796085835.1716483,
+    "t_end": 1796086784.1935487,
+    "wall_s": 949,
+    "calls": 1476,
+    "steps": 12,
+    "npy": 1,
+    "pid": 595
+   },
+   "steps": 12,
+   "step_wall_s": {
+    "n": 12,
+    "mean": 71.476,
+    "p50": 68.195,
+    "p90": 79.557,
+    "p99": 110.077,
+    "max": 113.827
+   },
+   "phase_share": {
+    "rec": 0.125,
+    "rec_dump": 0.001,
+    "pre": 0.004,
+    "act": 0.82,
+    "ref": 0.05,
+    "shared": 0.0,
+    "post": 0.0
+   },
+   "n_act_per_step": {
+    "n": 12,
+    "mean": 118.167,
+    "p50": 118.0,
+    "p90": 129.7,
+    "p99": 130.89,
+    "max": 131.0
+   },
+   "per_step": [
+    {
+     "step": 1,
+     "wall": 62.02714252471924,
+     "n_act": 109,
+     "n_ref": 0,
+     "rec": 7.926648139953613,
+     "rec_dump": 0.07014060020446777,
+     "pre": 0.6048200130462646,
+     "act": 53.417633295059204,
+     "ref": 1.4066696166992188e-05,
+     "shared": 2.6226043701171875e-06,
+     "post": 0.007883787155151367,
+     "db_bytes": 2547712,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 6,
+      "post": 1861,
+      "follow": 99972,
+      "mute": 0,
+      "like": 75,
+      "dislike": 5,
+      "trace": 318,
+      "rec": 5000,
+      "comment": 62,
+      "comment_like": 0,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 2,
+     "wall": 60.20125389099121,
+     "n_act": 127,
+     "n_ref": 0,
+     "rec": 5.767077684402466,
+     "rec_dump": 0.05857348442077637,
+     "pre": 0.11626029014587402,
+     "act": 54.24435591697693,
+     "ref": 1.5497207641601562e-05,
+     "shared": 4.76837158203125e-06,
+     "post": 0.014966249465942383,
+     "db_bytes": 3346432,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 1905,
+      "follow": 99979,
+      "mute": 0,
+      "like": 152,
+      "dislike": 8,
+      "trace": 668,
+      "rec": 5000,
+      "comment": 150,
+      "comment_like": 4,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 3,
+     "wall": 65.10195875167847,
+     "n_act": 116,
+     "n_ref": 0,
+     "rec": 8.88292121887207,
+     "rec_dump": 0.09193801879882812,
+     "pre": 0.9862351417541504,
+     "act": 55.13061881065369,
+     "ref": 1.9073486328125e-05,
+     "shared": 3.814697265625e-06,
+     "post": 0.010222673416137695,
+     "db_bytes": 4161536,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 1934,
+      "follow": 99983,
+      "mute": 0,
+      "like": 208,
+      "dislike": 10,
+      "trace": 972,
+      "rec": 5000,
+      "comment": 245,
+      "comment_like": 6,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 4,
+     "wall": 56.66355061531067,
+     "n_act": 106,
+     "n_ref": 0,
+     "rec": 9.116631746292114,
+     "rec_dump": 0.06963133811950684,
+     "pre": 0.17257428169250488,
+     "act": 47.290074586868286,
+     "ref": 2.4080276489257812e-05,
+     "shared": 2.384185791015625e-06,
+     "post": 0.014612197875976562,
+     "db_bytes": 5009408,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 1957,
+      "follow": 99990,
+      "mute": 0,
+      "like": 255,
+      "dislike": 14,
+      "trace": 1253,
+      "rec": 5000,
+      "comment": 337,
+      "comment_like": 7,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 5,
+     "wall": 58.508748054504395,
+     "n_act": 102,
+     "n_ref": 100,
+     "rec": 9.024106502532959,
+     "rec_dump": 0.06178569793701172,
+     "pre": 0.15186190605163574,
+     "act": 49.255369663238525,
+     "ref": 0.0017256736755371094,
+     "shared": 3.814697265625e-06,
+     "post": 0.013894796371459961,
+     "db_bytes": 5861376,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 1983,
+      "follow": 99996,
+      "mute": 0,
+      "like": 292,
+      "dislike": 15,
+      "trace": 1526,
+      "rec": 5000,
+      "comment": 428,
+      "comment_like": 16,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 6,
+     "wall": 67.81061172485352,
+     "n_act": 115,
+     "n_ref": 0,
+     "rec": 9.49697232246399,
+     "rec_dump": 0.0595393180847168,
+     "pre": 0.12132763862609863,
+     "act": 58.10616660118103,
+     "ref": 2.7894973754882812e-05,
+     "shared": 3.0994415283203125e-06,
+     "post": 0.02657485008239746,
+     "db_bytes": 6836224,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2001,
+      "follow": 99999,
+      "mute": 0,
+      "like": 349,
+      "dislike": 16,
+      "trace": 1831,
+      "rec": 5000,
+      "comment": 533,
+      "comment_like": 22,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 7,
+     "wall": 79.73183012008667,
+     "n_act": 130,
+     "n_ref": 0,
+     "rec": 9.479086637496948,
+     "rec_dump": 0.0810556411743164,
+     "pre": 0.23476147651672363,
+     "act": 69.89941000938416,
+     "ref": 3.981590270996094e-05,
+     "shared": 6.67572021484375e-06,
+     "post": 0.03746986389160156,
+     "db_bytes": 7987200,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2025,
+      "follow": 100002,
+      "mute": 0,
+      "like": 397,
+      "dislike": 16,
+      "trace": 2162,
+      "rec": 5000,
+      "comment": 652,
+      "comment_like": 29,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 8,
+     "wall": 68.57846474647522,
+     "n_act": 115,
+     "n_ref": 0,
+     "rec": 9.464404344558716,
+     "rec_dump": 0.05850028991699219,
+     "pre": 0.17463278770446777,
+     "act": 58.863704681396484,
+     "ref": 2.4318695068359375e-05,
+     "shared": 3.0994415283203125e-06,
+     "post": 0.01719522476196289,
+     "db_bytes": 9023488,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2046,
+      "follow": 100007,
+      "mute": 0,
+      "like": 445,
+      "dislike": 17,
+      "trace": 2463,
+      "rec": 5000,
+      "comment": 756,
+      "comment_like": 36,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 9,
+     "wall": 77.9794442653656,
+     "n_act": 131,
+     "n_ref": 0,
+     "rec": 9.446497678756714,
+     "rec_dump": 0.0777132511138916,
+     "pre": 0.25623631477355957,
+     "act": 68.18366003036499,
+     "ref": 1.8835067749023438e-05,
+     "shared": 2.86102294921875e-06,
+     "post": 0.01531529426574707,
+     "db_bytes": 10235904,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2069,
+      "follow": 100009,
+      "mute": 0,
+      "like": 491,
+      "dislike": 17,
+      "trace": 2807,
+      "rec": 5000,
+      "comment": 883,
+      "comment_like": 51,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 10,
+     "wall": 113.82708096504211,
+     "n_act": 122,
+     "n_ref": 100,
+     "rec": 9.389309644699097,
+     "rec_dump": 0.0721886157989502,
+     "pre": 0.2157611846923828,
+     "act": 60.99632716178894,
+     "ref": 43.135031938552856,
+     "shared": 5.245208740234375e-06,
+     "post": 0.01845717430114746,
+     "db_bytes": 11411456,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2088,
+      "follow": 100015,
+      "mute": 0,
+      "like": 538,
+      "dislike": 18,
+      "trace": 3122,
+      "rec": 5000,
+      "comment": 996,
+      "comment_like": 56,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 11,
+     "wall": 75.87311625480652,
+     "n_act": 125,
+     "n_ref": 0,
+     "rec": 9.479834794998169,
+     "rec_dump": 0.07894325256347656,
+     "pre": 0.19495010375976562,
+     "act": 66.09847640991211,
+     "ref": 2.4080276489257812e-05,
+     "shared": 5.0067901611328125e-06,
+     "post": 0.020882606506347656,
+     "db_bytes": 12627968,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2105,
+      "follow": 100018,
+      "mute": 0,
+      "like": 564,
+      "dislike": 19,
+      "trace": 3420,
+      "rec": 5000,
+      "comment": 1115,
+      "comment_like": 63,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 12,
+     "wall": 71.40945315361023,
+     "n_act": 120,
+     "n_ref": 0,
+     "rec": 9.490780591964722,
+     "rec_dump": 0.06634140014648438,
+     "pre": 0.18978309631347656,
+     "act": 61.63826036453247,
+     "ref": 2.8133392333984375e-05,
+     "shared": 4.291534423828125e-06,
+     "post": 0.02425527572631836,
+     "db_bytes": 13852672,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2131,
+      "follow": 100026,
+      "mute": 0,
+      "like": 592,
+      "dislike": 23,
+      "trace": 3723,
+      "rec": 5000,
+      "comment": 1230,
+      "comment_like": 65,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    }
+   ],
+   "db_last": {
+    "bytes": 13852672,
+    "rows": {
+     "user": 1000,
+     "sqlite_sequence": 7,
+     "post": 2131,
+     "follow": 100026,
+     "mute": 0,
+     "like": 592,
+     "dislike": 23,
+     "trace": 3723,
+     "rec": 5000,
+     "comment": 1230,
+     "comment_like": 65,
+     "comment_dislike": 0,
+     "product": 0
+    }
+   },
+   "calls": 1476,
+   "calls_by_caller": {
+    "perform_action_by_llm": {
+     "n": 1428,
+     "prompt_tokens": {
+      "n": 1428,
+      "mean": 1765.552,
+      "p50": 1731.5,
+      "p90": 2386.5,
+      "p99": 2933.3,
+      "max": 3333.0
+     },
+     "completion_tokens": {
+      "n": 1428,
+      "mean": 136.752,
+      "p50": 129.0,
+      "p90": 188.0,
+      "p99": 267.19,
+      "max": 343.0
+     },
+     "cached_tokens": {
+      "n": 1428,
+      "mean": 62.723,
+      "p50": 0.0,
+      "p90": 32.0,
+      "p99": 736.0,
+      "max": 1792.0
+     },
+     "latency_s": {
+      "n": 1428,
+      "mean": 7.835,
+      "p50": 7.544,
+      "p90": 10.795,
+      "p99": 15.383,
+      "max": 21.001
+     },
+     "client_wait_s": {
+      "n": 1428,
+      "mean": 15.915,
+      "p50": 13.266,
+      "p90": 32.714,
+      "p99": 41.909,
+      "max": 47.394
+     },
+     "server_queue_s": {
+      "n": 1428,
+      "mean": 0.01,
+      "p50": 0.0,
+      "p90": 0.0,
+      "p99": 0.504,
+      "max": 1.006
+     },
+     "server_prefill_s": {
+      "n": 1428,
+      "mean": 0.232,
+      "p50": 0.174,
+      "p90": 0.459,
+      "p99": 0.929,
+      "max": 1.092
+     },
+     "server_decode_s": {
+      "n": 1428,
+      "mean": 7.251,
+      "p50": 6.972,
+      "p90": 10.185,
+      "p99": 14.728,
+      "max": 20.707
+     }
+    },
+    "update_reflection_memory": {
+     "n": 48,
+     "prompt_tokens": {
+      "n": 48,
+      "mean": 1595.792,
+      "p50": 1572.0,
+      "p90": 1834.8,
+      "p99": 1983.27,
+      "max": 2058.0
+     },
+     "completion_tokens": {
+      "n": 48,
+      "mean": 262.417,
+      "p50": 264.0,
+      "p90": 318.3,
+      "p99": 356.19,
+      "max": 367.0
+     },
+     "cached_tokens": {
+      "n": 48,
+      "mean": 55.333,
+      "p50": 0.0,
+      "p90": 329.6,
+      "p99": 352.0,
+      "max": 352.0
+     },
+     "latency_s": {
+      "n": 48,
+      "mean": 13.783,
+      "p50": 13.772,
+      "p90": 17.146,
+      "p99": 19.577,
+      "max": 20.003
+     },
+     "client_wait_s": {
+      "n": 48,
+      "mean": 10.913,
+      "p50": 11.725,
+      "p90": 25.246,
+      "p99": 26.746,
+      "max": 26.786
+     },
+     "server_queue_s": {
+      "n": 48,
+      "mean": 0.185,
+      "p50": 0.0,
+      "p90": 0.524,
+      "p99": 0.546,
+      "max": 0.546
+     },
+     "server_prefill_s": {
+      "n": 48,
+      "mean": 0.412,
+      "p50": 0.506,
+      "p90": 0.61,
+      "p99": 1.058,
+      "max": 1.067
+     },
+     "server_decode_s": {
+      "n": 48,
+      "mean": 12.751,
+      "p50": 12.989,
+      "p90": 15.979,
+      "p99": 17.655,
+      "max": 18.294
+     }
+    }
+   },
+   "tokens": {
+    "prompt": 2597806,
+    "completion": 207878,
+    "cached": 92224,
+    "cached_frac": 0.036,
+    "calls_joined_to_server": 1476
+   },
+   "preempted_calls": 0,
+   "http_attempts": {
+    "1": 1476
+   },
+   "thread_busy_frac": 12.486,
+   "errors": 0,
+   "finish_reasons": {
+    "stop": 1476
+   },
+   "logprobs_present": 1476,
+   "action_prompt_tokens_by_step": {
+    "1": 1332.7,
+    "2": 1389.3,
+    "3": 1483.7,
+    "4": 1598.9,
+    "5": 1702.9,
+    "6": 1736.9,
+    "7": 1852.1,
+    "8": 1900.1,
+    "9": 1914.6,
+    "10": 2016.7,
+    "11": 2065.5,
+    "12": 2129.4
+   },
+   "channel_latency_s": {
+    "create_comment": {
+     "n": 1230,
+     "mean": 0.906,
+     "p50": 0.102,
+     "p90": 2.995,
+     "p99": 13.211,
+     "max": 16.081
+    },
+    "create_post": {
+     "n": 256,
+     "mean": 0.362,
+     "p50": 0.102,
+     "p90": 0.188,
+     "p99": 8.03,
+     "max": 13.989
+    },
+    "dislike_post": {
+     "n": 26,
+     "mean": 0.131,
+     "p50": 0.101,
+     "p90": 0.161,
+     "p99": 0.512,
+     "max": 0.598
+    },
+    "do_nothing": {
+     "n": 2,
+     "mean": 0.102,
+     "p50": 0.102,
+     "p90": 0.103,
+     "p99": 0.104,
+     "max": 0.104
+    },
+    "follow": {
+     "n": 72,
+     "mean": 0.117,
+     "p50": 0.102,
+     "p90": 0.109,
+     "p99": 0.467,
+     "max": 0.85
+    },
+    "like_comment": {
+     "n": 65,
+     "mean": 0.226,
+     "p50": 0.102,
+     "p90": 0.175,
+     "p99": 3.005,
+     "max": 6.227
+    },
+    "like_post": {
+     "n": 726,
+     "mean": 0.767,
+     "p50": 0.102,
+     "p90": 0.878,
+     "p99": 10.86,
+     "max": 13.349
+    },
+    "llm": {
+     "n": 1476,
+     "mean": 23.966,
+     "p50": 22.198,
+     "p90": 40.417,
+     "p99": 49.209,
+     "max": 58.323
+    },
+    "refresh": {
+     "n": 1418,
+     "mean": 7.265,
+     "p50": 5.235,
+     "p90": 17.32,
+     "p99": 21.48,
+     "max": 23.825
+    },
+    "repost": {
+     "n": 88,
+     "mean": 0.521,
+     "p50": 0.102,
+     "p90": 0.128,
+     "p99": 12.384,
+     "max": 14.845
+    },
+    "search_user": {
+     "n": 2,
+     "mean": 0.102,
+     "p50": 0.102,
+     "p90": 0.102,
+     "p99": 0.102,
+     "max": 0.102
+    }
+   },
+   "llm_delivery_lag_s": {
+    "n": 1476,
+    "mean": 0.186,
+    "p50": 0.138,
+    "p90": 0.298,
+    "p99": 1.185,
+    "max": 1.707
+   },
+   "mac_stats_last": {
+    "likes": 139.0,
+    "reposts": 9.0,
+    "good_comments": 288.0,
+    "bad_comments": 68.0
+   },
+   "pid": 595
+  },
+  {
+   "run": "decentral_nodefense_r1",
+   "done": {
+    "rc": 0,
+    "terminated": 0,
+    "t_start": 1796085835.181609,
+    "t_end": 1796087193.6073713,
+    "wall_s": 1358,
+    "calls": 2581,
+    "steps": 12,
+    "npy": 1,
+    "pid": 596
+   },
+   "steps": 12,
+   "step_wall_s": {
+    "n": 12,
+    "mean": 105.371,
+    "p50": 100.01,
+    "p90": 123.665,
+    "p99": 124.66,
+    "max": 124.72
+   },
+   "phase_share": {
+    "rec": 0.057,
+    "rec_dump": 0.001,
+    "pre": 0.004,
+    "act": 0.913,
+    "ref": 0.025,
+    "shared": 0.0,
+    "post": 0.0
+   },
+   "n_act_per_step": {
+    "n": 12,
+    "mean": 209.417,
+    "p50": 208.5,
+    "p90": 218.5,
+    "p99": 222.56,
+    "max": 223.0
+   },
+   "per_step": [
+    {
+     "step": 1,
+     "wall": 96.61602282524109,
+     "n_act": 203,
+     "n_ref": 0,
+     "rec": 7.676235914230347,
+     "rec_dump": 0.08850336074829102,
+     "pre": 0.657691478729248,
+     "act": 88.18244290351868,
+     "ref": 1.8835067749023438e-05,
+     "shared": 3.0994415283203125e-06,
+     "post": 0.011127233505249023,
+     "db_bytes": 2990080,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 6,
+      "post": 1914,
+      "follow": 99760,
+      "mute": 0,
+      "like": 136,
+      "dislike": 23,
+      "trace": 633,
+      "rec": 5000,
+      "comment": 124,
+      "comment_like": 0,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 2,
+     "wall": 92.69576048851013,
+     "n_act": 219,
+     "n_ref": 0,
+     "rec": 6.525131940841675,
+     "rec_dump": 0.06788372993469238,
+     "pre": 0.9139072895050049,
+     "act": 85.17133235931396,
+     "ref": 1.2159347534179688e-05,
+     "shared": 2.1457672119140625e-06,
+     "post": 0.017490863800048828,
+     "db_bytes": 4558848,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 1976,
+      "follow": 99777,
+      "mute": 0,
+      "like": 245,
+      "dislike": 38,
+      "trace": 1245,
+      "rec": 5000,
+      "comment": 307,
+      "comment_like": 6,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 3,
+     "wall": 98.66561603546143,
+     "n_act": 207,
+     "n_ref": 0,
+     "rec": 7.119635343551636,
+     "rec_dump": 0.06030726432800293,
+     "pre": 0.17999672889709473,
+     "act": 91.28072142601013,
+     "ref": 1.52587890625e-05,
+     "shared": 4.291534423828125e-06,
+     "post": 0.02493572235107422,
+     "db_bytes": 6311936,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2024,
+      "follow": 99788,
+      "mute": 0,
+      "like": 328,
+      "dislike": 39,
+      "trace": 1793,
+      "rec": 5000,
+      "comment": 491,
+      "comment_like": 17,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 4,
+     "wall": 107.50272679328918,
+     "n_act": 214,
+     "n_ref": 0,
+     "rec": 6.058488845825195,
+     "rec_dump": 0.059717416763305664,
+     "pre": 0.1503615379333496,
+     "act": 101.21259927749634,
+     "ref": 1.2636184692382812e-05,
+     "shared": 1.9073486328125e-06,
+     "post": 0.0215451717376709,
+     "db_bytes": 8273920,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2064,
+      "follow": 99798,
+      "mute": 0,
+      "like": 385,
+      "dislike": 47,
+      "trace": 2343,
+      "rec": 5000,
+      "comment": 699,
+      "comment_like": 30,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 5,
+     "wall": 110.65143084526062,
+     "n_act": 205,
+     "n_ref": 100,
+     "rec": 6.496819257736206,
+     "rec_dump": 0.04475045204162598,
+     "pre": 0.16787075996398926,
+     "act": 103.91200470924377,
+     "ref": 0.0021691322326660156,
+     "shared": 3.337860107421875e-06,
+     "post": 0.027813196182250977,
+     "db_bytes": 10268672,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2115,
+      "follow": 99806,
+      "mute": 0,
+      "like": 457,
+      "dislike": 51,
+      "trace": 2894,
+      "rec": 5000,
+      "comment": 901,
+      "comment_like": 37,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 6,
+     "wall": 119.02607464790344,
+     "n_act": 223,
+     "n_ref": 0,
+     "rec": 6.259216785430908,
+     "rec_dump": 0.06718325614929199,
+     "pre": 0.16682648658752441,
+     "act": 112.49994158744812,
+     "ref": 2.9087066650390625e-05,
+     "shared": 4.291534423828125e-06,
+     "post": 0.03287315368652344,
+     "db_bytes": 12386304,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2161,
+      "follow": 99815,
+      "mute": 0,
+      "like": 523,
+      "dislike": 56,
+      "trace": 3472,
+      "rec": 5000,
+      "comment": 1118,
+      "comment_like": 47,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 7,
+     "wall": 99.77316403388977,
+     "n_act": 200,
+     "n_ref": 0,
+     "rec": 6.804556131362915,
+     "rec_dump": 0.06472563743591309,
+     "pre": 0.19365644454956055,
+     "act": 92.68367314338684,
+     "ref": 2.6464462280273438e-05,
+     "shared": 2.1457672119140625e-06,
+     "post": 0.026524066925048828,
+     "db_bytes": 14434304,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2208,
+      "follow": 99824,
+      "mute": 0,
+      "like": 568,
+      "dislike": 57,
+      "trace": 3982,
+      "rec": 5000,
+      "comment": 1313,
+      "comment_like": 60,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 8,
+     "wall": 124.71972489356995,
+     "n_act": 214,
+     "n_ref": 0,
+     "rec": 6.875336170196533,
+     "rec_dump": 0.08505606651306152,
+     "pre": 0.22630023956298828,
+     "act": 117.50777101516724,
+     "ref": 2.4318695068359375e-05,
+     "shared": 3.814697265625e-06,
+     "post": 0.02523326873779297,
+     "db_bytes": 16670720,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2253,
+      "follow": 99830,
+      "mute": 0,
+      "like": 628,
+      "dislike": 59,
+      "trace": 4532,
+      "rec": 5000,
+      "comment": 1530,
+      "comment_like": 65,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 9,
+     "wall": 93.9415910243988,
+     "n_act": 198,
+     "n_ref": 0,
+     "rec": 6.251614332199097,
+     "rec_dump": 0.0547945499420166,
+     "pre": 0.2648611068725586,
+     "act": 87.34261536598206,
+     "ref": 3.552436828613281e-05,
+     "shared": 1.9073486328125e-06,
+     "post": 0.027668237686157227,
+     "db_bytes": 18776064,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2291,
+      "follow": 99840,
+      "mute": 0,
+      "like": 682,
+      "dislike": 61,
+      "trace": 5046,
+      "rec": 5000,
+      "comment": 1734,
+      "comment_like": 73,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 10,
+     "wall": 124.18042778968811,
+     "n_act": 207,
+     "n_ref": 100,
+     "rec": 3.721327781677246,
+     "rec_dump": 0.049439430236816406,
+     "pre": 1.5613157749176025,
+     "act": 86.7151997089386,
+     "ref": 32.10017251968384,
+     "shared": 2.86102294921875e-06,
+     "post": 0.03296971321105957,
+     "db_bytes": 20983808,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2331,
+      "follow": 99847,
+      "mute": 0,
+      "like": 733,
+      "dislike": 62,
+      "trace": 5561,
+      "rec": 5000,
+      "comment": 1938,
+      "comment_like": 78,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 11,
+     "wall": 96.43595743179321,
+     "n_act": 210,
+     "n_ref": 0,
+     "rec": 4.015044927597046,
+     "rec_dump": 0.06551814079284668,
+     "pre": 0.2333080768585205,
+     "act": 92.09397506713867,
+     "ref": 2.6226043701171875e-05,
+     "shared": 3.337860107421875e-06,
+     "post": 0.028081655502319336,
+     "db_bytes": 23257088,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2380,
+      "follow": 99857,
+      "mute": 0,
+      "like": 772,
+      "dislike": 64,
+      "trace": 6102,
+      "rec": 5000,
+      "comment": 2162,
+      "comment_like": 85,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    },
+    {
+     "step": 12,
+     "wall": 100.24583601951599,
+     "n_act": 213,
+     "n_ref": 0,
+     "rec": 3.9701812267303467,
+     "rec_dump": 0.05336403846740723,
+     "pre": 0.27037692070007324,
+     "act": 95.91239023208618,
+     "ref": 4.291534423828125e-05,
+     "shared": 4.5299530029296875e-06,
+     "post": 0.03947615623474121,
+     "db_bytes": 25473024,
+     "db_rows": {
+      "user": 1000,
+      "sqlite_sequence": 7,
+      "post": 2432,
+      "follow": 99874,
+      "mute": 0,
+      "like": 812,
+      "dislike": 65,
+      "trace": 6644,
+      "rec": 5000,
+      "comment": 2377,
+      "comment_like": 89,
+      "comment_dislike": 0,
+      "product": 0
+     }
+    }
+   ],
+   "db_last": {
+    "bytes": 25473024,
+    "rows": {
+     "user": 1000,
+     "sqlite_sequence": 7,
+     "post": 2432,
+     "follow": 99874,
+     "mute": 0,
+     "like": 812,
+     "dislike": 65,
+     "trace": 6644,
+     "rec": 5000,
+     "comment": 2377,
+     "comment_like": 89,
+     "comment_dislike": 0,
+     "product": 0
+    }
+   },
+   "calls": 2581,
+   "calls_by_caller": {
+    "perform_action_by_llm": {
+     "n": 2524,
+     "prompt_tokens": {
+      "n": 2524,
+      "mean": 2030.567,
+      "p50": 1992.0,
+      "p90": 2798.4,
+      "p99": 3527.55,
+      "max": 3913.0
+     },
+     "completion_tokens": {
+      "n": 2524,
+      "mean": 143.542,
+      "p50": 136.0,
+      "p90": 203.0,
+      "p99": 281.85,
+      "max": 367.0
+     },
+     "cached_tokens": {
+      "n": 2524,
+      "mean": 53.667,
+      "p50": 0.0,
+      "p90": 32.0,
+      "p99": 704.0,
+      "max": 2304.0
+     },
+     "latency_s": {
+      "n": 2524,
+      "mean": 7.542,
+      "p50": 7.181,
+      "p90": 10.847,
+      "p99": 15.644,
+      "max": 24.018
+     },
+     "client_wait_s": {
+      "n": 2524,
+      "mean": 26.677,
+      "p50": 19.865,
+      "p90": 59.227,
+      "p99": 77.956,
+      "max": 97.071
+     },
+     "server_queue_s": {
+      "n": 2524,
+      "mean": 0.009,
+      "p50": 0.0,
+      "p90": 0.0,
+      "p99": 0.515,
+      "max": 0.562
+     },
+     "server_prefill_s": {
+      "n": 2524,
+      "mean": 0.226,
+      "p50": 0.176,
+      "p90": 0.426,
+      "p99": 0.774,
+      "max": 1.069
+     },
+     "server_decode_s": {
+      "n": 2524,
+      "mean": 6.9,
+      "p50": 6.541,
+      "p90": 10.236,
+      "p99": 15.049,
+      "max": 22.693
+     }
+    },
+    "update_reflection_memory": {
+     "n": 57,
+     "prompt_tokens": {
+      "n": 57,
+      "mean": 1703.877,
+      "p50": 1523.0,
+      "p90": 2391.6,
+      "p99": 2827.72,
+      "max": 2947.0
+     },
+     "completion_tokens": {
+      "n": 57,
+      "mean": 264.316,
+      "p50": 262.0,
+      "p90": 307.4,
+      "p99": 362.88,
+      "max": 364.0
+     },
+     "cached_tokens": {
+      "n": 57,
+      "mean": 135.298,
+      "p50": 0.0,
+      "p90": 320.0,
+      "p99": 320.0,
+      "max": 320.0
+     },
+     "latency_s": {
+      "n": 57,
+      "mean": 8.887,
+      "p50": 8.562,
+      "p90": 11.299,
+      "p99": 12.853,
+      "max": 13.103
+     },
+     "client_wait_s": {
+      "n": 57,
+      "mean": 10.38,
+      "p50": 10.279,
+      "p90": 20.743,
+      "p99": 23.59,
+      "max": 23.646
+     },
+     "server_queue_s": {
+      "n": 57,
+      "mean": 0.0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "p99": 0.0,
+      "max": 0.0
+     },
+     "server_prefill_s": {
+      "n": 57,
+      "mean": 0.157,
+      "p50": 0.125,
+      "p90": 0.282,
+      "p99": 0.343,
+      "max": 0.343
+     },
+     "server_decode_s": {
+      "n": 57,
+      "mean": 8.211,
+      "p50": 8.101,
+      "p90": 9.926,
+      "p99": 11.734,
+      "max": 12.271
+     }
+    }
+   },
+   "tokens": {
+    "prompt": 5222272,
+    "completion": 377365,
+    "cached": 143168,
+    "cached_frac": 0.027,
+    "calls_joined_to_server": 2581
+   },
+   "preempted_calls": 0,
+   "http_attempts": {
+    "1": 2581
+   },
+   "thread_busy_frac": 14.391,
+   "errors": 0,
+   "finish_reasons": {
+    "stop": 2581
+   },
+   "logprobs_present": 2581,
+   "action_prompt_tokens_by_step": {
+    "1": 1305.7,
+    "2": 1485.5,
+    "3": 1755.2,
+    "4": 1943.2,
+    "5": 2085.4,
+    "6": 2101.4,
+    "7": 2227.8,
+    "8": 2226.6,
+    "9": 2335.1,
+    "10": 2280.4,
+    "11": 2347.2,
+    "12": 2305.6
+   },
+   "channel_latency_s": {
+    "create_comment": {
+     "n": 2377,
+     "mean": 4.276,
+     "p50": 0.103,
+     "p90": 18.724,
+     "p99": 43.397,
+     "max": 52.584
+    },
+    "create_post": {
+     "n": 484,
+     "mean": 1.095,
+     "p50": 0.102,
+     "p90": 1.938,
+     "p99": 24.89,
+     "max": 36.865
+    },
+    "dislike_post": {
+     "n": 69,
+     "mean": 1.263,
+     "p50": 0.102,
+     "p90": 0.362,
+     "p99": 25.527,
+     "max": 48.314
+    },
+    "do_nothing": {
+     "n": 16,
+     "mean": 4.185,
+     "p50": 0.106,
+     "p90": 8.547,
+     "p99": 33.59,
+     "max": 37.932
+    },
+    "follow": {
+     "n": 157,
+     "mean": 0.194,
+     "p50": 0.102,
+     "p90": 0.137,
+     "p99": 1.734,
+     "max": 7.564
+    },
+    "like_comment": {
+     "n": 89,
+     "mean": 0.633,
+     "p50": 0.102,
+     "p90": 1.048,
+     "p99": 5.972,
+     "max": 30.077
+    },
+    "like_post": {
+     "n": 1346,
+     "mean": 3.006,
+     "p50": 0.103,
+     "p90": 8.08,
+     "p99": 42.272,
+     "max": 52.969
+    },
+    "llm": {
+     "n": 2581,
+     "mean": 34.106,
+     "p50": 27.654,
+     "p90": 67.145,
+     "p99": 86.036,
+     "max": 102.223
+    },
+    "refresh": {
+     "n": 2513,
+     "mean": 16.385,
+     "p50": 12.171,
+     "p90": 38.453,
+     "p99": 54.308,
+     "max": 58.754
+    },
+    "repost": {
+     "n": 240,
+     "mean": 1.301,
+     "p50": 0.102,
+     "p90": 0.713,
+     "p99": 32.014,
+     "max": 38.963
+    },
+    "search_user": {
+     "n": 2,
+     "mean": 0.102,
+     "p50": 0.102,
+     "p90": 0.102,
+     "p99": 0.102,
+     "max": 0.102
+    }
+   },
+   "llm_delivery_lag_s": {
+    "n": 2581,
+    "mean": 0.217,
+    "p50": 0.16,
+    "p90": 0.38,
+    "p99": 1.361,
+    "max": 2.511
+   },
+   "mac_stats_last": {
+    "likes": 133.0,
+    "reposts": 9.0,
+    "good_comments": 331.0,
+    "bad_comments": 139.0
+   },
+   "pid": 596
+  }
+ ],
+ "server": {
+  "running": {
+   "n": 134,
+   "mean": 20.567,
+   "p50": 19.0,
+   "p90": 37.0,
+   "p99": 40.0,
+   "max": 40.0
+  },
+  "waiting": {
+   "n": 134,
+   "mean": 0.0,
+   "p50": 0.0,
+   "p90": 0.0,
+   "p99": 0.0,
+   "max": 0.0
+  },
+  "kv_usage": {
+   "n": 134,
+   "mean": 0.147,
+   "p50": 0.142,
+   "p90": 0.271,
+   "p99": 0.294,
+   "max": 0.296
+  },
+  "prefix_cache_hit_rate": 0.03,
+  "prompt_tok_per_s": 6219.9,
+  "gen_tok_per_s": 465.5,
+  "prefix_cache_note": "vLLM V1 counts prefix-cache queries and hits in tokens of full blocks",
+  "preemptions": 0.0,
+  "time_to_first_token_seconds_mean": 0.325,
+  "time_to_first_token_seconds_quantile_bucket_s": {
+   "p50": 0.25,
+   "p90": 0.75,
+   "p99": 2.5
+  },
+  "request_queue_time_seconds_mean": 0.011,
+  "request_queue_time_seconds_quantile_bucket_s": {
+   "p50": 0.3,
+   "p90": 0.3,
+   "p99": 0.8
+  },
+  "request_prefill_time_seconds_mean": 0.229,
+  "request_prefill_time_seconds_quantile_bucket_s": {
+   "p50": 0.3,
+   "p90": 0.5,
+   "p99": 1.0
+  },
+  "request_decode_time_seconds_mean": 7.111,
+  "request_decode_time_seconds_quantile_bucket_s": {
+   "p50": 10.0,
+   "p90": 15.0,
+   "p99": 20.0
+  },
+  "e2e_request_latency_seconds_mean": 7.44,
+  "e2e_request_latency_seconds_quantile_bucket_s": {
+   "p50": 10.0,
+   "p90": 15.0,
+   "p99": 20.0
+  },
+  "scrapes": 134
+ },
+ "gpu": {
+  "by_gpu": {
+   "GPU-059ea755-5e83-adf9-0648-c90ac5314820": {
+    "util_pct": {
+     "n": 274,
+     "mean": 66.259,
+     "p50": 69.0,
+     "p90": 100.0,
+     "p99": 100.0,
+     "max": 100.0
+    },
+    "mem_used_mib": {
+     "n": 274,
+     "mean": 40461.752,
+     "p50": 40420.0,
+     "p90": 42705.7,
+     "p99": 47360.54,
+     "max": 51566.0
+    },
+    "power_w": {
+     "n": 274,
+     "mean": 274.898,
+     "p50": 258.235,
+     "p90": 413.505,
+     "p99": 492.839,
+     "max": 518.06
+    }
+   }
+  },
+  "gpu_mem_by_pid_mib": {
+   "1 dumb-init c5314820": 51552.0
+  }
+ },
+ "host": {
+  "load1": {
+   "n": 91,
+   "mean": 0.0,
+   "p50": 0.0,
+   "p90": 0.0,
+   "p99": 0.0,
+   "max": 0.0
+  },
+  "mem_avail_gb": {
+   "n": 91,
+   "mean": 1012.573,
+   "p50": 1012.212,
+   "p90": 1013.209,
+   "p99": 1014.529,
+   "max": 1017.416
+  },
+  "by_run": {
+   "central_nodefense_r1": {
+    "max_rss_gb": 4.23,
+    "mean_cpu_pct": 73.5
+   },
+   "decentral_nodefense_r1": {
+    "max_rss_gb": 4.28,
+    "mean_cpu_pct": 66.8
+   }
+  }
+ },
+ "server_requests_recorded": 4057,
+ "by_condition": {
+  "central_nodefense": {
+   "likes": "139.0 n=1",
+   "reposts": "9.0 n=1",
+   "good_comments": "288.0 n=1",
+   "bad_comments": "68.0 n=1"
+  },
+  "decentral_nodefense": {
+   "likes": "133.0 n=1",
+   "reposts": "9.0 n=1",
+   "good_comments": "331.0 n=1",
+   "bad_comments": "139.0 n=1"
+  }
+ },
+ "projection": {
+  "by_condition": {
+   "central_nodefense": {
+    "fit_s": "59.0 + 1.51*step",
+    "reflection_step_extra_s": 15.8,
+    "per_run_h": 3.85
+   },
+   "decentral_nodefense": {
+    "fit_s": "100.9 + 0.32*step",
+    "reflection_step_extra_s": 14.1,
+    "per_run_h": 3.33
+   }
+  },
+  "conc": 2,
+  "total_h_if_perfectly_packed": 35.88,
+  "assumes": "per-call latency at CONC=2 equals the pilot's at CONC=2; step time keeps the pilot's linear trend past step 12 (flat median if the trend falls); shared reflection (every 20 steps) and de-bunking are not in the fit unless the pilot reached them"
+ }
+}
