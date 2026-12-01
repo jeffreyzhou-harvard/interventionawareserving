@@ -130,6 +130,8 @@ centralized (Fig. 2), de-bunking lowest, then ban, then pre-bunking, against no 
 | `stub_server.py` | VM-only stub that answers in MAC's JSON action format, for plumbing tests |
 | `action_probe.py`, `action_probe_job.sh` | step 2 of the plan: the same recorded benign action prompts sent to several vLLM setups; projected repost/like per setup |
 | `modal_mac.py`, `port_fanout.py`, `probe_compare.py` | the repost probe on Modal (2026-11-22): `job.sh` in one A100 container per server setup (vLLM version, `--generation-config`, prefix caching, ports per run); `port_fanout.py` forwards extra ports to the one vLLM, as the authors' deploy scripts do; `probe_compare.py` puts each setup's runs against the paper's interval step by step |
+| `opt_analysis.py` | call-level analysis of job outputs: prompt anatomy, prefix reuse bounds and cache simulations, what de-bunking touches, identical prompts across runs |
+| `server_load.py`, `server_load_b20b_2026-11-30.txt` | where the vLLM server's time goes, from a job's Prometheus dump: throughput by requests in flight and a two-term time model |
 | `compare_2026-11-19.txt` | `compare_paper.py` on jobs 1-4 with the verdict and diagnostics (Fig. 2 against `decentral_nodefense`) |
 
 ## How we judge the replication (Michelle, 2026-11-05: fewer repeats, judged against the paper's own spread)
@@ -282,3 +284,42 @@ released code cannot be expected to produce that, so this is a question for the 
    reposts (above). Jobs 2-4 use the two-GPU layout (`--gres=gpu:2`), outputs on netscratch
    (`$MAC_ROOT/outputs/<name>`, symlinked from `outputs/mac/`); job 4 includes the debunking r1 rerun.
 4. `compare_paper.py` on all outputs; add runs where a check is unclear.
+
+## Serving analysis of the B20 runs (2026-11-30)
+
+No GPU. Five runs of `full_b20b` fetched from the Modal volume: decentral_nodefense r1 and r2, central_nodefense r1,
+decentral_prebunking r1, decentral_debunking r1 (20 requests in flight per run, two runs per A100, vLLM 0.8.5 with a
+286k-token KV pool). `server_load.py` on the three jobs' server metrics, `opt_analysis.py` on the five runs' calls.
+
+**Where the server's time goes** ([server_load_b20b_2026-11-30.txt](server_load_b20b_2026-11-30.txt)).
+- A fit of busy time as 18.0 ms per engine iteration + 0.065 ms per prompt token puts 59% of it in prompt
+  processing and 38% in decode iterations (55-60% per job; mean error 12%, so a rough split). Per request, prefill
+  is 0.25 s and decode 6.5 s, but each decode step waits on other requests' prompts.
+- Throughput is flat past about 30 requests in flight (725 against 727 generated tokens/s at 30-38 and 38-40 in
+  job g0) with the KV pool at most 46% used. More concurrency is not the lever at this setup.
+
+**What is reusable.**
+- An action prompt is about 2,600 tokens: persona 177, action list 468, memory 280, feed 1,547, response format 142.
+- The server reuses 2-3% of prompt tokens. With an unbounded cache it would be 27-30%, all of it each agent's own
+  opening (persona + action list; the shared prefix with the agent's previous action prompt is 737 tokens on
+  average). Agents act again after a median of 1 step, 4.4 on average.
+- In `opt_analysis.py`'s cache simulation (no in-flight requests modelled) at a 954k-token pool, LRU reaches 10-16%
+  and optimal eviction 27-29%: the pool is spent on feeds that never recur.
+- 36-50% of feed characters repeat a post in another agent's feed at the same step, but at different positions, so
+  an exact prefix cache cannot use them.
+
+**Where arms can share work.**
+
+| Arm | Identical to decentral_nodefense until | Share of a run's prompt tokens before that |
+|---|---|---|
+| decentral_debunking | step 50 (`perform_debunking` runs once) | 46% |
+| ban (not run) | step 10 (`gap: 10` in their config) | 8% |
+| decentral_prebunking | never: a 506-character guide is prepended to every benign agent's system message | 0 |
+| central_nodefense | never: different input file | 0 |
+
+- For the paper's arm set a fork saves about 12% of the work. A sweep over the de-bunking step or the ban schedule
+  would share much more.
+- After the de-bunking fork, 60% of action prompts at step 51 contain a flagged post, so branches share little
+  beyond the agents' openings.
+- Runs are not reproducible, so none of this can be checked by exact comparison yet: nothing is seeded (no two
+  runs share a prompt after step 1), and of 109 identical step-1 prompts in different runs 52 got the same reply.

@@ -1,0 +1,33 @@
+== B20_full_b20bg0: 535 generated and 8391 prompt tokens/s, 23.0 requests in flight, KV max 0.44
+   in flight  intervals  gen tok/s  per request  prompt tok/s    KV
+     0-2            31          5         15.6            39  0.00
+     2-6            39        114         29.3          2931  0.04
+     6-12          144        370         40.3          5685  0.09
+    12-18          132        454         30.4          7607  0.15
+    18-22          141        465         24.0          7079  0.19
+    22-30          196        605         22.7          9579  0.24
+    30-38          221        725         20.8         11107  0.32
+    38-99          111        727         18.9         11242  0.35
+== B20_full_b20bg1: 526 generated and 8566 prompt tokens/s, 28.7 requests in flight, KV max 0.46
+   in flight  intervals  gen tok/s  per request  prompt tok/s    KV
+     0-2            42          3          9.0            73  0.00
+     2-6            19         46         11.4          1544  0.04
+     6-12           58        246         25.1          3803  0.10
+    12-18           96        358         23.2          5415  0.15
+    18-22          168        389         20.2          6033  0.19
+    22-30          196        561         21.2          8822  0.25
+    30-38          421        632         17.8         10502  0.36
+    38-99          318        638         16.5         10543  0.39
+== B20_full_b20bg2: 511 generated and 7934 prompt tokens/s, 23.1 requests in flight, KV max 0.42
+   in flight  intervals  gen tok/s  per request  prompt tok/s    KV
+     0-2            43          5         15.8            53  0.00
+     2-6            28         92         21.3          2744  0.05
+     6-12          112        359         37.5          5215  0.10
+    12-18          179        436         29.1          7255  0.15
+    18-22          169        458         23.6          6909  0.19
+    22-30          208        581         22.1          8979  0.24
+    30-38          221        684         19.7         10424  0.32
+    38-99          122        679         17.6         10520  0.35
+
+time model over 3050 busy intervals: 18.0 ms per iteration + 0.065 ms per prompt token (mean error 12%)
+share of busy time: decode iterations 38%, prompt processing 59%
