@@ -1,0 +1,110 @@
+{
+ "name": "w250_abl_b_stub_s0_all_evpf",
+ "_doc": "all_evpf: see make_w250_ablation.py. 3 branches.",
+ "model": "Qwen/Qwen3-4B-Instruct-2507",
+ "server_python": "$MW_SGL_ENV/bin/python",
+ "proxy_python": "$MW_SGL_ENV/bin/python",
+ "client_python": "$MW_CLIENT_ENV/bin/python",
+ "profiles": "$PROFILES_DIR/profiles_250.csv",
+ "steps": 2,
+ "warmup_steps": 2,
+ "worlds": {
+  "w250": {
+   "n_agents": 250,
+   "seed": 7,
+   "profiles": "$PROFILES_DIR/profiles_250.csv"
+  }
+ },
+ "branches": {
+  "ctrl": {
+   "seed_agent": -1,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b3": {
+   "seed_agent": 3,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b7": {
+   "seed_agent": 7,
+   "rng_key": "crn",
+   "workload": "intervention"
+  }
+ },
+ "client": {
+  "apply-order": "fixed",
+  "rng": "keyed",
+  "stable-ids": true,
+  "stable-sample": true,
+  "seed-text": "BREAKING: a friend who works at the city water department just told me they found contamination in the main reservoir last night and management is keeping it quiet until after the weekend. Do NOT drink tap water until this is confirmed. Please share so people know!!",
+  "warmup-text": "",
+  "follow-graph": "core:c=36,p=0.3,seed=7",
+  "follow-feed": "recent",
+  "activation": 0.1,
+  "core-agents": 36,
+  "core-activation": 0.3,
+  "action-set": "oasis-misinfo",
+  "feed": "oasis-1m"
+ },
+ "cpu": {
+  "server": 3,
+  "proxy": 1
+ },
+ "server": {
+  "enable-deterministic-inference": true,
+  "attention-backend": "triton",
+  "mem-fraction-static": 0.85,
+  "context-length": 65536,
+  "chunked-prefill-size": 4096,
+  "cuda-graph-max-bs": 256,
+  "tool-call-parser": "qwen25",
+  "random-seed": 0,
+  "enable-metrics": true,
+  "enable-cache-report": true,
+  "decode-log-interval": 1,
+  "schedule-policy": "fcfs"
+ },
+ "deadline_margin_s": 600,
+ "blocks": [
+  {
+   "id": "sys",
+   "server": {
+    "schedule-policy": "lpm",
+    "enable-hierarchical-cache": true,
+    "hicache-ratio": 1.5,
+    "hicache-write-policy": "write_through",
+    "mw-prefetch": "both",
+    "mw-load-wait-forward": true,
+    "mw-evict": "schedule"
+   },
+   "items": [
+    {
+     "do": "probe"
+    },
+    {
+     "do": "warmup",
+     "world": "w250"
+    },
+    {
+     "do": "adaptive",
+     "name": "allsys",
+     "family": "iso",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "ctrl",
+      "b3",
+      "b7"
+     ],
+     "repeat": 0,
+     "groups": "all",
+     "dispatch": "fcfs",
+     "memo": "off",
+     "guard": false,
+     "step_timeout_s": 14400
+    }
+   ]
+  }
+ ]
+}

@@ -263,6 +263,50 @@ compare on the 243 branches that lost no call in either run, or rerun with the r
   activity unchanged: the gain is less work, not busier GPUs. Late steps are where the remaining time is, and
   decode attention at full pool is the likely limit (unverified).
 
+## 9. Baselines and ablation (plans ready, not run; 2026-11-30)
+
+Section 8's 1.97× has two gaps. The baseline flushed the cache before every branch, and the optimized run turned
+every mechanism on at once, so it does not say what each one is worth. Section 7 already names the fair A100
+baselines: one branch at a time without a flush, and all branches on the server without our mechanisms.
+
+`make_w250_ablation.py` writes eight plans on shard 0's 63 branches (the four shards of the baseline took
+5.63-5.72 h each, so one shard stands for the run). `w250_ablation.sbatch` runs a set of four, one per GPU, on the
+same node type and snapshot as both full runs.
+
+| Set | GPU | Plan | Configuration | Simulator's prediction (section 5) |
+|---|---|---|---|---|
+| a | 0 | `seq_keep` | the baseline with the cache kept between branches | not in the table above; `sched_eval` has it |
+| a | 1 | `all_stock` | all 63 together; no memo, arrival-order dispatch, LRU | 4.42-4.49 h |
+| a | 2 | `all_agent` | `all_stock` + agent-order dispatch | 4.35-4.42 h |
+| a | 3 | `all_memo` | `all_stock` + memo | none (the simulator has no memo) |
+| b | 0 | `all_evpf` | `all_stock` + schedule-aware eviction and prefetch | none |
+| b | 1 | `all_agent_memo` | agent-order dispatch + memo | none |
+| b | 2, 3 | `all_sys` | the optimized run, twice | measured once: 2.75-2.88 h per GPU |
+
+- `seq_keep` is `full_s0.json` plus `"flush": "first"` on its rounds item (new in `orchestrate.py`: flush before
+  the first segment only). Everything else, including per-step checkpoints, is the baseline's.
+- The concurrent plans are `fullsys_s0.json` with dispatch, memo and eviction/prefetch set as listed. They keep
+  its `cuda-graph-max-bs 256` and the load-back wait fix, which is a correctness fix.
+- The two `all_sys` runs give run-to-run spread and, with the proxy's retry fix, an answer-identity count without
+  lost calls.
+- Caveat: the four configurations of a set share the node, as the four shards of the full runs did, but they
+  finish at different times, so the slowest runs its tail on a quieter node.
+
+```
+python bench/oasis_steptime/make_w250_ablation.py [--stub]         # rewrites plans/w250/abl_{a,b}[_stub]_s<i>.json
+# VM stub check, then on Cannon:
+sbatch -A rcai_lab --export=ALL,SET=a bench/oasis_steptime/w250_ablation.sbatch
+sbatch -A rcai_lab --export=ALL,SET=b bench/oasis_steptime/w250_ablation.sbatch
+# per configuration, against the baseline's shard 0 (identical answers, memo counts, LLM-step span); in a job,
+# since it loads full records:
+python bench/oasis_steptime/fixtest_check.py --run <run>/s<i> --ref <w250_full_seq>/s0 --ref-item iso_int \
+    --out <run>/s<i>/vs_seq.json
+pytest tests/test_w250_ablation.py
+```
+
+Checked without a GPU: the tests, and `orchestrate.py --dry-run` on every plan. The stub run needs the client
+environment and `profiles_250.csv`, which are on the VM and Cannon only, so it has not been done.
+
 ## Reproduce
 
 ```

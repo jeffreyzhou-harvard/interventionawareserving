@@ -503,8 +503,11 @@ class Runner:
         segment starts from the sim's latest checkpoint, so rerunning the plan with the same
         --out resumes a stopped or killed job (a step cut off mid-way is run again); raising
         max_steps (or MW_ROUNDS_MAX_STEPS) extends it. <out>/STOP stops after the running
-        segment. Flushes the cache before each segment."""
+        segment. Flushes the cache before each segment; with item["flush"] == "first", only before
+        the first one, so later branches find what earlier ones left in the cache."""
         rep = item.get("repeat", 0)
+        if item.get("flush", "each") not in ("each", "first"):
+            raise ValueError(f"rounds flush: {item['flush']}")
         k = int(item.get("round_steps", 10))
         max_steps = rounds_max_steps(item, self.plan)
         with open(os.path.join(self.snap_dir(item["world"]), "snapshot.json")) as f:
@@ -539,12 +542,12 @@ class Runner:
                        "item": {"repeat": rep}, "sims": [sim], "mode": mode,
                        "from_step": fork if done is None else done + 1, "steps": n,
                        "m_start": mono(), "wall_start": time.time(),
-                       "flushes": [self.flush(server)]}
+                       "flushes": [self.flush(server)] if item.get("flush", "each") == "each" or not segs else []}
                 t = mono()
                 p = self.spawn(cmd, os.path.join(bdir, "clients", f"{sim}.log"),
                                f"client:{sim}", cpus["clients"], cwd=bdir)
                 rec["exit_codes"] = {sim: p.wait()}
-                rec.update(ok=rec["exit_codes"][sim] == 0 and rec["flushes"][0]["ok"],
+                rec.update(ok=rec["exit_codes"][sim] == 0 and all(f["ok"] for f in rec["flushes"]),
                            m_end=mono(), wall_end=time.time())
                 if rec["ok"]:
                     sps = (mono() - t) / max(n, 1)
