@@ -24,6 +24,10 @@
 #                   N > 1 lists N ports in each config, N-1 of them forwarded to the one vLLM by port_fanout.py,
 #                   as their deploy scripts forward 20-32 ports (utils/scripts/run_vllm-1.sh) to one server
 #      REPLAY_N     prompts for the replay probe at the end (default 300; 0 skips it)
+#      MAC_KV_KEEP  unset (default: vLLM's eviction order), opening or reused: vllm_hooks/kv_keep.py takes free KV
+#                   blocks so that reusable prefixes are evicted last (kv_policy_sim.py). vLLM 0.8.5 only.
+#                   MAC_KV_KEEP_MARK: token ids that end an action prompt's fixed opening (default: "### Self
+#                   Memory" in Qwen2.5's tokenizer)
 # The whole script is one { ... } block, so bash parses all of it before running any of it. bash otherwise
 # reads a script from disk as it goes, and a fas sync that replaced this file mid-job (2026-11-06) left jobs
 # 2-4 on a stale NFS handle: each ended silently after its runs, skipping replay, gzip and analyze.
@@ -104,6 +108,7 @@ meta = {"git_rev": "${GIT_REV:-unknown}", "slurm_job": "${SLURM_JOB_ID:-local}",
         "model": "$MODEL", "served_as": "$SERVED", "steps": $STEPS, "repeats": $REPEATS, "conc": $CONC,
         "conditions": "$CONDITIONS".split(","), "run_spec": "$RUN_SPEC", "gpu_util": "$GPU_UTIL", "block_size": $BLOCK, "split_gpus": $SPLIT, "vllm_dev": "$VLLM_DEV", "run_dev": "$RUN_DEV", "mac_run_gpu": "${MAC_RUN_GPU:-1}", "debunk_step": $DEBUNK_STEP,
         "vllm_generation_config": "${VLLM_GENCFG:-vllm}", "vllm_prefix_flag": "${VLLM_PREFIX:-1}", "ports_per_run": ${PORTS_PER_RUN:-1}, "node": platform.node(),
+        "kv_keep": "${MAC_KV_KEEP:-off}",
         "logprobs": "top-5 per generated token (calls.jsonl.gz)",
         "reasoning": "none: Qwen2.5-7B-Instruct has no reasoning channel; recorded as null per call",
         "ban_arm": "skipped (Michelle, 2026-11-04): needs the paid gpt-4o-mini detector",
@@ -120,6 +125,9 @@ EOF
 # Per-request server records (vllm_hooks/sitecustomize.py): timings and prefix-cache hits per
 # request, joined to calls.jsonl by X-Request-Id.
 export VLLM_REQ_LOG_DIR=$OUT/telemetry/vllm_req
+if [ -n "${MAC_KV_KEEP:-}" ]; then
+  export MAC_KV_KEEP MAC_KV_KEEP_MARK=${MAC_KV_KEEP_MARK:-14374,10115,13850}
+fi
 # Split layout: vLLM alone on its GPU at 0.9, block 32 (theirs). Shared layout (below): GPU_UTIL 0.28 of an A100 80 GB (~22 GB): ~15 GB weights + a KV cache several times what 10
 # concurrent ~2.5k-token requests need. The rest (~57 GB) is for the runs' twhin-bert: MAC embeds
 # profiles and posts in batches of 1000 on the GPU, and at 0.55 all 10 runs ran out of memory in
@@ -157,6 +165,11 @@ curl -sf "localhost:$PORT/health" >/dev/null || { say "vLLM did not start"; tail
 say "vLLM ready"
 echo "{\"vllm_ready_s\": $(awk "BEGIN{print $(date +%s.%N) - $T_VLLM}")}" > "$OUT/env/vllm_startup.json"
 grep -iE "KV cache|maximum concurrency|GPU blocks" "$OUT/vllm.log" | tail -5 || true
+if [ -n "${MAC_KV_KEEP:-}" ]; then
+  grep -ls '"patched": \["queue", "pool", "manager"\]' "$VLLM_REQ_LOG_DIR"/kv_keep_*.json >/dev/null \
+    || { say "MAC_KV_KEEP=$MAC_KV_KEEP was not installed in vLLM"; grep -i kv_keep "$OUT/vllm.log" | tail -5; exit 1; }
+  say "KV eviction policy: $MAC_KV_KEEP"
+fi
 
 # Samplers (each in the background, killed by the EXIT trap). Telemetry/ files:
 #   vllm_metrics.prom  full Prometheus dump every $METRICS_S s, "## <unix time>" headers

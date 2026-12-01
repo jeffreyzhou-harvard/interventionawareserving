@@ -56,6 +56,8 @@ SETUPS = {
     "A20": dict(vllm="0.8.5.post1", gencfg="vllm", prefix="1", ports=20),
     "B1": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=1),
     "B20": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=20),
+    "B20K": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=20, keep="opening"),   # B20 + kv_keep.py
+    "B20R": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=20, keep="reused"),
     "C1": dict(vllm="0.7.3", gencfg="none", prefix="0", ports=1),
     "C20": dict(vllm="0.7.3", gencfg="none", prefix="0", ports=20),
 }
@@ -141,6 +143,8 @@ def _run_job(setup: str, run_spec: str, steps: int, conc: int, gpu_util: str, ru
         VLLM_GENCFG=s["gencfg"], VLLM_PREFIX=s["prefix"], PORTS_PER_RUN=str(s["ports"]), REPLAY_N="0",
         DEBUNK_STEP="50" if steps > 50 else str(max(1, steps // 2)),   # 50 as shipped; only pilots go lower
     )
+    if s.get("keep"):
+        env["MAC_KV_KEEP"] = s["keep"]
     n = len(subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).stdout.strip().splitlines())
     env["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES") or ",".join(map(str, range(max(n, 1))))
     if n < 2:

@@ -133,6 +133,7 @@ centralized (Fig. 2), de-bunking lowest, then ban, then pre-bunking, against no 
 | `opt_analysis.py` | call-level analysis of job outputs: prompt anatomy, prefix reuse bounds and cache simulations, what de-bunking touches, identical prompts across runs |
 | `server_load.py`, `server_load_b20b_2026-11-30.txt` | where the vLLM server's time goes, from a job's Prometheus dump: throughput by requests in flight and a two-term time model |
 | `kv_policy_sim.py`, `kv_policy_sim_b20b_2026-11-30.txt` | offline replay of a job's calls against a model of vLLM's KV block pool under several eviction policies (tests in `tests/test_kv_policy_sim.py`) |
+| `vllm_hooks/kv_keep.py` | `MAC_KV_KEEP=opening\|reused` in `job.sh`: takes vLLM's free KV blocks so that reusable prefixes are evicted last (tests in `tests/test_kv_keep.py`) |
 | `compare_2026-11-19.txt` | `compare_paper.py` on jobs 1-4 with the verdict and diagnostics (Fig. 2 against `decentral_nodefense`) |
 
 ## How we judge the replication (Michelle, 2026-11-05: fewer repeats, judged against the paper's own spread)
@@ -328,6 +329,19 @@ measured 5.4%). Share of prompt tokens reused:
 - With the time model above, going from 1.6% to 22.4% reuse is about 12% of server time. Not run on a GPU.
 - Both policies are a change to where `BlockPool.free_blocks` puts a freed block; keep-opening also needs the
   opening's length per request. The 286k pool is what is left when the runs' twhin-bert shares the GPU.
+
+**The policy as a server hook** (`vllm_hooks/kv_keep.py`, `MAC_KV_KEEP=opening` or `reused` in `job.sh`; setups
+`B20K` and `B20R` in `modal_mac.py`). It changes only where a freed block goes in vLLM's free queue. For
+keep-opening the server finds the opening itself: the tokens of "### Self Memory" occur once in every action
+prompt and in no other (7,241 of 7,241 sampled), at the block the simulation assumed. The client is unchanged.
+- Checked without a GPU: job g0's 33,837 recorded requests replayed through vLLM 0.8.5.post1's own
+  `KVCacheManager` and `BlockPool` (sources loaded standalone) with the hook applied. Reuse at the 954k pool:
+  10.7% without the hook, 22.5% with keep-opening, 20.3% with keep-reused; at 286k: 1.6%, 10.6%, 8.0%. Each is
+  within 0.4 points of the simulation, no allocation failed, and the free queue stayed consistent.
+- `job.sh` stops at start-up if the hook is asked for and not installed, and the hook's counters are in
+  `telemetry/vllm_req/kv_keep_<pid>.json`.
+- Not yet shown: the effect on wall time, and that results stay inside the paper's intervals (replies are computed
+  as before, but timing changes batching, which changes greedy replies on this server).
 
 **Where arms can share work.**
 

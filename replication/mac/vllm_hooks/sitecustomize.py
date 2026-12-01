@@ -11,6 +11,8 @@ sitecustomize in every process, so the hooks reach both the API server and the e
       only), wall and monotonic time. A request listed twice was preempted and rescheduled.
   vllm_clock_<pid>.json       wall and monotonic time at start, to align the two clocks.
 
+With MAC_KV_KEEP set, kv_keep.py also changes the order in which free KV blocks are taken (see its docstring).
+
 vLLM 0.8.5 V1 has no per-request export of these (num_cached_tokens is not returned, and
 OpenTelemetry tracing falls back to the V0 engine), hence the hooks. Any failure here is
 swallowed so the server runs unchanged.
@@ -86,6 +88,16 @@ if _DIR:
 
     _TARGETS = {"vllm.v1.engine.output_processor": _patch_output_processor,
                 "vllm.v1.core.kv_cache_manager": _patch_kv_manager}
+
+    # MAC_KV_KEEP: an eviction order that keeps reusable prefixes (kv_keep.py). A bad setting is printed and
+    # leaves vLLM unchanged; job.sh then stops on the missing status file.
+    try:
+        import kv_keep
+        for _name, _fn in kv_keep.patches().items():
+            _prev = _TARGETS.get(_name)
+            _TARGETS[_name] = (lambda mod, a=_prev, b=_fn: (a(mod) if a else None, b(mod))[1])
+    except Exception as _e:
+        print(f"[vllm_hooks] kv_keep not installed: {_e!r}", file=sys.stderr)
 
     class _Loader(importlib.abc.Loader):
         def __init__(self, inner, patch):
