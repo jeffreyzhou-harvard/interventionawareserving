@@ -1,0 +1,15 @@
+== A20: 1000 prompts answered both ways (0 errors), 2391 of 2391 flagged posts shown
+   comment           without the flag   470   with it   428   change -9% (90% interval -15% to -3%)
+   agreeing comment  without the flag   430   with it   398   change -7% (90% interval -14% to -0%)
+   like              without the flag   249   with it   195   change -22% (90% interval -31% to -12%)
+   repost            without the flag    27   with it    13   change -52% (90% interval -74% to -20%)
+== B20: 1000 prompts answered both ways (0 errors), 2391 of 2391 flagged posts shown
+   comment           without the flag   480   with it   434   change -10% (90% interval -15% to -4%)
+   agreeing comment  without the flag   430   with it   398   change -7% (90% interval -13% to -1%)
+   like              without the flag   218   with it   144   change -34% (90% interval -43% to -24%)
+   repost            without the flag    15   with it     9   change -40% (90% interval -75% to +18%)
+== C20: 1000 prompts answered both ways (0 errors), 2391 of 2391 flagged posts shown
+   comment           without the flag   484   with it   445   change -8% (90% interval -14% to -2%)
+   agreeing comment  without the flag   438   with it   417   change -5% (90% interval -11% to +2%)
+   like              without the flag   242   with it   202   change -17% (90% interval -26% to -6%)
+   repost            without the flag    25   with it    22   change -12% (90% interval -50% to +45%)

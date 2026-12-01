@@ -22,6 +22,8 @@ twhin-bert (job 1's layout).
       --run-spec decentral_nodefense:r1,decentral_nodefense:r2 --steps 25
   modal run replication/mac/modal_mac.py --fetch <run-id>        # small files to results/modal_<run-id>/
   --run-spec 'a:r1,b:r1|a:r2,b:r2' runs each |-separated group in its own container (job <run-id>g<k>)
+  modal run --detach replication/mac/modal_mac.py --flag-probe sample.json.gz --setups A20,B20,C20
+      # flag_probe.py's paired prompts (with and without the de-bunking flag) against each setup; no simulation
 
 Full outputs (calls.jsonl.gz etc.) stay on the iaserve-runs volume under mac/<run-id>/<setup>_<run-id>/;
 the small files (npy, steps, done, configs, env, meta, summary, vllm.log) are also written to
@@ -50,6 +52,7 @@ MAC_REV = "b6daeff24883a4c253858c4dab3261383f888243"
 HF_DIR, RUNS_DIR = "/hf-cache", "/runs"
 REPO = "/root/repo"                      # job.sh runs from the repo root (replication/mac relative)
 MAC_SRC, MAC_ENV, TIKTOKEN = "/opt/mac/src", "/opt/mac/envs/mac-client", "/opt/mac/tiktoken"
+MAC_SRC_S2 = "/opt/mac/src_s2"           # the same MAC commit with mac_s2.patch (setups ending in S2)
 VLLM_ENV = "/opt/mac/envs/vllm"
 MODELS = ("Qwen/Qwen2.5-7B-Instruct", "Twitter/twhin-bert-base")
 
@@ -64,6 +67,8 @@ SETUPS = {
     # other run is in its recommender or reflection phase; --max-num-seqs 48 caps what runs at once.
     "B40": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=40, max_seqs=48),
     "B40K": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=40, max_seqs=48, keep="opening"),
+    # B20 on mac_s2.patch with seeded draws and ordered apply (job.sh: MAC_PATCH, MAC_KEYED_RNG, MAC_ORDERED_APPLY)
+    "B20S2": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=20, s2=True),
     "C1": dict(vllm="0.7.3", gencfg="none", prefix="0", ports=1),
     "C20": dict(vllm="0.7.3", gencfg="none", prefix="0", ports=20),
 }
@@ -102,6 +107,12 @@ def _image(vllm_version):
             f"VIRTUAL_ENV={VLLM_ENV} uv pip install -q vllm=={vllm_version} "
             f"transformers=={VLLM_TRANSFORMERS[vllm_version]} setuptools",
             f"{VLLM_ENV}/bin/python -c \"import vllm, torch, transformers; print('vllm ok', vllm.__version__, torch.__version__)\"",
+        )
+        # a second checkout with mac_s2.patch, added last so the layers above stay cached
+        .add_local_file(HERE / "mac_s2.patch", "/opt/mac/mac_s2.patch", copy=True)
+        .run_commands(
+            f"git clone -q --no-hardlinks {MAC_SRC} {MAC_SRC_S2} && git -C {MAC_SRC_S2} checkout -q -f {MAC_REV}",
+            f"git -C {MAC_SRC_S2} apply /opt/mac/mac_s2.patch && git -C {MAC_SRC_S2} add -N .",
         )
         .add_local_dir(HERE, f"{REPO}/replication/mac", ignore=["__pycache__", "results", "*.pyc"])
     )
@@ -153,6 +164,8 @@ def _run_job(setup: str, run_spec: str, steps: int, conc: int, gpu_util: str, ru
         env["MAC_KV_KEEP"] = s["keep"]
     if s.get("max_seqs"):
         env["VLLM_MAX_SEQS"] = str(s["max_seqs"])
+    if s.get("s2"):
+        env.update(MAC_SRC=MAC_SRC_S2, MAC_PATCH="mac_s2.patch", MAC_KEYED_RNG="mac", MAC_ORDERED_APPLY="1")
     n = len(subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).stdout.strip().splitlines())
     env["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES") or ",".join(map(str, range(max(n, 1))))
     if n < 2:
@@ -218,6 +231,55 @@ def run_job_073(*a):
     return _run_job(*a)
 
 
+SERVED = "/mnt/petrelfs/renqibing/workspace/models/qwen"   # the name MAC's configs ask for (job.sh)
+
+
+def _flag_probe(setup: str, run_id: str) -> str:
+    """flag_probe.py run against one server setup (job.sh's vLLM flags, vLLM alone on the GPU); the sample is read
+    from, and the replies written to, the volume at mac/<run_id>/."""
+    import urllib.request
+    s = SETUPS[setup]
+    hf_cache.reload()
+    runs_vol.reload()
+    d = Path(RUNS_DIR) / "mac" / run_id
+    cmd = [f"{VLLM_ENV}/bin/vllm", "serve", MODELS[0], "--served-model-name", SERVED, "--port", "8000",
+           "--gpu-memory-utilization", "0.9", "--block-size", "32", "--max-model-len", "32768",
+           "--max-logprobs", "5", "--disable-log-requests"]
+    cmd += ["--enable-prefix-caching"] if s["prefix"] == "1" else []
+    cmd += ["--generation-config", s["gencfg"]] if s["gencfg"] != "none" else []
+    with open(d / f"{setup}.vllm.log", "w") as log:
+        srv = subprocess.Popen(cmd, env=dict(os.environ, HF_HOME=HF_DIR), stdout=log, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(180):
+                if srv.poll() is not None:
+                    raise RuntimeError(f"vLLM exited during start-up ({setup})")
+                try:
+                    urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5)
+                    break
+                except OSError:
+                    time.sleep(5)
+            else:
+                raise RuntimeError(f"vLLM did not start ({setup})")
+            subprocess.run([f"{MAC_ENV}/bin/python", "flag_probe.py", "run", "--sample", str(d / "sample.json.gz"),
+                            "--base-url", "http://127.0.0.1:8000/v1", "--model", SERVED, "--label", setup,
+                            "--conc", str(s["ports"]), "--probe-dir", str(d)],
+                           check=True, cwd=f"{REPO}/replication/mac")
+        finally:
+            srv.terminate()
+            runs_vol.commit()
+    return setup
+
+
+@app.function(image=_image("0.8.5.post1"), **FN)
+def flag_probe_085(*a):
+    return _flag_probe(*a)
+
+
+@app.function(image=_image("0.7.3"), **FN)
+def flag_probe_073(*a):
+    return _flag_probe(*a)
+
+
 @app.function(image=modal.Image.debian_slim(python_version="3.11"), volumes={RUNS_DIR: runs_vol}, timeout=1800)
 def small_files(run_id: str) -> bytes:
     runs_vol.reload()
@@ -242,7 +304,7 @@ def _extract(blob: bytes, run_id: str) -> Path:
 
 @app.local_entrypoint()
 def main(setups: str = "A20,B20,C20,A1", run_spec: str = "decentral_nodefense:r1,decentral_nodefense:r2",
-         steps: int = 25, gpu_util: str = "0.6", run_id: str = "", fetch: str = ""):
+         steps: int = 25, gpu_util: str = "0.6", run_id: str = "", fetch: str = "", flag_probe: str = ""):
     if fetch:
         print(f"fetched to {_extract(small_files.remote(fetch), fetch)}")
         return
@@ -250,6 +312,18 @@ def main(setups: str = "A20,B20,C20,A1", run_spec: str = "decentral_nodefense:r1
     bad = [n for n in names if n not in SETUPS]
     if bad:
         sys.exit(f"unknown setups {bad}; have {sorted(SETUPS)}")
+    if flag_probe:   # --flag-probe SAMPLE: flag_probe.py's paired prompts against each setup, no simulation
+        run_id = run_id or time.strftime("flag_probe_%Y%m%d_%H%M%S")
+        with runs_vol.batch_upload(force=True) as up:
+            up.put_file(flag_probe, f"mac/{run_id}/sample.json.gz")
+        prefetch.remote()
+        calls = {n: (flag_probe_073 if SETUPS[n]["vllm"] == "0.7.3" else flag_probe_085).spawn(n, run_id) for n in names}
+        for n, c in calls.items():
+            try:
+                print(f"{c.get()}: replies on the volume at mac/{run_id}/{n}.jsonl.gz", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"{n}: failed: {e!r}")
+        return
     run_id = run_id or time.strftime("probe_%Y%m%d_%H%M%S")
     groups = run_spec.split("|")           # one container per group per setup (job id <run-id>g<k>)
     git_rev = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()

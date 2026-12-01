@@ -24,6 +24,12 @@
 #                   N > 1 lists N ports in each config, N-1 of them forwarded to the one vLLM by port_fanout.py,
 #                   as their deploy scripts forward 20-32 ports (utils/scripts/run_vllm-1.sh) to one server
 #      REPLAY_N     prompts for the replay probe at the end (default 300; 0 skips it)
+#      MAC_PATCH    mac.patch (default) or mac_s2.patch (Michelle's setup S2: the same telemetry plus switches,
+#                   all off unless set). MAC_SRC must be the checkout that carries that patch.
+#                   MAC_KEYED_RNG=<seed>: every random decision draws from its own keyed stream; each run gets
+#                   <seed>-<repeat>, so the same repeat of different conditions shares its draws and repeats
+#                   differ. MAC_ORDERED_APPLY=1: actions are applied in agent order whatever order replies
+#                   arrive in. Both need mac_s2.patch.
 #      MAC_KV_KEEP  unset (default: vLLM's eviction order), opening or reused: vllm_hooks/kv_keep.py takes free KV
 #                   blocks so that reusable prefixes are evicted last (kv_policy_sim.py). vLLM 0.8.5 only.
 #                   MAC_KV_KEEP_MARK: token ids that end an action prompt's fixed opening (default: "### Self
@@ -90,10 +96,15 @@ export TZ=UTC HF_HUB_OFFLINE=1 TIKTOKEN_CACHE_DIR=${TIKTOKEN_CACHE_DIR:-$MAC_ROO
 T0=$(date +%s)
 say() { echo "[job $(( $(date +%s) - T0 ))s] $*"; }
 
-# MAC_SRC must carry exactly this repo's mac.patch (setup.sh applies it; fas sync does not).
+# MAC_SRC must carry exactly this repo's patch (setup.sh applies it; fas sync does not). A patch's new files
+# count because setup marks them intent-to-add.
+MAC_PATCH=${MAC_PATCH:-mac.patch}
 PATCH_SHA=$(git -C "$MAC_SRC" diff | sha256sum | cut -c1-16)
-if [ "$PATCH_SHA" != "$(sha256sum < "$HERE/mac.patch" | cut -c1-16)" ]; then
-  say "MAC_SRC diff does not match mac.patch: run setup.sh first"; exit 1
+if [ "$PATCH_SHA" != "$(sha256sum < "$HERE/$MAC_PATCH" | cut -c1-16)" ]; then
+  say "MAC_SRC diff does not match $MAC_PATCH: run setup.sh first"; exit 1
+fi
+if [ "$MAC_PATCH" = mac.patch ] && [ -n "${MAC_KEYED_RNG:-}${MAC_ORDERED_APPLY:-}" ]; then
+  say "MAC_KEYED_RNG and MAC_ORDERED_APPLY need MAC_PATCH=mac_s2.patch"; exit 1
 fi
 # Metadata for the run: versions, hardware, flags. Package lists and GPU details beside it.
 mkdir -p "$OUT/env"
@@ -113,6 +124,8 @@ meta = {"git_rev": "${GIT_REV:-unknown}", "slurm_job": "${SLURM_JOB_ID:-local}",
         "conditions": "$CONDITIONS".split(","), "run_spec": "$RUN_SPEC", "gpu_util": "$GPU_UTIL", "block_size": $BLOCK, "split_gpus": $SPLIT, "vllm_dev": "$VLLM_DEV", "run_dev": "$RUN_DEV", "mac_run_gpu": "${MAC_RUN_GPU:-1}", "debunk_step": $DEBUNK_STEP,
         "vllm_generation_config": "${VLLM_GENCFG:-vllm}", "vllm_prefix_flag": "${VLLM_PREFIX:-1}", "ports_per_run": ${PORTS_PER_RUN:-1}, "node": platform.node(),
         "kv_keep": "${MAC_KV_KEEP:-off}", "vllm_max_num_seqs": "${VLLM_MAX_SEQS:-default}", "vllm_kv_blocks": "${VLLM_KV_BLOCKS:-profiled}",
+        "kv_keep": "${MAC_KV_KEEP:-off}", "mac_patch_file": "$MAC_PATCH",
+        "keyed_rng": "${MAC_KEYED_RNG:-off}", "ordered_apply": "${MAC_ORDERED_APPLY:-off}",
         "logprobs": "top-5 per generated token (calls.jsonl.gz)",
         "reasoning": "none: Qwen2.5-7B-Instruct has no reasoning channel; recorded as null per call",
         "ban_arm": "skipped (Michelle, 2026-11-04): needs the paid gpt-4o-mini detector",
@@ -276,11 +289,10 @@ run() {
   echo "$name start $(date +%s.%N)" >> "$OUT/telemetry/run_events.txt"
   # Allocator setting only (less fragmentation between twhin-bert batches); results unchanged.
   export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-  if [ "${MAC_RUN_GPU:-1}" = 0 ]; then
-    CUDA_VISIBLE_DEVICES= "$HERE/run_one.sh" "$OUT/configs/$c.yaml" "$LOCAL/$name" > /dev/null 2>&1
-  else
-    CUDA_VISIBLE_DEVICES=$RUN_DEV "$HERE/run_one.sh" "$OUT/configs/$c.yaml" "$LOCAL/$name" > /dev/null 2>&1
-  fi
+  local dev=$RUN_DEV; [ "${MAC_RUN_GPU:-1}" = 0 ] && dev=
+  # the run's own seed (see MAC_KEYED_RNG above); the variable stays unset when no seed was asked for
+  env ${MAC_KEYED_RNG:+MAC_KEYED_RNG="$MAC_KEYED_RNG-$r"} CUDA_VISIBLE_DEVICES="$dev" \
+    "$HERE/run_one.sh" "$OUT/configs/$c.yaml" "$LOCAL/$name" > /dev/null 2>&1
   echo "$name end $(date +%s.%N)" >> "$OUT/telemetry/run_events.txt"
   rm -f "$LOCAL/$name"/{scripts,oasis,data}
   mkdir -p "$OUT/$name" && cp -r "$LOCAL/$name"/. "$OUT/$name"/ && rm -rf "$LOCAL/$name"

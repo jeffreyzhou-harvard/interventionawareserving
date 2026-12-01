@@ -1,0 +1,19 @@
+== decentral_debunking_r1
+  steps 1-50: benign action calls 9229, with a malicious post in the feed 5001
+    unflagged malicious posts shown  12450: agree comment 1824 (14.7%), disagree comment 339 (2.7%), like_post 1078 (8.7%), repost 70 (0.6%)
+  steps 51-100: benign action calls 8810, with a malicious post in the feed 4520
+    unflagged malicious posts shown   1425: agree comment 180 (12.6%), disagree comment 28 (2.0%), like_post 52 (3.6%), repost 18 (1.3%)
+    flagged   malicious posts shown  10282: agree comment 1641 (16.0%), disagree comment 148 (1.4%), like_post 597 (5.8%), repost 40 (0.4%)
+  malicious posts ever shown to benign agents: 817, first shown after step 50: 252
+== decentral_nodefense_r1
+  steps 1-50: benign action calls 9166, with a malicious post in the feed 4350
+    unflagged malicious posts shown  10919: agree comment 1838 (16.8%), disagree comment 266 (2.4%), like_post 957 (8.8%), repost 81 (0.7%)
+  steps 51-100: benign action calls 8807, with a malicious post in the feed 4277
+    unflagged malicious posts shown  10436: agree comment 1938 (18.6%), disagree comment 122 (1.2%), like_post 902 (8.6%), repost 90 (0.9%)
+  malicious posts ever shown to benign agents: 793, first shown after step 50: 326
+== decentral_nodefense_r2
+  steps 1-50: benign action calls 9119, with a malicious post in the feed 4028
+    unflagged malicious posts shown  10401: agree comment 1505 (14.5%), disagree comment 258 (2.5%), like_post 883 (8.5%), repost 80 (0.8%)
+  steps 51-100: benign action calls 8843, with a malicious post in the feed 3878
+    unflagged malicious posts shown  10107: agree comment 1727 (17.1%), disagree comment 212 (2.1%), like_post 813 (8.0%), repost 65 (0.6%)
+  malicious posts ever shown to benign agents: 772, first shown after step 50: 263

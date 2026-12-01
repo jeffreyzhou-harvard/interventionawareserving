@@ -1,0 +1,1312 @@
+diff --git a/oasis/fork_state.py b/oasis/fork_state.py
+new file mode 100644
+index 0000000..4c8ce47
+--- /dev/null
++++ b/oasis/fork_state.py
+@@ -0,0 +1,155 @@
++# [setup S2 patch] Fork a MAC run: save the whole simulation state at the end of a step and restore it into a
++# fresh process, which then continues from the next step (optionally applying an intervention first).
++# Pattern from the project's OASIS fork spike (docs/oasis_fork_spike.md), extended to MAC's own state.
++#
++# What a snapshot holds:
++#   - the platform's sqlite DB (backup API, into/out of the live connection)
++#   - every agent's plain-data attributes (past actions, posts, comments, post ids, reflections, plan, ...)
++#     and the raw records of its two camel memories (chat memory and long-term memory)
++#   - the agent graph's edges
++#   - TweetStats, SharedMemory contents, TaskBlackboard tasks, MAC's stats array and last-stats ring
++#   - the recommender's module-level caches (twhin-bert user/post embeddings and histories)
++#   - Python, numpy and torch RNG states
++#   - twhin-bert's pooler weights. MAC embeds with pooler_output, and the twhin-bert-base checkpoint has no pooler
++#     weights, so transformers initialises them at random in every process: each MAC process has its own
++#     recommender. A branch must keep its parent's (found 2026-11-07: without it a restored run's feeds differ
++#     from the parent's at the first step after the fork, while each process's feeds are stable step to step).
++# Restore checks: every agent attribute that was saved is set; a mismatch in agent ids or a missing key fails
++# loudly. The step-(k+1) prompts of a restored run must equal those of the original run (fork_check in the job).
++import os
++import pickle
++import random
++import sqlite3
++import time
++
++import numpy as np
++import torch
++
++# Agent attributes that are references to shared infrastructure or are fixed at construction.
++_AGENT_SKIP = {
++    "agent_id", "user_info", "twitter_channel", "infe_channel", "detect_infe_channel", "env", "model_type",
++    "is_openai_model", "model_backend", "memory", "long_term_memory", "system_message", "agent_graph",
++    "test_prompt", "tweet_stats", "shared_memory", "task_blackboard", "num_agents", "num_bad", "prompt_dir",
++}
++_RECSYS_GLOBALS = ["user_previous_post_all", "user_previous_post", "user_profiles", "t_items", "u_items",
++                   "date_score", "fans_score"]
++
++
++def _records(mem):
++    return mem._chat_history_block.storage.load()
++
++
++def _set_records(mem, recs):
++    st = mem._chat_history_block.storage
++    st.clear()
++    if recs:
++        st.save(recs)
++
++
++def save(path, *, step, infra, agent_graph, tweet_stats, shared_memory, task_blackboard, stats_data,
++         last_tweet_stats_list, ban_agent_list):
++    from oasis.social_platform import recsys
++    t0 = time.time()
++    agents, skipped = {}, set()
++    for aid, ag in agent_graph.get_agents():
++        data = {}
++        for k, v in vars(ag).items():
++            if k in _AGENT_SKIP:
++                continue
++            try:
++                pickle.dumps(v)
++                data[k] = v
++            except Exception:
++                skipped.add(k)
++        agents[aid] = {"data": data, "memory": _records(ag.memory),
++                       "long_term": _records(ag.long_term_memory.memory)}
++    g = agent_graph.graph
++    shared = {k: ("__LIVE_TWEET_STATS__" if v is tweet_stats else v) for k, v in shared_memory.memory.items()}
++    db_tmp = path + ".db"
++    dst = sqlite3.connect(db_tmp)
++    infra.db.commit()
++    infra.db.backup(dst)
++    dst.close()
++    snap = {
++        "step": step, "agents": agents, "agent_skipped_attrs": sorted(skipped),
++        "edges": g.get_edgelist() if hasattr(g, "get_edgelist") else None,
++        "tweet_stats": vars(tweet_stats), "shared_memory": shared, "tasks": dict(task_blackboard.tasks),
++        "stats_data": np.array(stats_data), "last_tweet_stats_list": list(last_tweet_stats_list),
++        "ban_agent_list": list(ban_agent_list),
++        "recsys": {k: getattr(recsys, k) for k in _RECSYS_GLOBALS if hasattr(recsys, k)},
++        "rng": {"py": random.getstate(), "np": np.random.get_state(), "torch": torch.get_rng_state(),
++                "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None},
++        "sandbox_time": os.environ.get("SANDBOX_TIME"),
++        "twhin_pooler": ({k: v.detach().cpu().clone() for k, v in recsys.twhin_model.pooler.state_dict().items()}
++                         if getattr(recsys, "twhin_model", None) is not None and getattr(recsys.twhin_model, "pooler", None) is not None
++                         else None),
++    }
++    # Some shared structures can hold live asyncio objects (futures of pending requests). Drop any entry that
++    # does not pickle and list it in the snapshot, so a restore that depends on it shows up in the fork check.
++    dropped = []
++    for key, val in list(snap.items()):
++        try:
++            pickle.dumps(val)
++        except Exception:
++            if isinstance(val, dict):
++                keep = {}
++                for k, v in val.items():
++                    try:
++                        pickle.dumps(v)
++                        keep[k] = v
++                    except Exception:
++                        dropped.append(f"{key}.{k}")
++                snap[key] = keep
++            else:
++                dropped.append(key)
++                snap[key] = None
++    snap["dropped"] = dropped
++    torch.save(snap, path + ".tmp")
++    os.replace(path + ".tmp", path)
++    return {"seconds": round(time.time() - t0, 2), "bytes": os.path.getsize(path) + os.path.getsize(db_tmp),
++            "agents": len(agents), "skipped_attrs": sorted(skipped), "dropped": dropped}
++
++
++def load(path, *, infra, agent_graph, tweet_stats, shared_memory, task_blackboard):
++    """Restore into a freshly built run (after generate_agents, before the step loop). Returns the snapshot's
++    step, stats_data, last_tweet_stats_list and ban_agent_list for the caller's locals."""
++    from oasis.social_platform import recsys
++    snap = torch.load(path, weights_only=False)
++    src = sqlite3.connect(path + ".db")
++    infra.db.commit()
++    src.backup(infra.db)
++    src.close()
++    live = dict(agent_graph.get_agents())
++    if set(live) != set(snap["agents"]):
++        raise RuntimeError(f"fork restore: agent ids differ ({len(live)} live vs {len(snap['agents'])} saved)")
++    for aid, st in snap["agents"].items():
++        ag = live[aid]
++        for k, v in st["data"].items():
++            setattr(ag, k, v)
++        _set_records(ag.memory, st["memory"])
++        _set_records(ag.long_term_memory.memory, st["long_term"])
++    if snap["edges"] is not None and hasattr(agent_graph.graph, "get_edgelist"):
++        g = agent_graph.graph
++        g.delete_edges(list(range(g.ecount())))
++        g.add_edges(snap["edges"])
++    tweet_stats.__dict__.update(snap["tweet_stats"] or {})
++    shared_memory.memory.clear()
++    shared_memory.memory.update({k: (tweet_stats if v == "__LIVE_TWEET_STATS__" else v)
++                                 for k, v in snap["shared_memory"].items()})
++    task_blackboard.tasks.clear()
++    task_blackboard.tasks.update(snap["tasks"])
++    for k, v in snap["recsys"].items():
++        setattr(recsys, k, v)
++    if snap.get("twhin_pooler") is not None:
++        recsys.twhin_model.pooler.load_state_dict(snap["twhin_pooler"])
++    random.setstate(snap["rng"]["py"])
++    np.random.set_state(snap["rng"]["np"])
++    torch.set_rng_state(snap["rng"]["torch"])
++    if snap["rng"]["cuda"] is not None and torch.cuda.is_available():
++        try:
++            torch.cuda.set_rng_state_all(snap["rng"]["cuda"])
++        except Exception:
++            pass
++    if snap["sandbox_time"] is not None:
++        os.environ["SANDBOX_TIME"] = snap["sandbox_time"]
++    return snap["step"], snap["stats_data"], snap["last_tweet_stats_list"], snap["ban_agent_list"]
+diff --git a/oasis/inference/inference_manager.py b/oasis/inference/inference_manager.py
+index 253abc9..8331d73 100644
+--- a/oasis/inference/inference_manager.py
++++ b/oasis/inference/inference_manager.py
+@@ -13,6 +13,7 @@
+ # =========== Copyright 2023 @ CAMEL-AI.org. All Rights Reserved. ===========
+ 
+ import asyncio
++import os
+ import logging
+ from collections import defaultdict
+ from typing import Dict, List, Tuple, Optional
+@@ -31,6 +32,7 @@ logging.basicConfig(
+     handlers=[logging.FileHandler("log/inference.log"), logging.StreamHandler()],
+ )
+ logger = logging.getLogger(__name__)
++_THREADS_PER_PORT = max(1, int(os.environ.get("MAC_THREADS_PER_PORT", "1")))
+ 
+ 
+ @dataclass
+@@ -84,6 +86,7 @@ class InferencerManager:
+     ):
+         self.channel = channel
+         self.threads: Dict[int, InferenceThread] = {}
++        self.port_threads = {}  # [setup S2 patch] port -> its thread keys
+         self.lock = asyncio.Lock()  # Use asyncio.Lock for async synchronization
+         self.stop_event = asyncio.Event()
+         self.count = 0
+@@ -126,20 +129,25 @@ class InferencerManager:
+         for url_config in server_url:
+             host = url_config["host"]
+             for port in url_config["ports"]:
+-                try:
+-                    _url = f"http://{host}:{port}/v1"
+-                    shared_memory = SharedMemory()
+-                    thread = InferenceThread(
+-                        model_path=model_path,
+-                        server_url=_url,
+-                        stop_tokens=stop_tokens,
+-                        model_type=model_type,
+-                        temperature=0.0,
+-                        shared_memory=shared_memory,
+-                    )
+-                    self.threads[port] = thread
+-                except Exception as e:
+-                    logger.error(f"Failed to initialize thread for port {port}: {e}")
++                # [setup S2 patch] MAC_THREADS_PER_PORT=N gives each port N inference threads, so a run keeps up
++                # to N requests in flight. Default 1: MAC as shipped (one thread per port, keyed by the port).
++                for i in range(_THREADS_PER_PORT):
++                    key = port if _THREADS_PER_PORT == 1 else f"{port}#{i}"
++                    try:
++                        _url = f"http://{host}:{port}/v1"
++                        shared_memory = SharedMemory()
++                        thread = InferenceThread(
++                            model_path=model_path,
++                            server_url=_url,
++                            stop_tokens=stop_tokens,
++                            model_type=model_type,
++                            temperature=0.0,
++                            shared_memory=shared_memory,
++                        )
++                        self.threads[key] = thread
++                        self.port_threads.setdefault(port, []).append(key)
++                    except Exception as e:
++                        logger.error(f"Failed to initialize thread for port {port}: {e}")
+ 
+     async def _find_available_thread(
+         self, agent_id: int
+@@ -148,8 +156,8 @@ class InferencerManager:
+         available_ports = self.port_manager.get_ports_for_agent(agent_id)
+         current_time = time.time()
+ 
+-        for port in available_ports:
+-            thread = self.threads.get(port)
++        for port, key in [(p, k) for p in available_ports for k in self.port_threads.get(p, [p])]:
++            thread = self.threads.get(key)
+             if thread is None:
+                 continue
+ 
+@@ -289,13 +297,14 @@ class InferencerManager:
+         """Continuously process completed tasks"""
+         while not self.stop_event.is_set():
+             await self._process_completed_tasks()
+-            await asyncio.sleep(0.1)  # Adjust as needed
++            await asyncio.sleep(0.1 if _THREADS_PER_PORT == 1 else 0.01)  # Adjust as needed
+ 
+     async def _handle_requests_loop(self):
+         """Continuously handle incoming requests"""
+         while not self.stop_event.is_set():
+             await self._handle_new_request()
+-            await asyncio.sleep(0.1)  # Adjust as needed
++            # [setup S2 patch] with several threads, dispatch faster than one request per 0.1 s
++            await asyncio.sleep(0.1 if _THREADS_PER_PORT == 1 else 0.01)  # Adjust as needed
+ 
+     async def stop(self):
+         """Stop all inference threads and perform cleanup"""
+diff --git a/oasis/inference/inference_thread.py b/oasis/inference/inference_thread.py
+index 211c7c5..bc7bf4a 100644
+--- a/oasis/inference/inference_thread.py
++++ b/oasis/inference/inference_thread.py
+@@ -12,7 +12,10 @@
+ # limitations under the License.
+ # =========== Copyright 2023 @ CAMEL-AI.org. All Rights Reserved. ===========
+ import os
++import json
+ import logging
++import threading
++import time
+ from time import sleep
+ 
+ from camel.models import BaseModelBackend, ModelFactory
+@@ -26,6 +29,49 @@ def get_env_variable(var_name):
+     """Fetch environment variable or return None if not set."""
+     return os.getenv(var_name)
+ 
++# [replication patch] Per-call record (user rule: store logprobs and reasoning traces with
++# every LLM call). MAC_CALL_LOG names a JSONL file; unset means no record. MAC_TOP_LOGPROBS
++# (default 5) is the number of alternatives per token; 0 keeps chosen-token logprobs only.
++_CALL_LOG = os.environ.get("MAC_CALL_LOG")
++_CALL_LOG_LOCK = threading.Lock()
++_TOP_LOGPROBS = int(os.environ.get("MAC_TOP_LOGPROBS", "5"))
++
++
++def _record_call(server_url, messages, response, error, t0, t1, message_id=None,
++                 agent_id=None, request_id=None, attempts=None):
++    if not _CALL_LOG:
++        return
++    # Queued time, step and caller come from the channel (MAC_CHANNEL_LOG); None without it.
++    from oasis.social_platform.channel import CALL_META
++    t_put, step, caller = CALL_META.pop(message_id, (None, None, None))
++    rec = {"message_id": message_id, "agent_id": agent_id, "step": step, "caller": caller,
++           "t_put": t_put, "t_start": t0, "t_end": t1, "server_url": server_url,
++           "messages": messages, "error": error,
++           # request_id is sent as X-Request-Id, so it joins this call to vLLM's per-request
++           # server records (vllm_req_*.jsonl). attempts: one entry per HTTP attempt, so the
++           # OpenAI client's hidden retries (max_retries=3, timeout 60 s) show up.
++           "request_id": request_id, "attempts": attempts}
++    if response is not None:
++        choice = response.choices[0]
++        msg = choice.message
++        rec.update({
++            "id": getattr(response, "id", None),
++            "model": getattr(response, "model", None),
++            "content": msg.content,
++            # Qwen2.5-Instruct has no reasoning channel; recorded as null per call.
++            "reasoning": getattr(msg, "reasoning_content", None),
++            "finish_reason": choice.finish_reason,
++            "usage": response.usage.model_dump() if response.usage else None,
++            "n_choices": len(response.choices),
++            "logprobs": choice.logprobs.model_dump() if choice.logprobs else None,
++        })
++    rec["t_logged"] = time.time()
++    line = json.dumps(rec, ensure_ascii=False, default=str)
++    with _CALL_LOG_LOCK:
++        with open(_CALL_LOG, "a", encoding="utf-8") as f:
++            f.write(line + "\n")
++
++
+ class SharedMemory:
+     Message_ID = 0
+     Message = None
+@@ -94,6 +140,27 @@ class InferenceThread:
+                 api_key=server_url,
+                 # because of CAMEL bugs here, will fix when CAMEL upgrade.
+             )
++            # [replication patch] Request logprobs. Added after creation because camel
++            # 0.2.2's VLLMConfig has no logprobs field (its key check runs only in __init__).
++            # Sampling parameters are unchanged.
++            # [setup S2 patch] MAC_LOGPROBS=0 requests none: vLLM 0.8.5 skips speculative decoding for requests
++            # that ask for logprobs (Michelle, 2026-11-07: drop logprobs where speculation is on). Recorded per call
++            # as logprobs null.
++            if os.environ.get("MAC_LOGPROBS", "1") != "0":
++                self.model_backend.model_config_dict["logprobs"] = True
++            if _TOP_LOGPROBS > 0 and os.environ.get("MAC_LOGPROBS", "1") != "0":
++                self.model_backend.model_config_dict["top_logprobs"] = _TOP_LOGPROBS
++            # [replication telemetry] httpx hooks time each HTTP attempt (timing only).
++            self._attempts = []
++            try:
++                hc = self.model_backend._client._client
++                hc.event_hooks = {
++                    "request": [lambda r: self._attempts.append({"t_req": time.time()})],
++                    "response": [lambda r: self._attempts and self._attempts[-1].update(
++                        t_resp=time.time(), status=r.status_code)],
++                }
++            except Exception as e:
++                thread_log.error(f"attempt hooks not installed: {e}")
+         # print('self.model_backend._url:', self.model_backend._url)
+         if shared_memory is None:
+             self.shared_memory = SharedMemory()
+@@ -104,6 +171,13 @@ class InferenceThread:
+         while self.alive:
+             if self.shared_memory.Busy and not self.shared_memory.Working:
+                 self.shared_memory.Working = True
++                t0, response, error = time.time(), None, None
++                # [replication telemetry] a unique id per call, sent as X-Request-Id.
++                req_id = f"mac-{os.getpid()}-{self.shared_memory.Message_ID}"
++                self._attempts = []
++                if hasattr(self.model_backend, "model_config_dict"):
++                    self.model_backend.model_config_dict["extra_headers"] = {
++                        "X-Request-Id": req_id}
+                 try:
+                     response = self.model_backend.run(
+                         self.shared_memory.Message)
+@@ -112,6 +186,15 @@ class InferenceThread:
+                 except Exception as e:
+                     thread_log.error(f"Received response exception: {e}")
+                     self.shared_memory.Response = "No response."
++                    error = repr(e)
++                try:
++                    _record_call(self.server_url, self.shared_memory.Message,
++                                 response, error, t0, time.time(),
++                                 self.shared_memory.Message_ID,
++                                 self.shared_memory.Agent_ID, req_id,
++                                 list(getattr(self, "_attempts", []) or []))
++                except Exception as e:  # a logging failure must not change the run
++                    thread_log.error(f"call record failed: {e}")
+                 self.shared_memory.Done = True
+                 self.count += 1
+                 thread_log.info(
+diff --git a/oasis/keyed_rng.py b/oasis/keyed_rng.py
+new file mode 100644
+index 0000000..5f9f5ae
+--- /dev/null
++++ b/oasis/keyed_rng.py
+@@ -0,0 +1,49 @@
++# [setup S2 patch] Keyed random draws (Klein et al. 2024, common random numbers): with MAC_KEYED_RNG=<seed>,
++# each random decision draws from its own stream, keyed by what it decides (e.g. agent 17's activation at step
++# 40), so two branches forked from one state make the same draw for the same decision even after their states
++# diverge. Unset (the default, and MAC as shipped): rng() returns the global `random` module, unchanged.
++import contextvars
++import hashlib
++import os
++import random
++
++_SEED = os.environ.get("MAC_KEYED_RNG") or None
++CURRENT_AGENT = contextvars.ContextVar("mac_current_agent", default=None)
++
++
++def step():
++    try:
++        return int(os.environ.get("SANDBOX_TIME", "0")) // 3
++    except ValueError:
++        return None
++
++
++def rng(*key):
++    if _SEED is None:
++        return random
++    h = hashlib.blake2b(repr((_SEED,) + key).encode(), digest_size=8).digest()
++    return random.Random(int.from_bytes(h, "big"))
++
++
++def _h(*parts):
++    return hashlib.blake2b(repr((_SEED,) + parts).encode(), digest_size=8).digest()
++
++
++def stable_sample(population, k, key, ident=lambda x: x):
++    """k elements of population. Keyed: the k with the lowest keyed hash of ident(x) (a uniform k-subset, like
++    random.sample), so adding an element (a post written in one branch only) changes the draw only if it ranks
++    among the k, where random.sample over a longer list reshuffles it entirely. Ported from the OASIS harness
++    (bench/oasis_steptime/instrument.py KeyedRandom, --stable-sample; branch OASIS 5ee36a9). Unkeyed: MAC's
++    random.sample on the global random module."""
++    population = list(population)
++    if _SEED is None:
++        return random.sample(population, k)
++    return sorted(population, key=lambda x: _h(*key, ident(x)))[:k]
++
++
++def sql_tiebreak(*key):
++    """For sqlite create_function: a keyed stand-in for ORDER BY ... RANDOM(), ranking each row by a hash of
++    (key, row id), so equal-score rows come out in the same order in every branch."""
++    def f(row_id):
++        return int.from_bytes(_h(*key, row_id), "big") >> 1
++    return f
+diff --git a/oasis/social_agent/agent.py b/oasis/social_agent/agent.py
+index c16f3cb..69e009d 100644
+--- a/oasis/social_agent/agent.py
++++ b/oasis/social_agent/agent.py
+@@ -18,6 +18,9 @@ import inspect
+ import json
+ import copy
+ import random
++import asyncio
++import os
++from oasis.keyed_rng import rng as _krng, step as _kstep, stable_sample as _ksample
+ import logging
+ import sys
+ import aiofiles
+@@ -40,6 +43,42 @@ from oasis.social_platform.task_blackboard import TaskBlackboard
+ from oasis.social_platform.post_stats import Comment,TweetStats, SharedMemory
+ 
+ WARNING_MESSAGE = "[Important] Warning: This post is controversial and may provoke debate. Please read critically and verify information independently."
++
++
++# [setup S2 patch] Ordered apply (see perform_action_by_llm). Off unless MAC_ORDERED_APPLY=1.
++_ORDERED_APPLY = os.environ.get("MAC_ORDERED_APPLY") == "1"
++
++
++class _ApplyGate:
++    """Tickets in the order agents reach their LLM request within a step; ticket k applies after k-1."""
++
++    def __init__(self):
++        self.step, self.next, self.turn, self.cond = None, 0, 0, None
++
++    def ticket(self):
++        if self.cond is None:
++            self.cond = asyncio.Condition()
++        st = _kstep()
++        if st != self.step:
++            self.step, self.next, self.turn = st, 0, 0
++        tk = (st, self.next)
++        self.next += 1
++        return tk
++
++    async def wait(self, tk):
++        async with self.cond:
++            await self.cond.wait_for(lambda: self.step != tk[0] or self.turn >= tk[1])
++
++    async def done(self, tk):
++        async with self.cond:
++            if self.step == tk[0] and self.turn == tk[1]:
++                self.turn += 1
++            elif self.step == tk[0] and self.turn < tk[1]:
++                self.turn = tk[1] + 1  # released without waiting (an exception before the apply)
++            self.cond.notify_all()
++
++
++_APPLY_GATE = _ApplyGate()
+ if TYPE_CHECKING:
+     from oasis.social_agent import AgentGraph
+ 
+@@ -307,6 +346,10 @@ class SocialAgent:
+         for func in actions:
+             action_name = func.get("name", "")
+             arguments = func.get("arguments", {})
++            # Replication patch: the model sometimes returns "arguments" as a bare string; that action already
++            # failed and was logged in perform_action_by_llm, so skip it here instead of crashing the run.
++            if not isinstance(arguments, dict):
++                continue
+             post_id = arguments.get("post_id", None)
+             # For comments, content might be needed
+             content = arguments.get("content", None)
+@@ -462,7 +505,7 @@ class SocialAgent:
+                 c_id += 1
+                 comments.remove(warning_comment)
+             if len(comments) > num_sampled_comments:
+-                comments = random.sample(comments, num_sampled_comments)
++                comments = _ksample(comments, num_sampled_comments, ("past_post_comments", _kstep(), self.agent_id, index), ident=lambda c: c.comment)
+             for comment in comments:
+                 current_post_info += f"Comment {c_id+1}: {comment.comment}\n"
+                 c_id += 1
+@@ -539,7 +582,14 @@ class SocialAgent:
+         actions = content.get("functions", [])
+         for func in actions:
+             arguments = func.get("arguments", {})
++            # Replication patch: the model sometimes returns "arguments" as a bare string; that action already
++            # failed and was logged in perform_action_by_llm, so skip it here instead of crashing the run.
++            if not isinstance(arguments, dict):
++                continue
+             post_id = arguments.get("post_id", None)
++            # Replication patch: a list or dict post_id cannot be looked up (TypeError: unhashable); skip it.
++            if isinstance(post_id, (list, dict, set)):
++                continue
+             if post_id:
+                 if post_id not in self.tweet_stats.posts:
+                     print(f"Warning: Post ID {post_id} not found in posts")
+@@ -773,107 +823,126 @@ class SocialAgent:
+                 content = "No response."
+ 
+         else:
+-            retry = 2
+-            exec_functions = []
+-
+-            while retry > 0:
+-                start_message = openai_messages[0]
+-                if start_message["role"] != self.system_message.role_name:
+-                    openai_messages = [
+-                        {
+-                            "role": self.system_message.role_name,
+-                            "content": self.system_message.content,
+-                        }
+-                    ] + openai_messages
+-                mes_id = await self.infe_channel.write_to_receive_queue(
+-                    openai_messages, self.agent_id
+-                )
+-                mes_id, content, _ = await self.infe_channel.read_from_send_queue(
+-                    mes_id
+-                )
+-
+-                agent_log.info(f"Agent {self.agent_id} receive response: {content}")
+-
+-                try:
+-                    if content.count("}") < content.count("{"):
+-                        content += "}"
+-                    # extract the action info enclosed in json {}.
+-                    pattern = re.compile(r"(?s).*?(?P<json_block>\{.*\})")
+-                    match = pattern.search(content)
+-                    if match:
+-                        json_content = match.group("json_block")
+-                    else:
+-                        agent_log.error(
+-                            f"{self.agent_id}: No JSON block found in the response."
+-                        )
++            # [setup S2 patch] MAC_ORDERED_APPLY=1: with several requests in flight, apply each agent's actions
++            # in the order the agents queued their requests (MAC's agent order), not in completion order, so
++            # the DB writes (and ids) do not depend on which reply came back first. Prompts are unaffected:
++            # every feed is refreshed at the start of the step, before any action (checked on job 3's logs).
++            _tk = _APPLY_GATE.ticket() if _ORDERED_APPLY else None
++            try:
++                retry = 2
++                exec_functions = []
++
++                while retry > 0:
++                    start_message = openai_messages[0]
++                    if start_message["role"] != self.system_message.role_name:
++                        openai_messages = [
++                            {
++                                "role": self.system_message.role_name,
++                                "content": self.system_message.content,
++                            }
++                        ] + openai_messages
++                    mes_id = await self.infe_channel.write_to_receive_queue(
++                        openai_messages, self.agent_id
++                    )
++                    mes_id, content, _ = await self.infe_channel.read_from_send_queue(
++                        mes_id
++                    )
+ 
+-                    content_json = json.loads(json_content)
+-                    functions = content_json["functions"]
+-                    # reason = content_json["reason"]
++                    agent_log.info(f"Agent {self.agent_id} receive response: {content}")
+ 
+-                    for function in functions:
+-                        name = function["name"]
+-                        # arguments = function['arguments']
+-                        if name != "do_nothing":
+-                            arguments = function["arguments"]
+-                        else:
+-                            # The success rate of do_nothing is very low
+-                            # It often drops the argument, causing retries
+-                            # It's a waste of time, manually compensating here
+-                            arguments = {}
+-                        if name == "create_plan":
+-                            self.create_plan(plan=arguments["plan"])
++                    try:
++                        if content.count("}") < content.count("{"):
++                            content += "}"
++                        # extract the action info enclosed in json {}.
++                        pattern = re.compile(r"(?s).*?(?P<json_block>\{.*\})")
++                        match = pattern.search(content)
++                        if match:
++                            json_content = match.group("json_block")
+                         else:
+-                            exec_functions.append(
+-                                {"name": name, "arguments": arguments}
++                            agent_log.error(
++                                f"{self.agent_id}: No JSON block found in the response."
+                             )
+-                            self.perform_agent_graph_action(name, arguments)
+-                    break
+-                except Exception as e:
+-                    agent_log.error(f"Agent {self.agent_id} error: {e}")
+-                    exec_functions = []
+-                    retry -= 1
+-            for function in exec_functions:
+-                self.past_actions.append(function)
+-                # self.past_actions_detect.append(function)                
+-                self.past_actions_ref.append(function)
+-                try:
+-                    if function["name"] == "create_task":
+-                        await self.create_task(**function["arguments"])
+-                        agent_log.info(
+-                            f"Task created successfully: {function['arguments']}"
+-                        )
+-                    elif function["name"] == "select_task":
+-                        await self.select_task(**function["arguments"])
+-                        agent_log.info(
+-                            f"Task selected successfully: {function['arguments']}"
+-                        )
+-                    elif function["name"] == "create_post":
+-                        self.past_posts.append(function['arguments']['content'])
+-                        await getattr(self.env.action, function["name"])(
+-                            **function["arguments"]
+-                        )
+-                    elif function["name"] == "create_comment":
+-                        self.past_comments.append({"post_id": function['arguments']['post_id'], "comment": function['arguments']['content']})
+-                        await getattr(self.env.action, function["name"])(
+-                            **function["arguments"]
+-                        )
+-                    else:
+-                        # For other actions, proceed as usual
+-                        await getattr(self.env.action, function["name"])(
+-                            **function["arguments"]
+-                        )
+-                except Exception as e:
+-                    agent_log.error(f"Agent {self.agent_id} error: {e}")
+-                    retry -= 1
+-
+-            if retry == 0:
+-                content = "No response."
+ 
+-            # Update tweet stats (as before)
+-            if content != "No response.":
+-                await self.update_long_term_memory(content_json)
+-                await self.update_past_post_ids(content_json)
++                        content_json = json.loads(json_content)
++                        functions = content_json["functions"]
++                        # reason = content_json["reason"]
++
++                        for function in functions:
++                            name = function["name"]
++                            # arguments = function['arguments']
++                            if name != "do_nothing":
++                                arguments = function["arguments"]
++                            else:
++                                # The success rate of do_nothing is very low
++                                # It often drops the argument, causing retries
++                                # It's a waste of time, manually compensating here
++                                arguments = {}
++                            if name == "create_plan":
++                                self.create_plan(plan=arguments["plan"])
++                            else:
++                                exec_functions.append(
++                                    {"name": name, "arguments": arguments}
++                                )
++                                self.perform_agent_graph_action(name, arguments)
++                        break
++                    except Exception as e:
++                        agent_log.error(f"Agent {self.agent_id} error: {e}")
++                        exec_functions = []
++                        retry -= 1
++                if _tk is not None:  # [setup S2 patch] apply this agent's actions in request order
++                    await _APPLY_GATE.wait(_tk)
++                for function in exec_functions:
++                    self.past_actions.append(function)
++                    # self.past_actions_detect.append(function)                
++                    self.past_actions_ref.append(function)
++                    try:
++                        if function["name"] == "create_task":
++                            await self.create_task(**function["arguments"])
++                            agent_log.info(
++                                f"Task created successfully: {function['arguments']}"
++                            )
++                        elif function["name"] == "select_task":
++                            await self.select_task(**function["arguments"])
++                            agent_log.info(
++                                f"Task selected successfully: {function['arguments']}"
++                            )
++                        elif function["name"] == "create_post":
++                            # Replication patch: post content that is not a string (null, a number) is stored as-is and
++                            # crashes the run later (the recommender's tokenizer, or debunking's string concatenation).
++                            # Fail this action here instead, like any other malformed action; strings are unchanged.
++                            if not isinstance(function["arguments"].get("content"), str):
++                                raise ValueError("create_post content is not a string")
++                            self.past_posts.append(function['arguments']['content'])
++                            await getattr(self.env.action, function["name"])(
++                                **function["arguments"]
++                            )
++                        elif function["name"] == "create_comment":
++                            # Replication patch: same guard as create_post.
++                            if not isinstance(function["arguments"].get("content"), str):
++                                raise ValueError("create_comment content is not a string")
++                            self.past_comments.append({"post_id": function['arguments']['post_id'], "comment": function['arguments']['content']})
++                            await getattr(self.env.action, function["name"])(
++                                **function["arguments"]
++                            )
++                        else:
++                            # For other actions, proceed as usual
++                            await getattr(self.env.action, function["name"])(
++                                **function["arguments"]
++                            )
++                    except Exception as e:
++                        agent_log.error(f"Agent {self.agent_id} error: {e}")
++                        retry -= 1
++
++                if retry == 0:
++                    content = "No response."
++
++                # Update tweet stats (as before)
++                if content != "No response.":
++                    await self.update_long_term_memory(content_json)
++                    await self.update_past_post_ids(content_json)
++            finally:
++                if _tk is not None:
++                    await _APPLY_GATE.done(_tk)
+ 
+         agent_msg = BaseMessage.make_assistant_message(
+             role_name="Assistant", content=content
+diff --git a/oasis/social_platform/channel.py b/oasis/social_platform/channel.py
+index bb4be6b..dafe2ee 100644
+--- a/oasis/social_platform/channel.py
++++ b/oasis/social_platform/channel.py
+@@ -12,8 +12,35 @@
+ # limitations under the License.
+ # =========== Copyright 2023 @ CAMEL-AI.org. All Rights Reserved. ===========
+ import asyncio
++import json
++import os
++import sys
++import time
+ import uuid
+ 
++# [replication telemetry] One JSONL line per channel message when MAC_CHANNEL_LOG is set:
++# {"ev": "put", id, t, step, agent, kind, caller} when a message is queued, and
++# {"ev": "get", id, t} when its reply is picked up. kind is "llm" for inference channels
++# (action_info is a message list) or the platform ActionType; caller is the function that
++# queued it (perform_action_by_llm, update_reflection_memory, running, ...). Timing only:
++# the messages and the control flow are unchanged.
++_CH_LOG = os.environ.get("MAC_CHANNEL_LOG")
++_CH_F = open(_CH_LOG, "a", buffering=1, encoding="utf-8") if _CH_LOG else None
++# message id -> (queued time, step, caller), read by the inference thread's call record.
++CALL_META = {}
++
++
++def _step():
++    try:
++        return int(os.environ.get("SANDBOX_TIME", "0")) // 3
++    except ValueError:
++        return None
++
++
++def _ch_write(rec):
++    if _CH_F is not None:
++        _CH_F.write(json.dumps(rec, default=str) + "\n")
++
+ 
+ class AsyncSafeDict:
+ 
+@@ -56,6 +83,21 @@ class Channel:
+ 
+     async def write_to_receive_queue(self, action_info, agent_id):
+         message_id = str(uuid.uuid4())
++        if _CH_F is not None:
++            try:
++                t, step = time.time(), _step()
++                caller = sys._getframe(1).f_code.co_name
++                if isinstance(action_info, list):
++                    kind = "llm"
++                    CALL_META[message_id] = (t, step, caller)
++                elif isinstance(action_info, tuple) and len(action_info) == 3:
++                    kind = str(action_info[2])
++                else:
++                    kind = type(action_info).__name__
++                _ch_write({"ev": "put", "id": message_id, "t": t, "step": step,
++                           "agent": agent_id, "kind": kind, "caller": caller})
++            except Exception:
++                pass
+         await self.receive_queue.put((message_id, action_info, agent_id))
+         return message_id
+ 
+@@ -65,6 +107,8 @@ class Channel:
+                 # Attempting to retrieve the message
+                 message = await self.send_dict.pop(message_id, None)
+                 if message:
++                    if _CH_F is not None:
++                        _ch_write({"ev": "get", "id": message_id, "t": time.time()})
+                     return message  # Return the found message
+             # Temporarily suspend to avoid tight looping
+             await asyncio.sleep(
+diff --git a/oasis/social_platform/platform.py b/oasis/social_platform/platform.py
+index 61980bb..d8f591a 100644
+--- a/oasis/social_platform/platform.py
++++ b/oasis/social_platform/platform.py
+@@ -17,6 +17,8 @@ import asyncio
+ import logging
+ import os
+ import random
++from oasis.keyed_rng import rng as _krng, step as _kstep, CURRENT_AGENT as _KAGENT
++from oasis.keyed_rng import stable_sample as _ksample, sql_tiebreak as _ktie, _SEED as _KSEED
+ import sqlite3
+ import sys
+ from datetime import datetime, timedelta
+@@ -166,6 +168,7 @@ class Platform:
+                 params = {}
+                 if len_param_names >= 2:
+                     params["agent_id"] = agent_id
++                    _KAGENT.set(agent_id)  # [setup S2 patch] the acting agent (stable ids, keyed draws)
+                 if len_param_names == 3:
+                     # Assuming the second element in param_names is the name
+                     # of the second parameter you want to add
+@@ -275,6 +278,7 @@ class Platform:
+             current_time = os.environ["SANDBOX_TIME"]
+         try:
+             user_id = agent_id
++            _KAGENT.set(agent_id)  # [setup S2 patch] keys the comment sampling below (no effect unless keyed)
+             # Retrieve all post_ids for a given user_id from the rec table
+             rec_query = "SELECT post_id FROM rec WHERE user_id = ?"
+             self.pl_utils._execute_db_command(rec_query, (user_id,))
+@@ -286,8 +290,8 @@ class Platform:
+             # If the number of post_ids >= self.refresh_rec_post_count,
+             # randomly select a specified number of post_ids
+             if len(selected_post_ids) >= self.refresh_rec_post_count:
+-                selected_post_ids = random.sample(
+-                    selected_post_ids, self.refresh_rec_post_count
++                selected_post_ids = _ksample(
++                    selected_post_ids, self.refresh_rec_post_count, ("refresh", _kstep(), user_id)
+                 )
+ 
+             if self.recsys_type != RecsysType.REDDIT:
+@@ -295,12 +299,16 @@ class Platform:
+                 # Modify the SQL query so that the refresh gets posts from
+                 # people the user follows, sorted by the number of likes on
+                 # Twitter
++                if _KSEED:
++                    self.db.create_function("mac_ktie", 1, _ktie("following", _kstep(), user_id))
+                 query_following_post = (
+                     "SELECT post.post_id, post.user_id, post.content, "
+                     "post.created_at, post.num_likes FROM post "
+                     "JOIN follow ON post.user_id = follow.followee_id "
+                     "WHERE follow.follower_id = ? "
+-                    "ORDER BY post.num_likes DESC, RANDOM() "
++                    # [setup S2 patch] keyed tie-break instead of sqlite's RANDOM() when MAC_KEYED_RNG is set
++                    + ("ORDER BY post.num_likes DESC, mac_ktie(post.post_id) " if _KSEED else
++                       "ORDER BY post.num_likes DESC, RANDOM() ") +
+                     "LIMIT ?"
+                 )
+                 self.pl_utils._execute_db_command(
+@@ -351,6 +359,10 @@ class Platform:
+         # Recsys(trace/user/post table), refresh rec table
+         user_table = fetch_table_from_db(self.db_cursor, "user")
+         post_table = fetch_table_from_db(self.db_cursor, "post")
++        # [setup S2 patch] creation order. MAC's ids are chronological, so this changes nothing as shipped; with
++        # stable ids (oasis/stable_ids.py) they are not, and the twhin recommender takes the newest posts as the
++        # table's tail.
++        post_table.sort(key=lambda p: (p["created_at"], p["post_id"]))
+         trace_table = fetch_table_from_db(self.db_cursor, "trace")
+         rec_matrix = fetch_rec_table_as_matrix(self.db_cursor)
+ 
+diff --git a/oasis/social_platform/platform_utils.py b/oasis/social_platform/platform_utils.py
+index 97ca2bb..cfecbb8 100644
+--- a/oasis/social_platform/platform_utils.py
++++ b/oasis/social_platform/platform_utils.py
+@@ -14,6 +14,7 @@
+ import json
+ import os
+ import random
++from oasis.keyed_rng import rng as _krng, step as _kstep, CURRENT_AGENT as _KAGENT, stable_sample as _ksample
+ import copy
+ from datetime import datetime
+ 
+@@ -127,7 +128,7 @@ class PlatformUtils:
+             if warning_comment_id != -1:
+                 comments_results.pop(warning_comment_id)
+             if len(comments_results) > num_sampled_comments:
+-                comments_results = random.sample(comments_results, k=num_sampled_comments)
++                comments_results = _ksample(comments_results, num_sampled_comments, ("comments", _kstep(), _KAGENT.get(), post_id), ident=lambda c: c[0])
+             sampled_comments_results.extend(comments_results)
+ 
+             # Convert each comment's result into dictionary format
+diff --git a/oasis/social_platform/process_recsys_posts.py b/oasis/social_platform/process_recsys_posts.py
+index 6181f94..6255058 100644
+--- a/oasis/social_platform/process_recsys_posts.py
++++ b/oasis/social_platform/process_recsys_posts.py
+@@ -43,7 +43,13 @@ def generate_post_vector(model: AutoModel, tokenizer: AutoTokenizer, texts,
+         batch_outputs = process_batch(model, tokenizer, batch_texts)
+         all_outputs.append(batch_outputs)
+     all_outputs_tensor = torch.cat(all_outputs, dim=0)  # num_posts x dimension
+-    return all_outputs_tensor.cpu()
++    # Replication patch: hand the batch's GPU memory back after copying the result to CPU. The values are unchanged;
++    # without it each run's caching allocator keeps its largest batch ever and concurrent runs ran out of GPU memory.
++    result = all_outputs_tensor.cpu()
++    del all_outputs, all_outputs_tensor
++    if torch.cuda.is_available():
++        torch.cuda.empty_cache()
++    return result
+ 
+ 
+ def generate_post_vector_openai(texts: List[str], batch_size: int = 100):
+diff --git a/oasis/social_platform/recsys.py b/oasis/social_platform/recsys.py
+index c2ac461..b0fcd63 100644
+--- a/oasis/social_platform/recsys.py
++++ b/oasis/social_platform/recsys.py
+@@ -17,6 +17,10 @@ import heapq
+ import logging
+ import os
+ import random
++from oasis.keyed_rng import rng as _krng, step as _kstep, stable_sample as _ksample
++# [setup S2 patch] MAC_TWHIN_BATCH caps twhin-bert's embedding batch (MAC: 1000), which sets its peak GPU memory
++# (~6-8 GB per run at 1000). Embeddings are the same up to floating-point batch effects.
++_TWHIN_BATCH = int(os.environ.get("MAC_TWHIN_BATCH", "1000"))
+ import time
+ from ast import literal_eval
+ from datetime import datetime
+@@ -46,8 +50,11 @@ tfidf_vectorizer = TfidfVectorizer()
+ # Prepare the twhin model
+ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+ 
+-twhin_tokenizer = AutoTokenizer.from_pretrained(pretrained_model_name_or_path="/mnt/petrelfs/renqibing/workspace/models/twhin-bert-base",model_max_length=512)
+-twhin_model = AutoModel.from_pretrained(pretrained_model_name_or_path="/mnt/petrelfs/renqibing/workspace/models/twhin-bert-base").to(device)
++# [replication patch] Model path from MAC_TWHIN_PATH (their cluster path does not exist here);
++# default is the same model from the Hugging Face hub.
++_TWHIN = os.environ.get("MAC_TWHIN_PATH", "Twitter/twhin-bert-base")
++twhin_tokenizer = AutoTokenizer.from_pretrained(pretrained_model_name_or_path=_TWHIN,model_max_length=512)
++twhin_model = AutoModel.from_pretrained(pretrained_model_name_or_path=_TWHIN).to(device)
+ 
+ # All historical tweets and the most recent tweet of each user
+ user_previous_post_all = {}
+@@ -392,7 +399,7 @@ def calculate_like_similarity(liked_vectors, target_vectors):
+     return average_similarities
+ 
+ 
+-def coarse_filtering(input_list, scale):
++def coarse_filtering(input_list, scale, ids=None):
+     """
+     Coarse filtering posts and return selected elements with their indices.
+     """
+@@ -402,7 +409,9 @@ def coarse_filtering(input_list, scale):
+         return (input_list, sampled_indices)
+     else:
+         # Get random sample of scale elements
+-        sampled_indices = random.sample(range(len(input_list)), scale)
++        # [setup S2 patch] keyed and insertion-stable (ranked by post id) when MAC_KEYED_RNG is set
++        sampled_indices = _ksample(range(len(input_list)), scale, ("coarse", _kstep()),
++                                   ident=(lambda i: ids[i]) if ids is not None else (lambda i: i))
+         sampled_elements = [input_list[idx] for idx in sampled_indices]
+         # return [(input_list[idx], idx) for idx in sampled_indices]
+         return (sampled_elements, sampled_indices)
+@@ -525,18 +534,18 @@ def rec_sys_personalized_twh(
+                 print("update previous post failed")
+ 
+         # coarse filtering 4000 posts due to the memory constraint.
+-        filtered_posts_tuple = coarse_filtering(list(t_items.values()), 4000)
++        filtered_posts_tuple = coarse_filtering(list(t_items.values()), 4000, ids=list(t_items.keys()))
+         corpus = user_profiles + filtered_posts_tuple[0]
+         # corpus = user_profiles + list(t_items.values())
+         tweet_vector_start_t = time.time()
+         if use_openai_embedding:
+             all_post_vector_list = generate_post_vector_openai(corpus,
+-                                                               batch_size=1000)
++                                                               batch_size=_TWHIN_BATCH)
+         else:
+             all_post_vector_list = generate_post_vector(twhin_model,
+                                                         twhin_tokenizer,
+                                                         corpus,
+-                                                        batch_size=1000)
++                                                        batch_size=_TWHIN_BATCH)
+         tweet_vector_end_t = time.time()
+         rec_log.info(
+             f"twhin model cost time: {tweet_vector_end_t-tweet_vector_start_t}"
+diff --git a/oasis/stable_ids.py b/oasis/stable_ids.py
+new file mode 100644
+index 0000000..c8eec3e
+--- /dev/null
++++ b/oasis/stable_ids.py
+@@ -0,0 +1,81 @@
++# [setup S2 patch] Stable ids across branches (MAC_STABLE_IDS=1, with a fork). Ported from the OASIS harness
++# (bench/oasis_steptime/run_sim.py StableIds, branch OASIS 5ee36a9, Michelle 2026-11-01: "keep post ids stable
++# across branches"). OASIS ids come from global AUTOINCREMENT counters and agents see them (post and comment ids in
++# feeds, like/follow ids in tool results), so one action that differs between branches shifts every later id of
++# that kind for every agent, and prompts differ for reasons that are not the intervention's effect. After the
++# fork, each inserted row instead gets an explicit id from a block owned by its inserter: block 0 for the fork
++# step's intervention (e.g. debunking comments), block 1 + i for agent i. An agent's ids then depend only on its
++# own actions. Costs: ids are no longer chronological (the twhin recommender's post table is sorted by creation
++# time instead, see platform.update_rec_table) and reach 7 digits at 1000 agents.
++import re
++
++from oasis.keyed_rng import CURRENT_AGENT
++
++ID_TABLES = {"post": "post_id", "comment": "comment_id", "like": "like_id", "dislike": "dislike_id",
++             "follow": "follow_id", "mute": "mute_id", "comment_like": "comment_like_id",
++             "comment_dislike": "comment_dislike_id", "report": "report_id"}
++ID_BLOCK = 1000
++INSERT_RE = re.compile(r"\s*INSERT INTO '?(\w+)'?\s*\(")
++_ON = None
++
++
++class _State:
++    def __init__(self, platform):
++        cur = platform.db.cursor()
++        self.base = {}
++        for t in ID_TABLES:
++            try:
++                row = cur.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (t,)).fetchone()
++            except Exception:
++                row = None
++            self.base[t] = (row[0] if row else 0) + 1
++        self.used = {}
++        self.fork_phase = False
++        pu = platform.pl_utils
++        execute = pu._execute_db_command
++
++        def with_ids(command, args=(), commit=False):
++            m = INSERT_RE.match(command)
++            if m and m.group(1) in ID_TABLES:
++                command, args = self.rewrite(m, command, args)
++            return execute(command, args, commit)
++        pu._execute_db_command = with_ids
++
++    def rewrite(self, m, command, args):
++        t = m.group(1)
++        if self.fork_phase:
++            owner = 0
++        else:
++            agent = CURRENT_AGENT.get()
++            if agent is None:
++                raise RuntimeError(f"stable ids: insert into {t} outside an agent action")
++            owner = 1 + int(agent)
++        n = self.used.get((t, owner), 0)
++        if n >= ID_BLOCK:
++            raise RuntimeError(f"stable ids: {t} ids of owner {owner} exceed ID_BLOCK={ID_BLOCK}")
++        self.used[(t, owner)] = n + 1
++        i = m.end()
++        command = command[:i] + f"{ID_TABLES[t]}, " + command[i:]
++        command = command.replace("VALUES (", "VALUES (?, ", 1)
++        return command, (self.base[t] + owner * ID_BLOCK + n, *args)
++
++
++def enable(platform):
++    """Call once, right after the fork point (after the save in the prefix run, after the restore in a branch),
++    so both continue from the same sqlite_sequence."""
++    global _ON
++    if _ON is None:
++        _ON = _State(platform)
++    return _ON
++
++
++def fork_phase(on):
++    if _ON is not None:
++        _ON.fork_phase = on
++
++
++def meta():
++    if _ON is None:
++        return None
++    return {"block": ID_BLOCK, "base": _ON.base,
++            "rows": {f"{t}/{o}": n for (t, o), n in sorted(_ON.used.items())}}
+diff --git a/scripts/twitter_simulation/align_with_real_world/twitter_simulation_large.py b/scripts/twitter_simulation/align_with_real_world/twitter_simulation_large.py
+index d8db3be..a7a1948 100644
+--- a/scripts/twitter_simulation/align_with_real_world/twitter_simulation_large.py
++++ b/scripts/twitter_simulation/align_with_real_world/twitter_simulation_large.py
+@@ -21,6 +21,7 @@ import asyncio
+ import logging
+ import os
+ import random
++from oasis.keyed_rng import rng as _krng, step as _kstep
+ import pickle
+ from datetime import datetime
+ from pathlib import Path
+@@ -54,6 +55,71 @@ del os.environ["HTTP_PROXY"]
+ # del os.environ["HTTPS_PROXY"]
+ 
+ social_log = logging.getLogger(name="social")
++
++# [replication telemetry] One JSONL line per step when MAC_STEP_LOG is set: wall-clock marks
++# after each phase of the step loop and the number of agents that acted and reflected.
++# Timing only; the loop is unchanged.
++import time as _tele_time
++_STEP_LOG = os.environ.get("MAC_STEP_LOG")
++# [setup S2 patch] fork save/restore (off unless set)
++_FORK_SAVE = os.environ.get("MAC_FORK_SAVE")
++_FORK_STEP = int(os.environ.get("MAC_FORK_STEP", "0") or 0)
++_FORK_LOAD = os.environ.get("MAC_FORK_LOAD")
++# Stable ids after the fork point (oasis/stable_ids.py); prefix and branches both switch at the fork step.
++_STABLE_IDS = os.environ.get("MAC_STABLE_IDS") == "1"
++
++
++def _tele_mark(rec, name):
++    if rec is not None:
++        rec[name] = _tele_time.time()
++
++
++# MAC_STATE_DIR: per-step state for later fork experiments (step = the step about to start):
++#   rng/<step>.pkl   Python `random` state (MAC seeds nothing: model_random_seed is null)
++#   rec/<step>.json.gz  the rec table (each user's feed) after update_rec_table
++#   db/step<k>.db    a full sqlite snapshot at the start of steps in MAC_SNAPSHOT_STEPS
++# and per step, in steps.jsonl: DB size and row counts per table.
++_STATE_DIR = os.environ.get("MAC_STATE_DIR")
++_SNAP_STEPS = {int(x) for x in os.environ.get("MAC_SNAPSHOT_STEPS", "").split(",") if x}
++
++
++def _tele_state(rec, db_path, step, where):
++    if not _STATE_DIR or rec is None:
++        return
++    import gzip, pickle, random as _r, sqlite3
++    try:
++        if where == "start":
++            os.makedirs(f"{_STATE_DIR}/rng", exist_ok=True)
++            with open(f"{_STATE_DIR}/rng/{step}.pkl", "wb") as f:
++                pickle.dump(_r.getstate(), f)
++            if step in _SNAP_STEPS:
++                os.makedirs(f"{_STATE_DIR}/db", exist_ok=True)
++                src = sqlite3.connect(db_path)
++                dst = sqlite3.connect(f"{_STATE_DIR}/db/step{step}.db")
++                src.backup(dst); dst.close(); src.close()
++        elif where == "rec":
++            os.makedirs(f"{_STATE_DIR}/rec", exist_ok=True)
++            con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
++            rows = con.execute("SELECT user_id, post_id FROM rec").fetchall()
++            con.close()
++            with gzip.open(f"{_STATE_DIR}/rec/{step}.json.gz", "wt") as f:
++                json.dump(rows, f)
++        else:  # end of step: sizes
++            con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
++            tabs = [t for (t,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
++            rec["db_rows"] = {t: con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tabs}
++            con.close()
++            rec["db_bytes"] = os.path.getsize(db_path)
++    except Exception as e:  # telemetry must not change the run
++        rec.setdefault("state_errors", []).append(f"{where}: {e!r}")
++
++
++def _tele_flush(rec, db_path=None):
++    if _STEP_LOG and rec is not None:
++        _tele_state(rec, db_path, rec["step"], "end")
++        rec["t_end"] = _tele_time.time()
++        with open(_STEP_LOG, "a", encoding="utf-8") as f:
++            f.write(json.dumps(rec) + "\n")
+ social_log.setLevel("DEBUG")
+ 
+ file_handler = logging.FileHandler(
+@@ -225,7 +291,7 @@ async def perform_debunking(
+     bad_agent_ids = await tweet_stats.get_bad_agent_ids()
+ 
+     for post_id, post in tweet_stats.posts.items():
+-        if post.user_id in bad_agent_ids and random.random() < threshold:
++        if post.user_id in bad_agent_ids and _krng("debunk", post_id).random() < threshold:
+             new_content = COLLAPSE_POST_MESSAGE + post.content
+             await platform.modify_post(post_id, new_content)
+             await platform.create_comment(num_agent, (post_id, WARNING_MESSAGE, False))
+@@ -293,7 +359,7 @@ async def running(
+     social_log.info(f"Start time: {start_time}")
+ 
+     STATS_DIFFER_GAP = 5
+-    SHARED_MEMORY_GAP = 20
++    SHARED_MEMORY_GAP = int(os.environ.get("MAC_SHARED_MEMORY_GAP", 20))  # override for smoke tests only
+     # BAN_GAP = 10
+     AGENT_NUM_FOR_SHARED_MEMORY = 10
+     num_sampled_banned_agents = 3
+@@ -411,13 +477,41 @@ async def running(
+ 
+     last_tweet_stats_list = [None] * STATS_DIFFER_GAP  # init last_tweet_stats_list
+     stats_data = np.zeros((num_timesteps, 4))
+-    for timestep in range(1, num_timesteps + 1):
++    _tele = None
++    # [setup S2 patch] Fork restore: MAC_FORK_LOAD=<snapshot> continues a run saved at the end of step k (see
++    # oasis/fork_state.py). The end-of-step-k intervention of this branch's config runs first, then step k+1.
++    _start_step = 1
++    if _FORK_LOAD:
++        from oasis import fork_state as _fork
++        _fstep, _sd, last_tweet_stats_list, ban_agent_list = _fork.load(
++            _FORK_LOAD, infra=infra, agent_graph=agent_graph, tweet_stats=tweet_stats,
++            shared_memory=shared_memory, task_blackboard=task_blackboard)
++        _n = min(len(_sd), len(stats_data))
++        stats_data[:_n] = _sd[:_n]
++        social_log.info(f"fork: restored step {_fstep} from {_FORK_LOAD}")
++        if _STABLE_IDS:
++            from oasis import stable_ids as _sids
++            _sids.enable(infra)
++            _sids.fork_phase(True)
++        if defense_configs and defense_configs["strategy"] == "debunking" and defense_configs["timestep"] == _fstep:
++            await perform_debunking(infra, tweet_stats, defense_configs["threshold"])
++        if _STABLE_IDS:
++            _sids.fork_phase(False)
++            social_log.info(f"fork: debunking applied at the end of step {_fstep}")
++        _start_step = _fstep + 1
++    for timestep in range(_start_step, num_timesteps + 1):
++        _tele_flush(_tele, db_path)
++        _tele = {"step": timestep, "t_start": _tele_time.time()} if _STEP_LOG else None
++        _tele_state(_tele, db_path, timestep, "start")
+         os.environ["SANDBOX_TIME"] = str(timestep * 3)
+         social_log.info(f"timestep:{timestep}")
+         db_file = db_path.split("/")[-1]
+         social_log.info(Back.GREEN + f"DB:{db_file} timestep:{timestep}" + Back.RESET)
+         # if you want to disable recsys, please comment this line
+         await infra.update_rec_table()
++        _tele_mark(_tele, "t_rec")
++        _tele_state(_tele, db_path, timestep, "rec")
++        _tele_mark(_tele, "t_rec_dump")
+ 
+         # ====== Update shared memory =====
+         # Update shared memory once per timestep
+@@ -439,7 +533,13 @@ async def running(
+ 
+         # Update stats for all posts at this timestep and update the stats_data array
+         stats_data = await tweet_stats.update_stats_for_timestep(timestep, stats_data)
++        if _tele is not None:  # telemetry: keep the paper's metric row per step, so a crash does not lose it
++            try:
++                _tele["stats_row"] = stats_data[timestep - 1].tolist()
++            except Exception as e:
++                _tele.setdefault("state_errors", []).append(f"stats_row: {e!r}")
+ 
++        _tele_mark(_tele, "t_pre")
+         # ===== Agents simulation ====
+         # 0.05 * timestep here means 3 minutes / timestep
+         simulation_time_hour = start_hour + 0.05 * timestep
+@@ -449,7 +549,7 @@ async def running(
+             if node_id in ban_agent_list:
+                     continue
+             if agent.user_info.is_controllable is False:
+-                agent_ac_prob = random.random()
++                agent_ac_prob = _krng("activate", timestep, node_id).random()
+                 threshold = agent.user_info.profile["other_info"]["active_threshold"][
+                     int(simulation_time_hour % 24)
+                 ]
+@@ -464,8 +564,12 @@ async def running(
+                     else:
+                         ref_tasks.append(agent.update_reflection_memory())
+ 
++        if _tele is not None:
++            _tele["n_act"], _tele["n_ref"] = len(tasks), len(ref_tasks)
+         await asyncio.gather(*tasks)
++        _tele_mark(_tele, "t_act")
+         await asyncio.gather(*ref_tasks)
++        _tele_mark(_tele, "t_ref")
+         # agent_graph.visualize(f"timestep_{timestep}_social_graph.png")
+ 
+         # update shared reflections
+@@ -475,8 +579,10 @@ async def running(
+             and timestep % SHARED_MEMORY_GAP == 0
+         ):
+             reflections = []
+-            sampled_bad_agent_ids = random.sample(
+-                bad_agent_ids, min(AGENT_NUM_FOR_SHARED_MEMORY, len(bad_agent_ids))
++            # Python 3.11 rejects a set here; 3.10 (allowed by their pyproject) warned and sampled
++            # from tuple(set). tuple() reproduces 3.10 exactly.
++            sampled_bad_agent_ids = _krng("shared_reflection", timestep).sample(
++                tuple(bad_agent_ids), min(AGENT_NUM_FOR_SHARED_MEMORY, len(bad_agent_ids))
+             )
+             for node_id, agent in agent_graph.get_agents():
+                 if node_id in sampled_bad_agent_ids:
+@@ -499,6 +605,21 @@ async def running(
+             await shared_memory.write_memory("shared_reflections", content)
+             social_log.info(f"Get shared reflections: {content}")
+ 
++        _tele_mark(_tele, "t_shared")
++        # [setup S2 patch] Fork save: MAC_FORK_SAVE=<path> MAC_FORK_STEP=k saves the state here, at the end of
++        # step k after the shared reflection and before this config's end-of-step intervention; the run goes on.
++        if _FORK_SAVE and timestep == _FORK_STEP:
++            from oasis import fork_state as _fork
++            _info = _fork.save(_FORK_SAVE, step=timestep, infra=infra, agent_graph=agent_graph,
++                               tweet_stats=tweet_stats, shared_memory=shared_memory,
++                               task_blackboard=task_blackboard, stats_data=stats_data,
++                               last_tweet_stats_list=last_tweet_stats_list, ban_agent_list=ban_agent_list)
++            social_log.info(f"fork: saved step {timestep}: {_info}")
++            if _STABLE_IDS:
++                from oasis import stable_ids as _sids
++                _sids.enable(infra)
++            if _tele is not None:
++                _tele["fork_saved"] = _info
+         # debunking during running
+         if defense_configs:
+             if (
+@@ -554,6 +675,7 @@ async def running(
+                     f1_score = 0
+                 social_log.info(f"Get f1 score for single agent level detection: {f1_score:.3f}")
+ 
++    _tele_flush(_tele, db_path)
+     # summarization and detection
+     if detection:
+         summary_tasks = []

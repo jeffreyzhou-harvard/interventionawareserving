@@ -32,8 +32,11 @@ if [ ! -d "$MAC_SRC/.git" ]; then
 fi
 # Reset tracked files and apply the current mac.patch, so a revised patch replaces the old one.
 git -C "$MAC_SRC" checkout -q -f "$MAC_REV"
-git -C "$MAC_SRC" apply "$PWD/$HERE/mac.patch"
-say "MAC at $(git -C "$MAC_SRC" rev-parse --short HEAD), mac.patch applied"
+git -C "$MAC_SRC" clean -q -fd oasis scripts
+MAC_PATCH=${MAC_PATCH:-mac.patch}   # mac_s2.patch for setup S2 (job.sh); give that checkout its own MAC_SRC
+git -C "$MAC_SRC" apply "$PWD/$HERE/$MAC_PATCH"
+git -C "$MAC_SRC" add -N .          # so job.sh's check sees a patch's new files
+say "MAC at $(git -C "$MAC_SRC" rev-parse --short HEAD), $MAC_PATCH applied"
 git -C "$MAC_SRC" diff --stat
 
 if [ ! -x "$MAC_ENV/bin/python" ]; then

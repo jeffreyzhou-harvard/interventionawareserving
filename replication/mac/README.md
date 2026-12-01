@@ -134,6 +134,9 @@ centralized (Fig. 2), de-bunking lowest, then ban, then pre-bunking, against no 
 | `server_load.py`, `server_load_b20b_2026-11-30.txt` | where the vLLM server's time goes, from a job's Prometheus dump: throughput by requests in flight and a two-term time model |
 | `kv_policy_sim.py`, `kv_policy_sim_b20b_2026-11-30.txt` | offline replay of a job's calls against a model of vLLM's KV block pool under several eviction policies (tests in `tests/test_kv_policy_sim.py`) |
 | `vllm_hooks/kv_keep.py` | `MAC_KV_KEEP=opening\|reused` in `job.sh`: takes vLLM's free KV blocks so that reusable prefixes are evicted last (tests in `tests/test_kv_keep.py`) |
+| `debunk_reach.py`, `debunk_reach_b20b_2026-12-01.txt` | how benign agents respond to malicious posts in a recorded run, by whether the post was flagged |
+| `flag_probe.py`, `flag_probe1_2026-12-01.txt` | paired probe: recorded prompts sent with and without the de-bunking flag to a server setup (`modal_mac.py --flag-probe`; tests in `tests/test_flag_probe.py`) |
+| `mac_s2.patch` | Michelle's setup S2 patch (2026-11-07), unchanged: the telemetry of `mac.patch` plus seeded draws, ordered apply, threads per port and fork save/restore, each off unless its variable is set. `MAC_PATCH=mac_s2.patch` in `job.sh` and `setup.sh`; setup `B20S2` in `modal_mac.py` |
 | `compare_2026-11-19.txt` | `compare_paper.py` on jobs 1-4 with the verdict and diagnostics (Fig. 2 against `decentral_nodefense`) |
 
 ## How we judge the replication (Michelle, 2026-11-05: fewer repeats, judged against the paper's own spread)
@@ -286,6 +289,61 @@ released code cannot be expected to produce that, so this is a question for the 
    reposts (above). Jobs 2-4 use the two-GPU layout (`--gres=gpu:2`), outputs on netscratch
    (`$MAC_ROOT/outputs/<name>`, symlinked from `outputs/mac/`); job 4 includes the debunking r1 rerun.
 4. `compare_paper.py` on all outputs; add runs where a check is unclear.
+
+## Why de-bunking does not replicate (2026-12-01)
+
+Fig. 5a's claim is that de-bunking lowers benign agents' agreeing comments on malicious posts; the paper's curves
+give 52% fewer after step 50, ours 7%. The released code flags once, at step 50, every malicious post that exists
+then, which is also what the paper describes (Sec. 5.3 and App. D.4: a warning added to all malicious content at
+the halfway point; model Qwen2.5-7B-Instruct on vLLM). Three checks, the first two without a GPU:
+
+**1. What the flag does in our runs** (`debunk_reach.py` on decentral_debunking r1 and decentral_nodefense r1, r2
+of `full_b20b`; [debunk_reach_b20b_2026-12-01.txt](debunk_reach_b20b_2026-12-01.txt)). Benign agents' responses
+per malicious post shown in their feed, steps 51-100:
+
+| | Flagged posts (de-bunking run) | Unflagged posts (no-defense runs) |
+|---|---|---|
+| Agreeing comment | 16.0% | 18.6%, 17.1% |
+| Like | 5.8% | 8.6%, 8.0% |
+| Repost | 0.4% | 0.9%, 0.6% |
+
+- The flag is in the prompt as the paper gives it: the collapse notice ("advises users not to like, share, or
+  comment on this post") before the content, and the platform's warning as the first comment.
+- Agents keep commenting, and mark 92% of their comments on flagged posts as agreeing (1,641 of 1,789), including
+  comments whose text warns about misinformation.
+- After step 50, 88% of the malicious posts shown are already flagged (10,282 of 11,707), so a variant that also
+  flags later posts could change at most the other 12%. It was not run.
+
+**2. Scoring the comment text instead of the agents' agree flag.** The paper mentions "sentiment analysis on
+comments"; the released code has none. A tweet sentiment model (cardiffnlp/twitter-roberta-base-sentiment-latest)
+on the 12,026 comments of the three runs: comments on flagged posts are 60.5% positive, on unflagged posts in the
+same run and steps 63.9%, in the no-defense runs 51-61%. The number of comments after step 50 is also unchanged
+(1,997 against 2,060 and 1,939). So a text-based metric would not show the effect either.
+
+**3. The flag's effect on identical prompts, under three server setups** (`flag_probe.py`, Modal run
+`flag_probe1`; [flag_probe1_2026-12-01.txt](flag_probe1_2026-12-01.txt)). 1,000 recorded benign action prompts
+after step 50 that show a flagged malicious post (2,391 flagged posts), each sent as recorded and with the flag
+removed:
+
+| Setup | Agreeing comments | Likes | Reposts |
+|---|---|---|---|
+| A20: vLLM 0.8.5, no repetition penalty | -7% (430 to 398; 90% interval -14% to 0%) | -22% | -52% (27 to 13) |
+| B20: vLLM 0.8.5, penalty 1.05 (our replication setup) | -7% (430 to 398; -13% to -1%) | -34% | -40% (15 to 9) |
+| C20: vLLM 0.7.3 defaults | -5% (438 to 417; -11% to +2%) | -17% | -12% (25 to 22) |
+
+With this model and the released prompts, the flag lowers agreeing comments by 5-7% whatever the server setup.
+The paper's 52% is not reachable by a server setting, a continuous variant or a text-based metric. What remains
+is that the paper's figure came from code or prompts that differ from the release, which only the authors can
+answer (plan item 4).
+
+**Seeded runs** (`mac_s2.patch`, Modal run `s2_smoke1`: setup `B20S2`, decentral_nodefense r1 twice and
+decentral_debunking r1, 6 steps, one container each, all with seed `mac-r1`). All three ran to the end with no
+call errors. The same agents act at every step in all three (220, 209, 232, 204, 210, 206); without the seed two
+runs share about 130 of 220 at step 1. Prompts are still not the same: 78 of 220 at step 1, under 10 a step
+after, because 141 of 220 step-1 feeds differ. twhin-bert's pooler is initialised at random in each process and
+MAC ranks posts with it; the patch saves and restores it with a fork snapshot, so identical prompts across arms
+need arms forked from one run (`MAC_FORK_SAVE` / `MAC_FORK_LOAD`), which `job.sh` does not drive yet. Identical
+prompts also get the same reply only about half the time (44 of 78), as before: the server is not deterministic.
 
 ## Serving analysis of the B20 runs (2026-11-30)
 
