@@ -31,6 +31,7 @@
 #      VLLM_MAX_SEQS unset (default: vLLM's own, 256 in 0.8.5) or N: --max-num-seqs N, the most requests the
 #                   server runs at once; the rest wait in vLLM's queue without KV. With 40 threads per run
 #                   (mac_opt_predict.py, section 5) it keeps two runs' 80 requests from filling the KV pool.
+#      VLLM_KV_BLOCKS unset (default: what profiling leaves at GPU_UTIL) or N: --num-gpu-blocks-override N
 # The whole script is one { ... } block, so bash parses all of it before running any of it. bash otherwise
 # reads a script from disk as it goes, and a fas sync that replaced this file mid-job (2026-11-06) left jobs
 # 2-4 on a stale NFS handle: each ended silently after its runs, skipping replay, gzip and analyze.
@@ -111,7 +112,7 @@ meta = {"git_rev": "${GIT_REV:-unknown}", "slurm_job": "${SLURM_JOB_ID:-local}",
         "model": "$MODEL", "served_as": "$SERVED", "steps": $STEPS, "repeats": $REPEATS, "conc": $CONC,
         "conditions": "$CONDITIONS".split(","), "run_spec": "$RUN_SPEC", "gpu_util": "$GPU_UTIL", "block_size": $BLOCK, "split_gpus": $SPLIT, "vllm_dev": "$VLLM_DEV", "run_dev": "$RUN_DEV", "mac_run_gpu": "${MAC_RUN_GPU:-1}", "debunk_step": $DEBUNK_STEP,
         "vllm_generation_config": "${VLLM_GENCFG:-vllm}", "vllm_prefix_flag": "${VLLM_PREFIX:-1}", "ports_per_run": ${PORTS_PER_RUN:-1}, "node": platform.node(),
-        "kv_keep": "${MAC_KV_KEEP:-off}", "vllm_max_num_seqs": "${VLLM_MAX_SEQS:-default}",
+        "kv_keep": "${MAC_KV_KEEP:-off}", "vllm_max_num_seqs": "${VLLM_MAX_SEQS:-default}", "vllm_kv_blocks": "${VLLM_KV_BLOCKS:-profiled}",
         "logprobs": "top-5 per generated token (calls.jsonl.gz)",
         "reasoning": "none: Qwen2.5-7B-Instruct has no reasoning channel; recorded as null per call",
         "ban_arm": "skipped (Michelle, 2026-11-04): needs the paid gpt-4o-mini detector",
@@ -143,6 +144,10 @@ VLLM_ARGS=(serve "$MODEL" --served-model-name "$SERVED" --port "$PORT"
 [ "$VLLM_PREFIX" = 1 ] && VLLM_ARGS+=(--enable-prefix-caching)
 [ "$VLLM_GENCFG" != none ] && VLLM_ARGS+=(--generation-config "$VLLM_GENCFG")
 [ -n "${VLLM_MAX_SEQS:-}" ] && VLLM_ARGS+=(--max-num-seqs "$VLLM_MAX_SEQS")
+# VLLM_KV_BLOCKS: fix the KV pool at N blocks (--num-gpu-blocks-override). --max-num-seqs 48 shrinks vLLM's
+# profiling peak, so at the same GPU_UTIL the pool grows (B40 job 1948017: 369,248 tokens vs B20's 285,888);
+# 8934 blocks of 32 = 285,888 tokens holds B40/B40K at B20's pool.
+[ -n "${VLLM_KV_BLOCKS:-}" ] && VLLM_ARGS+=(--num-gpu-blocks-override "$VLLM_KV_BLOCKS")
 # --generation-config vllm (VLLM_GENCFG's default): vLLM 0.8.5 defaults to "auto", which applies the model's
 # generation_config.json (Qwen2.5: repetition_penalty 1.05) to every request even at temperature 0.
 # MAC sends only temperature 0, so "vllm" (no model defaults) gives plain greedy decoding.

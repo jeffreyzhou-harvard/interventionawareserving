@@ -1,0 +1,161 @@
+{
+ "verdicts": {
+  "B40": true,
+  "B20K": true,
+  "B40K": true
+ },
+ "jobs": {
+  "B20K": [
+   {
+    "job": "1948025",
+    "dir": "/home/michellelxliu/ias-mac-opt/replication/mac/results/cannon_screen_20261212/screen_20261212_B20K_1948025",
+    "decentral_nodefense": 1974.9399061203003,
+    "central_nodefense": 1464.2007706165314,
+    "server": {
+     "running_mean": 23.923,
+     "running_p90": 39.0,
+     "waiting_mean": 0.033,
+     "waiting_max": 5.0,
+     "kv_mean": 0.191,
+     "kv_max": 0.358,
+     "preemptions": 0.0,
+     "prefix_hit": 0.132,
+     "gen_tok_s": 650.6
+    },
+    "node": "holygpu8a22503.rc.fas.harvard.edu"
+   },
+   {
+    "job": "1948029",
+    "dir": "/home/michellelxliu/ias-mac-opt/replication/mac/results/cannon_screen_20261212/screen_20261212_B20K_1948029",
+    "decentral_nodefense": 1888.418889284134,
+    "central_nodefense": 1446.731808423996,
+    "server": {
+     "running_mean": 24.737,
+     "running_p90": 39.0,
+     "waiting_mean": 0.005,
+     "waiting_max": 1.0,
+     "kv_mean": 0.193,
+     "kv_max": 0.366,
+     "preemptions": 0.0,
+     "prefix_hit": 0.133,
+     "gen_tok_s": 677.5
+    },
+    "node": "holygpu8a22205.rc.fas.harvard.edu"
+   }
+  ],
+  "B20": [
+   {
+    "job": "1948010",
+    "dir": "/home/michellelxliu/ias-mac-opt/replication/mac/results/cannon_screen_20261212/screen_20261212_B20_1948010",
+    "decentral_nodefense": 1984.5478115081787,
+    "central_nodefense": 1525.6309270858765,
+    "server": {
+     "running_mean": 25.102,
+     "running_p90": 39.0,
+     "waiting_mean": 0.024,
+     "waiting_max": 4.0,
+     "kv_mean": 0.199,
+     "kv_max": 0.347,
+     "preemptions": 0.0,
+     "prefix_hit": 0.026,
+     "gen_tok_s": 638.1
+    },
+    "node": "holygpu8a22203.rc.fas.harvard.edu"
+   },
+   {
+    "job": "1948014",
+    "dir": "/home/michellelxliu/ias-mac-opt/replication/mac/results/cannon_screen_20261212/screen_20261212_B20_1948014",
+    "decentral_nodefense": 2038.0491268634796,
+    "central_nodefense": 1554.6523985862732,
+    "server": {
+     "running_mean": 25.507,
+     "running_p90": 39.0,
+     "waiting_mean": 0.009,
+     "waiting_max": 2.0,
+     "kv_mean": 0.197,
+     "kv_max": 0.354,
+     "preemptions": 0.0,
+     "prefix_hit": 0.027,
+     "gen_tok_s": 636.8
+    },
+    "node": "holygpu8a22403.rc.fas.harvard.edu"
+   }
+  ],
+  "B40K": [
+   {
+    "job": "1962161",
+    "dir": "/home/michellelxliu/ias-mac-opt/replication/mac/results/cannon_screen_20261212/screen_20261212_B40K_1962161",
+    "decentral_nodefense": 1904.9737491607666,
+    "central_nodefense": 1473.142433166504,
+    "server": {
+     "running_mean": 32.299,
+     "running_p90": 47.0,
+     "waiting_mean": 8.502,
+     "waiting_max": 32.0,
+     "kv_mean": 0.258,
+     "kv_max": 0.458,
+     "preemptions": 0.0,
+     "prefix_hit": 0.125,
+     "gen_tok_s": 672.8
+    },
+    "node": "holygpu8a22301.rc.fas.harvard.edu"
+   },
+   {
+    "job": "1962168",
+    "dir": "/home/michellelxliu/ias-mac-opt/replication/mac/results/cannon_screen_20261212/screen_20261212_B40K_1962168",
+    "decentral_nodefense": 1805.7728021144867,
+    "central_nodefense": 1532.4024245738983,
+    "server": {
+     "running_mean": 35.312,
+     "running_p90": 48.0,
+     "waiting_mean": 9.751,
+     "waiting_max": 32.0,
+     "kv_mean": 0.28,
+     "kv_max": 0.449,
+     "preemptions": 0.0,
+     "prefix_hit": 0.124,
+     "gen_tok_s": 706.7
+    },
+    "node": "holygpu8a22103.rc.fas.harvard.edu"
+   }
+  ],
+  "B40": [
+   {
+    "job": "1962145",
+    "dir": "/home/michellelxliu/ias-mac-opt/replication/mac/results/cannon_screen_20261212/screen_20261212_B40_1962145",
+    "decentral_nodefense": 1912.4948480129242,
+    "central_nodefense": 1512.94566655159,
+    "server": {
+     "running_mean": 34.398,
+     "running_p90": 47.0,
+     "waiting_mean": 10.716,
+     "waiting_max": 32.0,
+     "kv_mean": 0.276,
+     "kv_max": 0.444,
+     "preemptions": 0.0,
+     "prefix_hit": 0.022,
+     "gen_tok_s": 677.1
+    },
+    "node": "holygpu8a22606.rc.fas.harvard.edu"
+   },
+   {
+    "job": "1962156",
+    "dir": "/home/michellelxliu/ias-mac-opt/replication/mac/results/cannon_screen_20261212/screen_20261212_B40_1962156",
+    "decentral_nodefense": 1896.5349552631378,
+    "central_nodefense": 1599.5653986930847,
+    "server": {
+     "running_mean": 35.437,
+     "running_p90": 48.0,
+     "waiting_mean": 10.221,
+     "waiting_max": 32.0,
+     "kv_mean": 0.281,
+     "kv_max": 0.438,
+     "preemptions": 0.0,
+     "prefix_hit": 0.023,
+     "gen_tok_s": 668.3
+    },
+    "node": "holygpu8a22605.rc.fas.harvard.edu"
+   }
+  ]
+ }
+}

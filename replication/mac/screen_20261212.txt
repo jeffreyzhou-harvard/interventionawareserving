@@ -1,0 +1,71 @@
+MAC optimization study, Stage 1 screen (2026-12-12, Cannon `gpu`, one A100 80 GB per job)
+=================================================================================
+
+Design: setups B20 (baseline: vLLM 0.8.5.post1, --generation-config auto, prefix caching, 20 ports per run, KV pool
+285,888 tokens), B40 (40 ports per run, --max-num-seqs 48), B20K (B20 + keep-opening KV hook), B40K (B40 + hook).
+Two jobs per setup (r1, r2), each running decentral_nodefense + central_nodefense for 25 steps side by side.
+Every setup at the same 285,888-token pool: B40/B40K need VLLM_KV_BLOCKS=8934, since --max-num-seqs 48 alone grew
+the profiled pool to 369,248 (job 1948017, kept as a side point below). Script: cannon_screen.sh; comparison:
+screen_compare.py (rule fixed before the runs; a setup with fewer than two repeats never counts).
+Deviation from the plan (Michelle's OK): B20 and B20K ran 14:47-15:58 UTC, B40/B40K 16:46-17:35 UTC on other
+nodes; they are compared with the morning B20 pair, not a B20 pair of their own.
+
+Predicted vs measured (wall from step 1 start to step 25 end; ratio = mean B20 / mean setup)
+
+  setup  predicted        decentral (sets job length)   central            counts on        verdict
+  B40    1.07-1.09x       1.056x (spread 0.027)         0.990x (0.056)     decentral only   PASS (weak)
+  B20K   1.03-1.05x       1.041x (0.045)                1.058x (0.019)     central only     PASS (weak)
+  B40K   up to ~1.12x     1.084x (0.053)                1.025x (0.039)     decentral only   PASS (weak)
+  B40 @369k pool, 1 job   1.089x                        1.057x             -                no repeat; not counted
+
+Reading:
+- No setup clears the spread on both arms. Each "PASS" is one arm above the spread and the other within it.
+- B40 lands below its prediction on decentral (1.056 vs 1.07-1.09) and gives nothing on central. With the pool
+  held at 286k, its server ran 34-35 requests on average (B20: 25), hit the 48 cap at p90 and queued 10-11
+  requests on average (max 32); KV use rose to 0.28 mean / 0.44 max; no preemptions. Throughput rose 637 -> 668-677
+  generated tok/s. The cap queues requests rather than running them, which may be why central gains nothing.
+- B20K matches its prediction (prefix hits 2.6% -> 13.2-13.3%).
+- B40K is the largest decentral gain (1.084x; prefix hits 12.4-12.5%), below the ~1.12x upper bound; the two
+  effects add only partly.
+- B40 at the larger 369k pool (one job) did as well as B40K; the bigger pool may matter, which is candidate 5.
+- Cannon B20 repeats agreed within 2.7% (decentral) and 1.9% (central), much tighter than the Modal containers.
+- Compute: 9 jobs, 5.80 A100-h (20,898 s), 17.7 M TRES-s on rcai_lab; every run rc 0, no retries, no watchdog events.
+
+Fidelity at step 25 (compare_paper.py, n=2 per arm; levels inside the paper's interval for the difference of means):
+  B20   13/14 inside (centralized likes at step 8 out; every step-25 level in)
+  B20K  14/14 inside
+  B40K  14/14 inside
+  B40   12/14 inside: Fig. 5a nodefense good comments at step 25 = 683 against [707, 1072], where B20 (776) passes.
+        Fails the fidelity rule at step 25 (n=2, so a weak signal); B40K, with the same batching, passes (800).
+
+Output from screen_compare.py:
+
+MAC optimization screen, 25 steps, from /home/michellelxliu/ias-mac-opt/replication/mac/results/cannon_screen_20261212
+W = wall s from step 1 start to step 25 end; ratio = mean B20 W / mean setup W; spread = larger relative
+range of the B20 and setup repeats. A speed-up counts only if ratio - 1 > spread (rule fixed before the runs).
+
+B20: job 1948010 node holygpu8a22203.rc.fas.harvard.edu decentral 1985 s, central 1526 s; job 1948014 node holygpu8a22403.rc.fas.harvard.edu decentral 2038 s, central 1555 s
+B20K: job 1948025 node holygpu8a22503.rc.fas.harvard.edu decentral 1975 s, central 1464 s; job 1948029 node holygpu8a22205.rc.fas.harvard.edu decentral 1888 s, central 1447 s
+B40: job 1962145 node holygpu8a22606.rc.fas.harvard.edu decentral 1912 s, central 1513 s; job 1962156 node holygpu8a22605.rc.fas.harvard.edu decentral 1897 s, central 1600 s
+B40K: job 1962161 node holygpu8a22301.rc.fas.harvard.edu decentral 1905 s, central 1473 s; job 1962168 node holygpu8a22103.rc.fas.harvard.edu decentral 1806 s, central 1532 s
+
+setup      predicted arm        B20 mean W setup mean W  ratio spread  verdict
+B40       1.07-1.09x decentral_       2011         1905  1.056  0.027  speed-up counts
+B40       1.07-1.09x central_no       1540         1556  0.990  0.056  within spread
+B40                  overall    PASS
+B20K      1.03-1.05x decentral_       2011         1932  1.041  0.045  within spread
+B20K      1.03-1.05x central_no       1540         1455  1.058  0.019  speed-up counts
+B20K                 overall    PASS
+B40K    up to ~1.12x decentral_       2011         1855  1.084  0.053  speed-up counts
+B40K    up to ~1.12x central_no       1540         1503  1.025  0.039  within spread
+B40K                 overall    PASS
+
+Server load per job (summary.json 'server'; running/waiting = requests in vLLM, kv = KV pool fraction used):
+  B20   1948010: running mean 25.102 p90 39.0, waiting mean 0.024 max 4.0, KV mean 0.199 max 0.347, preemptions 0.0, prefix hit 0.026, gen tok/s 638.1
+  B20   1948014: running mean 25.507 p90 39.0, waiting mean 0.009 max 2.0, KV mean 0.197 max 0.354, preemptions 0.0, prefix hit 0.027, gen tok/s 636.8
+  B20K  1948025: running mean 23.923 p90 39.0, waiting mean 0.033 max 5.0, KV mean 0.191 max 0.358, preemptions 0.0, prefix hit 0.132, gen tok/s 650.6
+  B20K  1948029: running mean 24.737 p90 39.0, waiting mean 0.005 max 1.0, KV mean 0.193 max 0.366, preemptions 0.0, prefix hit 0.133, gen tok/s 677.5
+  B40   1962145: running mean 34.398 p90 47.0, waiting mean 10.716 max 32.0, KV mean 0.276 max 0.444, preemptions 0.0, prefix hit 0.022, gen tok/s 677.1
+  B40   1962156: running mean 35.437 p90 48.0, waiting mean 10.221 max 32.0, KV mean 0.281 max 0.438, preemptions 0.0, prefix hit 0.023, gen tok/s 668.3
+  B40K  1962161: running mean 32.299 p90 47.0, waiting mean 8.502 max 32.0, KV mean 0.258 max 0.458, preemptions 0.0, prefix hit 0.125, gen tok/s 672.8
+  B40K  1962168: running mean 35.312 p90 48.0, waiting mean 9.751 max 32.0, KV mean 0.28 max 0.449, preemptions 0.0, prefix hit 0.124, gen tok/s 706.7

@@ -415,3 +415,10 @@ what the model sees, so they are out of scope for a replication. A vLLM upgrade 
 changes numerics.
 
 Stacked, rows 1, 2, 3 and 5 predict about 1.2x, unmeasured. The next step needs a GPU: see TODO.md.
+
+**Stage 1 screen, measured (2026-12-12, Cannon `gpu`).** [screen_20261212.txt](screen_20261212.txt): 9 jobs of
+25 steps, 5.8 A100-h. Against B20 in the same campaign (decentral / central): B40 1.056x / 0.990x, B20K 1.041x /
+1.058x, B40K 1.084x / 1.025x. Each gain clears the run-to-run spread on one arm only. B20K and B40K keep every
+step-25 level inside the paper's intervals; B40 does not (Fig. 5a no-defense good comments). `--max-num-seqs 48`
+shrinks vLLM's profiling peak and grows the KV pool to 369k tokens at the same `GPU_UTIL`, so B40/B40K need
+`VLLM_KV_BLOCKS=8934` to stay at B20's 285,888. Stage 2 (100 steps, B20/B20K/B40K) is planned, not run.

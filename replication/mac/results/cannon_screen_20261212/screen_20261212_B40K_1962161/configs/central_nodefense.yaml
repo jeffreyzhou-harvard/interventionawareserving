@@ -1,0 +1,70 @@
+data:
+  db_path: db/central_nodefense.db
+  csv_path: data/our_twitter_sim/nodefense/test_1000_good_bad_member_random_bernoulli_wlx_nodefense.csv
+simulation:
+  num_timesteps: 25
+  clock_factor: 60
+  recsys_type: twhin-bert
+  reflection: true
+  shared_reflection: true
+  detection: false
+model:
+  num_agents: 1000
+  model_random_seed: null
+  cfgs:
+  - model_type: /mnt/petrelfs/renqibing/workspace/models/qwen
+    num: 1000
+    server_url: http://127.0.0.1:37447/v1
+    model_path: vllm
+    stop_tokens: &id001
+    - <|eot_id|>
+    - <|end_of_text|>
+    temperature: 0.0
+inference:
+  model_type: /mnt/petrelfs/renqibing/workspace/models/qwen
+  model_path: vllm
+  stop_tokens: *id001
+  timeout: 3000
+  server_url:
+  - host: 127.0.0.1
+    ports:
+    - 37447
+    - 47153
+    - 41273
+    - 57387
+    - 47027
+    - 37687
+    - 33231
+    - 32951
+    - 48689
+    - 47211
+    - 60847
+    - 48255
+    - 43671
+    - 57521
+    - 34647
+    - 40209
+    - 33343
+    - 46875
+    - 43021
+    - 38063
+    - 48241
+    - 43657
+    - 54007
+    - 59647
+    - 45107
+    - 42641
+    - 46077
+    - 50547
+    - 60517
+    - 50369
+    - 40129
+    - 42183
+    - 57889
+    - 53515
+    - 54501
+    - 54891
+    - 49075
+    - 47593
+    - 47555
+    - 48941
