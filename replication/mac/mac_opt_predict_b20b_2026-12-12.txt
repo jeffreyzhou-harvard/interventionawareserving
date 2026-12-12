@@ -1,0 +1,46 @@
+== 1. Baseline B20 jobs: is the server the bottleneck?
+   job                runs                                          wall s  busy s busy/wall in flight
+   full_b20bg0        cen_nodefense 7284, dec_nodefense 10090        10090    9721      0.96      23.0
+   full_b20bg1        dec_debunking 12859, dec_prebunking 13134      13134   11491      0.87      28.7
+   full_b20bg2        cen_nodefense 7825, dec_nodefense 10765        10765    9826      0.91      23.1
+   full_b20bg3        dec_debunking 12604, dec_prebunking 12798      12798   11457      0.90      28.6
+   full_b20bg4        cen_nodefense 7603, dec_nodefense 10458        10458    9626      0.92      23.1
+   full_b20bg5        dec_debunking 11699, dec_prebunking 11871      11871   11244      0.95      28.8
+   full_b20cg0        dec_nodefense 12240, dec_nodefense 12962       12962   11405      0.88      26.9
+   full_b20cg1        dec_nodefense 8398                              8398    8720      1.04      12.3
+   Busy is the model's estimate (mean error 12%). Near 1 means the GPU is rarely idle and less server work is
+   less wall time; section 5 shows the busy time is often spent on small batches.
+
+== 2. The KV-hook smoke test against the full B20 runs (first 12 steps, same run pair)
+   central_nodefense    full B20 runs 622, 734, 684 s (mean 680); smoke B20 858 s; smoke B20K 705 s
+                        B20K vs smoke B20 1.22x; B20K vs full-run mean 0.96x
+   decentral_nodefense  full B20 runs 1024, 1047, 1061 s (mean 1044); smoke B20 1264 s; smoke B20K 930 s
+                        B20K vs smoke B20 1.36x; B20K vs full-run mean 1.12x
+   The smoke's B20 container was slower than all three full runs, so most of its apparent gain is the machine.
+
+== 3. Predicted speed-ups from prefix reuse (kv_policy_sim shares, time model above)
+   policy and pool                         full_b20bg0            full_b20bg1
+   vLLM order, 286k (baseline)       1.6% reuse  1.00x      3.2% reuse  1.00x
+   keep-reused, 286k (B20R)          7.8% reuse  1.04x      6.3% reuse  1.02x
+   keep-opening, 286k (B20K)        10.2% reuse  1.05x      7.9% reuse  1.03x
+   vLLM order, 954k                 10.6% reuse  1.05x      8.7% reuse  1.03x
+   keep-reused, 954k                20.2% reuse  1.11x     14.9% reuse  1.07x
+   keep-opening, 954k               22.4% reuse  1.13x     20.2% reuse  1.11x
+   optimal eviction, 954k           28.4% reuse  1.17x     26.6% reuse  1.15x
+   unbounded cache                  28.9% reuse  1.18x     28.4% reuse  1.16x
+
+== 4. Packing: runs of different length paired on one GPU
+   8 jobs, 25.1 A100-h; one run alone on the GPU for 2.8 h of it
+   at ~465 vs ~650 generated tok/s, the tails cost about 0.8 A100-h: packing would save 3 of every 100 A100-h (1.03x)
+
+== 5. Keeping the server full: time spent below 30 requests in flight
+   full_b20bg0   67 of every 100 s below 30 in flight; mean  535 generated tok/s,  727 at 30+.  40 threads per run: 1.09x; every interval at 30+: 1.36x (bound)
+   full_b20bg1   44 of every 100 s below 30 in flight; mean  526 generated tok/s,  638 at 30+.  40 threads per run: 1.07x; every interval at 30+: 1.21x (bound)
+   full_b20bg2   68 of every 100 s below 30 in flight; mean  511 generated tok/s,  684 at 30+.  40 threads per run: 1.09x; every interval at 30+: 1.34x (bound)
+   A server-side cap (vLLM --max-num-seqs ~48) keeps 2 x 40 threads from filling the 286k KV pool.
+
+== 6. Other knobs
+   prompt tokens per engine iteration: 361 on average, against vLLM's chunked-prefill budget of 2,048: a larger budget removes few iterations (predicted under 1.02x)
+   more than ~30 in flight at once: throughput is flat (725 vs 727 tok/s, server_load_b20b); the gain in section 5 comes from spending less time below 30, not from going higher
+   a third run per GPU: fills the same gaps as section 5 but adds a twhin-bert copy beside vLLM; three ran out of GPU memory once (C20 r3)
+   no top-5 logprobs (2.3% of server time in the vLLM 0.33 sweep): 1.02x; telemetry only, the paper did not request them

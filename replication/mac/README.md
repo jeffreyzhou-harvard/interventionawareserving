@@ -373,3 +373,45 @@ prompt and in no other (7,241 of 7,241 sampled), at the block the simulation ass
   beyond the agents' openings.
 - Runs are not reproducible, so none of this can be checked by exact comparison yet: nothing is seeded (no two
   runs share a prompt after step 1), and of 109 identical step-1 prompts in different runs 52 got the same reply.
+
+## Which optimizations to run: predictions without a GPU (2026-12-12)
+
+`mac_opt_predict.py` ([output](mac_opt_predict_b20b_2026-12-12.txt)) works from the small files already in git
+(each B20 job's `summary.json`, each run's `steps.jsonl`) and the two 2026-11-30 analyses (`kv_policy_sim`,
+`server_load`). It needs no call records and no GPU. It predicts each change's effect on wall time with the time
+model above (18.0 ms per engine iteration + 0.065 ms per computed prompt token, iterations estimated as generated
+tokens / mean requests running).
+
+**What the baseline is limited by.** The model puts the server busy for 0.87-0.96 of every B20 job's wall time
+(GPU utilization 93-96%), so less server work is less wall time. But 44-68 of every 100 seconds run with fewer than
+30 requests in flight, where vLLM generates 465-605 tokens/s instead of 638-727. Jobs average 23-29 requests in
+flight against the 40 that two runs' 20 threads allow, because a run that is in its recommender (11-14% of its step
+time) or reflection phase, or finishing a step, leaves the server to the other run's 20 threads.
+
+**The KV-hook smoke test, re-read.** Its B20 container was slower than all three full B20 runs on the same pair of
+arms (first 12 steps: decentral 1,264 s against 1,024-1,061 s; central 858 s against 622-734 s). Against the full
+runs, B20K is 1.12x on decentral_nodefense and 0.96x on central_nodefense, close to the model's 1.03-1.05x for a whole
+run, not the 1.36x and 1.22x it showed against its own B20 container. Machine-to-machine spread is about as large as
+the effects being measured, so every comparison needs the baseline run in the same campaign and repeats.
+
+**Candidates, ranked by predicted gain for the work left** (speed-ups are old wall / new wall on the B20 jobs):
+
+| # | Change | Predicted | Changes MAC's prompts or sampling? | Work left |
+|---|---|---|---|---|
+| 1 | 40 threads per run, `--max-num-seqs 48` (setup `B40`) | 1.07-1.09x; bound 1.21-1.36x if never under 30 in flight | No; batching changes, as with 20 ports (A20 matched 1 port) | Done: `B40` in `modal_mac.py`, `VLLM_MAX_SEQS` in `job.sh` |
+| 2 | Pack runs of similar length (central with central) or queue more runs than `CONC` | 1.03x in A100-hours (2.8 of 25.1 h had one run alone) | No | None: `RUN_SPEC` order; `job.sh` already keeps `CONC` runs going |
+| 3 | Keep-opening KV hook at the 286k pool (`B20K`) | 1.03-1.05x | No | Done |
+| 4 | Both (`B40K`) | up to 1.12x if they add; more running requests leave less KV for cached openings | No | Done |
+| 5 | Bigger KV pool on the same GPU: cap twhin-bert's batch so vLLM can take ~0.8 instead of 0.45 | 1.05x alone, 1.11-1.13x with keep-opening (954k pool figures) | twhin-bert embeds in smaller batches (tiny numeric change) | MAC patch; peak GPU use today 65.4 of 80 GB, so 0.6 fits without one |
+| 6 | Fork de-bunking from no-defense at step 50 | 1.13x on the paper's four arms (46% of a de-bunking run is shared); 1.5x+ on a de-bunking-step sweep | Runs become paired, not independent | Large: snapshot agent memories, DB, RNG, twhin-bert state |
+| 7 | No top-5 logprobs | 1.02x | No (the paper did not request them) | Trivial; loses telemetry |
+
+Not worth GPU time: a larger chunked-prefill budget (361 prompt tokens per iteration on average against the 2,048
+budget; under 1.02x); more than ~30 requests in flight at once (throughput is flat; the gain in row 1 is from
+spending less time under 30); a third run per GPU (same gaps as row 1, plus another twhin-bert, which ran out of
+memory once); speculative decoding (+0.5% in the vLLM 0.33 sweep, crashes 0.8.5 with prefix caching). Reusing the
+36-50% of feed text that repeats across agents would need a non-prefix KV reuse or reordered prompts; both change
+what the model sees, so they are out of scope for a replication. A vLLM upgrade is unknown without a GPU replay and
+changes numerics.
+
+Stacked, rows 1, 2, 3 and 5 predict about 1.2x, unmeasured. The next step needs a GPU: see TODO.md.

@@ -11,6 +11,8 @@ configs; only the server differs:
   B20    0.8.5.post1   auto                                on               20
   C1     0.7.3         not set (0.7.3 default: none)       not set (off)    1
   C20    0.7.3         not set                             not set (off)    20
+  B40    0.8.5.post1   auto, --max-num-seqs 48             on               40
+  B40K   B40 + vllm_hooks/kv_keep.py keep-opening (B20K is B20 + the same hook)
 
 20 ports per run is the authors' deploy layout (utils/scripts/run_vllm-1.sh forwards 20 ports to one
 vLLM); MAC starts one inference thread per port. One GPU per container, vLLM at GPU_UTIL beside the runs'
@@ -58,6 +60,10 @@ SETUPS = {
     "B20": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=20),
     "B20K": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=20, keep="opening"),   # B20 + kv_keep.py
     "B20R": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=20, keep="reused"),
+    # mac_opt_predict.py (2026-12-12): 40 threads per run keep the server above 30 requests in flight while the
+    # other run is in its recommender or reflection phase; --max-num-seqs 48 caps what runs at once.
+    "B40": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=40, max_seqs=48),
+    "B40K": dict(vllm="0.8.5.post1", gencfg="auto", prefix="1", ports=40, max_seqs=48, keep="opening"),
     "C1": dict(vllm="0.7.3", gencfg="none", prefix="0", ports=1),
     "C20": dict(vllm="0.7.3", gencfg="none", prefix="0", ports=20),
 }
@@ -145,6 +151,8 @@ def _run_job(setup: str, run_spec: str, steps: int, conc: int, gpu_util: str, ru
     )
     if s.get("keep"):
         env["MAC_KV_KEEP"] = s["keep"]
+    if s.get("max_seqs"):
+        env["VLLM_MAX_SEQS"] = str(s["max_seqs"])
     n = len(subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).stdout.strip().splitlines())
     env["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES") or ",".join(map(str, range(max(n, 1))))
     if n < 2:
