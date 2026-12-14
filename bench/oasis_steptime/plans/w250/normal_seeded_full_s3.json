@@ -1,0 +1,462 @@
+{
+ "name": "w250_normal_seeded_full_s3",
+ "_doc": "Normal-server (non-deterministic) copies of the two full w250 runs (Michelle, 2026-12-14: \"run on the 4 A100s, and\nrun the 250 agent world\"; \"all you need to change is turning SGLang from deterministic to non-deterministic. The\nbranches can still use the same random seed\").\n\nEvery speed-up measured so far on this workload ran with --enable-deterministic-inference. These plans are the\nsaved plans of the sequential baseline (job 63508559, full_s*.json) and the all-optimizations run (job 64557587,\nfullsys_s*.json) with exactly one change: enable-deterministic-inference false, on the top-level server and on every\nblock's server. Branches, shards, snapshot, rng keys (\"crn\": the proxy still sends each call the same seed in\nevery branch), memo, dispatch, eviction/prefetch, triton, chunked prefill 4096, cuda-graph-max-bs and job settings\nare unchanged.\n\nNote: SGLang 0.5.10 applies the request seed only under --enable-deterministic-inference (sampling_batch_info.py;\nREADME decision 4), so on a normal server the seed is sent but sampling uses the server's RNG. The proxy memo still\nserves byte-identical calls once, so branches whose prompts match still get the same answer.\n\n--seeded (2026-12-14, Michelle: \"Can we make the same seed work on SGLang without deterministic mode?\"): also turn\non the seeded-sampling hook (mw-seeded-sampling, sglang_hooks/sitecustomize.py) with --sampling-backend pytorch, so\nthe request seed picks the sample again on the normal server. Written as normal_seeded_*; use it once seed_test.py\nshows the hook works on a GPU.\n\nSource plan full_s3.json:\nPlans for the full w250 water-rumour run (Michelle, 2026-11-24): ctrl + one branch per seed\nagent (0..249), 10 LLM steps each, sequential only (one branch at a time per server, cache\nflushed before each), forked from job 62879616's warm-up snapshot. Server = the systems test's\nlru block (HiCache LRU, write_through, ratio 1.5, lpm), so a later concurrent run on the same\nsettings compares like for like. Shard 3 of 4: 62 branches.",
+ "model": "Qwen/Qwen3-4B-Instruct-2507",
+ "server_python": "$MW_SGL_ENV/bin/python",
+ "proxy_python": "$MW_SGL_ENV/bin/python",
+ "client_python": "$MW_CLIENT_ENV/bin/python",
+ "profiles": "$PROFILES_DIR/profiles_250.csv",
+ "steps": 10,
+ "warmup_steps": 5,
+ "worlds": {
+  "w250": {
+   "n_agents": 250,
+   "seed": 7,
+   "profiles": "$PROFILES_DIR/profiles_250.csv"
+  }
+ },
+ "branches": {
+  "b2": {
+   "seed_agent": 2,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b6": {
+   "seed_agent": 6,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b10": {
+   "seed_agent": 10,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b14": {
+   "seed_agent": 14,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b18": {
+   "seed_agent": 18,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b22": {
+   "seed_agent": 22,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b26": {
+   "seed_agent": 26,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b30": {
+   "seed_agent": 30,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b34": {
+   "seed_agent": 34,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b38": {
+   "seed_agent": 38,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b42": {
+   "seed_agent": 42,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b46": {
+   "seed_agent": 46,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b50": {
+   "seed_agent": 50,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b54": {
+   "seed_agent": 54,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b58": {
+   "seed_agent": 58,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b62": {
+   "seed_agent": 62,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b66": {
+   "seed_agent": 66,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b70": {
+   "seed_agent": 70,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b74": {
+   "seed_agent": 74,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b78": {
+   "seed_agent": 78,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b82": {
+   "seed_agent": 82,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b86": {
+   "seed_agent": 86,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b90": {
+   "seed_agent": 90,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b94": {
+   "seed_agent": 94,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b98": {
+   "seed_agent": 98,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b102": {
+   "seed_agent": 102,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b106": {
+   "seed_agent": 106,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b110": {
+   "seed_agent": 110,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b114": {
+   "seed_agent": 114,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b118": {
+   "seed_agent": 118,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b122": {
+   "seed_agent": 122,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b126": {
+   "seed_agent": 126,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b130": {
+   "seed_agent": 130,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b134": {
+   "seed_agent": 134,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b138": {
+   "seed_agent": 138,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b142": {
+   "seed_agent": 142,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b146": {
+   "seed_agent": 146,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b150": {
+   "seed_agent": 150,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b154": {
+   "seed_agent": 154,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b158": {
+   "seed_agent": 158,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b162": {
+   "seed_agent": 162,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b166": {
+   "seed_agent": 166,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b170": {
+   "seed_agent": 170,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b174": {
+   "seed_agent": 174,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b178": {
+   "seed_agent": 178,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b182": {
+   "seed_agent": 182,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b186": {
+   "seed_agent": 186,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b190": {
+   "seed_agent": 190,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b194": {
+   "seed_agent": 194,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b198": {
+   "seed_agent": 198,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b202": {
+   "seed_agent": 202,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b206": {
+   "seed_agent": 206,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b210": {
+   "seed_agent": 210,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b214": {
+   "seed_agent": 214,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b218": {
+   "seed_agent": 218,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b222": {
+   "seed_agent": 222,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b226": {
+   "seed_agent": 226,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b230": {
+   "seed_agent": 230,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b234": {
+   "seed_agent": 234,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b238": {
+   "seed_agent": 238,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b242": {
+   "seed_agent": 242,
+   "rng_key": "crn",
+   "workload": "intervention"
+  },
+  "b246": {
+   "seed_agent": 246,
+   "rng_key": "crn",
+   "workload": "intervention"
+  }
+ },
+ "client": {
+  "apply-order": "fixed",
+  "rng": "keyed",
+  "stable-ids": true,
+  "stable-sample": true,
+  "seed-text": "BREAKING: a friend who works at the city water department just told me they found contamination in the main reservoir last night and management is keeping it quiet until after the weekend. Do NOT drink tap water until this is confirmed. Please share so people know!!",
+  "warmup-text": "",
+  "follow-graph": "core:c=36,p=0.3,seed=7",
+  "follow-feed": "recent",
+  "activation": 0.1,
+  "core-agents": 36,
+  "core-activation": 0.3,
+  "action-set": "oasis-misinfo",
+  "feed": "oasis-1m"
+ },
+ "cpu": {
+  "server": 3,
+  "proxy": 1
+ },
+ "server": {
+  "enable-deterministic-inference": false,
+  "attention-backend": "triton",
+  "mem-fraction-static": 0.85,
+  "context-length": 65536,
+  "chunked-prefill-size": 4096,
+  "cuda-graph-max-bs": 64,
+  "tool-call-parser": "qwen25",
+  "random-seed": 0,
+  "enable-metrics": true,
+  "enable-cache-report": true,
+  "decode-log-interval": 1,
+  "schedule-policy": "fcfs"
+ },
+ "deadline_margin_s": 600,
+ "blocks": [
+  {
+   "id": "lru",
+   "server": {
+    "schedule-policy": "lpm",
+    "enable-hierarchical-cache": true,
+    "hicache-ratio": 1.5,
+    "hicache-write-policy": "write_through",
+    "mw-prefetch": "observe",
+    "enable-deterministic-inference": false,
+    "mw-seeded-sampling": true,
+    "sampling-backend": "pytorch"
+   },
+   "items": [
+    {
+     "do": "probe"
+    },
+    {
+     "do": "warmup",
+     "world": "w250"
+    },
+    {
+     "do": "rounds",
+     "name": "iso_int",
+     "family": "iso",
+     "workload": "intervention",
+     "world": "w250",
+     "branches": [
+      "b2",
+      "b6",
+      "b10",
+      "b14",
+      "b18",
+      "b22",
+      "b26",
+      "b30",
+      "b34",
+      "b38",
+      "b42",
+      "b46",
+      "b50",
+      "b54",
+      "b58",
+      "b62",
+      "b66",
+      "b70",
+      "b74",
+      "b78",
+      "b82",
+      "b86",
+      "b90",
+      "b94",
+      "b98",
+      "b102",
+      "b106",
+      "b110",
+      "b114",
+      "b118",
+      "b122",
+      "b126",
+      "b130",
+      "b134",
+      "b138",
+      "b142",
+      "b146",
+      "b150",
+      "b154",
+      "b158",
+      "b162",
+      "b166",
+      "b170",
+      "b174",
+      "b178",
+      "b182",
+      "b186",
+      "b190",
+      "b194",
+      "b198",
+      "b202",
+      "b206",
+      "b210",
+      "b214",
+      "b218",
+      "b222",
+      "b226",
+      "b230",
+      "b234",
+      "b238",
+      "b242",
+      "b246"
+     ],
+     "round_steps": 10,
+     "max_steps": 10,
+     "repeat": 0
+    }
+   ]
+  }
+ ]
+}
