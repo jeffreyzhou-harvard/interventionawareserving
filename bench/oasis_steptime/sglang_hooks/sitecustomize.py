@@ -67,6 +67,12 @@ freed and can be handed to a load-back, whose host -> device copy that batch the
 host-loaded prefixes that were not bit-exact. This makes the load stream also wait for everything queued on the
 scheduler's forward_stream (the same wait mw_prefetch.py's own copies do). Logged as
 "HiCacheController.start_loading(wait forward)" in "loaded"; counts in kv_<pid>.jsonl as "load_wait_forward".
+
+MW_SGL_SEEDED_SAMPLING=1 (2026-12-14, Michelle: "Can we make the same seed work on SGLang without deterministic
+mode?"): per-request seeds without --enable-deterministic-inference (see _patch_seeded_sampling). Pair it with
+--sampling-backend pytorch. Same seed and same logits give the same token; without batch-invariant kernels the
+logits for one prompt still move slightly with the batch, so a near-tie can flip. Logged as
+"SamplingBatchInfo.from_schedule_batch(seeded sampling)" in "loaded"; counts as "seeded_sampling".
 """
 import os
 import sys
@@ -480,7 +486,37 @@ if _DIR:
         cls.get_next_batch_to_run = get_next_batch_to_run
         _loaded("Scheduler.get_next_batch_to_run(forward stream for load-back)")
 
+    _SEED = {"n": 0}
+
+    def _patch_seeded_sampling(mod):
+        """MW_SGL_SEEDED_SAMPLING=1: per-request seeds on a normal (non-deterministic) server. SGLang 0.5.10 builds
+        SamplingBatchInfo.sampling_seed only under --enable-deterministic-inference, which also turns on the slow
+        batch-invariant kernels. This fills it in the same way (the request's seed, else 42) when SGLang left it
+        empty; the sampler then draws each token with multinomial_with_seed (Gumbel noise hashed from seed,
+        position and token id). Needs --sampling-backend pytorch for top-k/top-p requests: the flashinfer sampler
+        refuses a seed. Every SamplingBatchInfo is built here (scheduler, ScheduleBatch, disaggregation decode), so
+        filter/merge always see seeds on both sides."""
+        cls = getattr(mod, "SamplingBatchInfo", None)
+        if cls is None or os.environ.get("MW_SGL_SEEDED_SAMPLING") != "1":
+            return
+        import torch
+        orig = cls.from_schedule_batch.__func__
+
+        def from_schedule_batch(klass, batch, vocab_size):
+            info = orig(klass, batch, vocab_size)
+            if info.sampling_seed is None:
+                info.sampling_seed = torch.tensor(
+                    [r.sampling_params.sampling_seed if r.sampling_params.sampling_seed is not None else 42
+                     for r in batch.reqs], dtype=torch.int64, device=batch.device)
+                _SEED["n"] += 1
+                if _SEED["n"] in (1, 10, 100, 1000) or _SEED["n"] % 10000 == 0:
+                    _kv_write({"kind": "seeded_sampling", "n": _SEED["n"]})
+            return info
+        cls.from_schedule_batch = classmethod(from_schedule_batch)
+        _loaded("SamplingBatchInfo.from_schedule_batch(seeded sampling)")
+
     _PATCHES = {"sglang.srt.server_args": _patch_server_args,
+                "sglang.srt.sampling.sampling_batch_info": _patch_seeded_sampling,
                 "sglang.srt.managers.cache_controller": _patch_cache_controller,
                 "sglang.srt.managers.schedule_policy": _patch_schedule_policy,
                 "sglang.srt.observability.req_time_stats": _patch_time_stats,
