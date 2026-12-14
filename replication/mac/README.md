@@ -518,6 +518,20 @@ All four runs ended with rc 0, and the forks waited for the snapshot and took th
   counts, and every benign agent's prompt outside the feed.
 - The stub is not a model: this run's outcomes and times say nothing about MAC.
 
+**Smoke test with the real model** (Modal run `fork_smoke1`, 2026-12-13: setup `B20S2` on one A100, KV pool 285,984
+tokens; 12 steps, one no-defense parent forked at step 6 into a second no-defense run and two de-bunking runs;
+[fork_report.txt](results/modal_fork_smoke1/B20S2_fork_smoke1/fork_report.txt)). All four runs ended with rc 0 and
+no call errors.
+- The no-defense fork starts from its parent's state: every user's feed and the counts at step 7 are equal, and
+  210 of the 211 acting agents got the parent's prompt. The other is a malicious agent's live viewer count. The
+  parent asked one agent a second time in that step (MAC repeats a call whose reply it cannot use), so
+  `fork_report.py` compares each agent's first prompt of the step.
+- A fork's six steps took 672-691 s against the parent's 681 s for the same steps: 0.56-0.58 of the parent's whole
+  run. Restoring costs no visible time.
+- Outcomes at step 12, one family, so one degree of freedom per arm and only a first look: good comments 386 and
+  387 without defense, 323 and 338 with de-bunking; paired difference -56 (standard error 7.5). Across independent
+  B20 runs the same count at step 12 has SD 33 (no defense, n=6). De-bunking was applied at step 6 here, not 50.
+
 **Predicted from the unforked runs** (`fork_predict.py` on the fifteen 100-step B20 runs,
 [fork_predict_b20bc_2026-12-13.txt](fork_predict_b20bc_2026-12-13.txt); no GPU):
 

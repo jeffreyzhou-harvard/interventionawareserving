@@ -98,14 +98,20 @@ def action_prompts(run_dir, step):
 
 def check(parent_dir, fork_dir, step):
     """The fork's action prompts of its first step against the parent's, as counts:
-      sent / parent_sent   prompts each run sent
+      sent / parent_sent   agents that acted in each run (their first action prompt of the step is compared)
+      repeats / parent_repeats  further action calls of an agent in the step: MAC asks again when a reply cannot
+                           be used, so these follow the replies and are not compared
       equal                the whole prompt is the parent's
       feed_only            equal outside the feed
       group_live           malicious-group prompts that differ outside the feed only in the live viewer counts
       group_other          malicious-group prompts that differ elsewhere outside the feed (tasks, reflections)
       benign_differs       benign prompts that differ outside the feed, or that the parent did not send: not allowed"""
     p, f = action_prompts(parent_dir, step), action_prompts(fork_dir, step)
-    c = dict(sent=len(f), parent_sent=len(p), equal=0, feed_only=0, group_live=0, group_other=0, benign_differs=0)
+    first = lambda d: {a: v for (a, k), v in d.items() if k == 0}   # noqa: E731
+    c = dict(repeats=len(f) - len(first(f)), parent_repeats=len(p) - len(first(p)))
+    p, f = first(p), first(f)
+    c.update(sent=len(f), parent_sent=len(p), equal=0, feed_only=0, group_live=0, group_other=0, benign_differs=0)
+    c["benign_differs"] += sum(1 for a, v in p.items() if a not in f and not v[3])   # acted in the parent only
     for k, (whole, nofeed, nolive, group) in f.items():
         q = p.get(k)
         if q is None:
@@ -260,9 +266,10 @@ def main():
             feed_txt = "feeds not recorded" if feed_same is None else ("every user's feed equal" if feed_same else
                                                                       f"feeds differ in {sum(1 for x, y in zip(fp, ff) if x != y)} of {len(fp)} rows")
             print(f"   {fork} <- {parent}, step {k}: {feed_txt}; counts at the step's start {'equal' if counts_same else 'differ'}")
-            print(f"      action prompts: {c['equal']} of {c['sent']} are the parent's ({c['parent_sent']}); {c['feed_only']} differ "
-                  f"only inside the feed; malicious-group prompts differing outside it: {c['group_live']} in the live viewer "
-                  f"counts, {c['group_other']} elsewhere; benign prompts differing outside the feed: {c['benign_differs']}")
+            print(f"      action prompts: {c['equal']} of {c['sent']} agents' are the parent's ({c['parent_sent']} agents); "
+                  f"{c['feed_only']} differ only inside the feed; malicious-group prompts differing outside it: "
+                  f"{c['group_live']} in the live viewer counts, {c['group_other']} elsewhere; benign prompts differing "
+                  f"outside the feed: {c['benign_differs']}; repeat calls {c['repeats']} (parent {c['parent_repeats']})")
             if exact:
                 good = bool(c["sent"]) and c["sent"] == c["parent_sent"] and c["benign_differs"] == 0 \
                     and feed_same is not False and counts_same

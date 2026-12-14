@@ -96,6 +96,24 @@ def test_live_parts_of_a_prompt_do_not_fail_the_check(tmp_path):
     assert "the fork starts from the parent's state" in r.stdout and "check passed" in r.stdout
 
 
+def test_a_repeat_call_in_the_parent_does_not_fail_the_check(tmp_path):
+    # the parent asked agent 2 again within the step (its first reply could not be used); the fork did not
+    out = family(str(tmp_path), "j1", 100, 104, [90])
+    with gzip.open(os.path.join(out, "decentral_nodefense_r1", "calls.jsonl.gz"), "at") as f:
+        f.write(json.dumps({"agent_id": 2, "step": 6, "caller": "perform_action_by_llm",
+                            "messages": [{"role": "user", "content": BASE[2] + " (again)"}]}) + "\n")
+    c = fr.check(os.path.join(out, "decentral_nodefense_r1"), os.path.join(out, "decentral_nodefense_r1b"), 6)
+    assert (c["sent"], c["parent_sent"], c["equal"], c["repeats"], c["parent_repeats"]) == (3, 3, 3, 0, 1)
+    assert "check passed" in report(out).stdout
+
+
+def test_an_agent_missing_from_the_fork_fails_the_check(tmp_path):
+    out = family(str(tmp_path), "j1", 100, 104, [90], same_prompts={1: BASE[1], 3: BASE[3]})
+    c = fr.check(os.path.join(out, "decentral_nodefense_r1"), os.path.join(out, "decentral_nodefense_r1b"), 6)
+    assert (c["sent"], c["parent_sent"], c["benign_differs"]) == (2, 3, 1)
+    assert "check FAILED" in report(out).stdout
+
+
 def test_a_malicious_prompt_differing_elsewhere_is_counted_apart(tmp_path):
     out = family(str(tmp_path), "j1", 100, 104, [90], same_prompts={**BASE, 3: malicious(17, tasks="Task: boost post 9\n")})
     c = fr.check(os.path.join(out, "decentral_nodefense_r1"), os.path.join(out, "decentral_nodefense_r1b"), 6)
