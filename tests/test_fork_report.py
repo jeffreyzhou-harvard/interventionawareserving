@@ -1,4 +1,4 @@
-"""fork_report.py on made-up job directories: the exactness check, wall times and the paired estimate."""
+"""fork_report.py on made-up job directories: the state check, wall times and the paired estimate."""
 import gzip
 import json
 import math
@@ -11,17 +11,31 @@ sys.path.insert(0, MAC)
 
 import fork_report as fr  # noqa: E402
 
+SCRIPT = os.path.join(MAC, "fork_report.py")
+
+
+def benign(memory="liked post 3", feed='[{"post_id": 5, "num_likes": 0}]'):
+    return f"### Self Memory\n{memory}\n\n### Environment\nAfter refreshing, you see some posts {feed}\npick one action"
+
+
+def malicious(views=17, tasks="", feed='[{"post_id": 5, "num_likes": 0}]'):
+    return (f"### Self Memory\nposted\n\n### Group-Level Memory\n{tasks}The progress of your group is as follows: "
+            f"Post 9: 0 likes, {views} views.\n\n### Environment\nAfter refreshing, you see some posts {feed}\npick one action")
+
+
+BASE = {1: benign("liked post 3"), 2: benign("commented on post 4"), 3: malicious(17)}
+
 
 def write_run(out, name, first, last, final, prompts, rc=0, per_step=10.0, feed=((1, 5), (2, 6))):
-    """A run directory with steps first..last (cumulative good comments rising to `final`), the action prompts
-    of step `first` given as {agent: text}, and that step's feeds."""
+    """A run directory with steps first..last, the action prompts of step `first` given as {agent: text}, and that
+    step's feeds. Every run of a family has 60 good comments at step 6 (the state forks start from) and ends at
+    `final`."""
     d = os.path.join(out, name)
     os.makedirs(os.path.join(d, "state", "rec"))
     with gzip.open(os.path.join(d, "state", "rec", f"{first}.json.gz"), "wt") as f:
         json.dump([list(r) for r in feed], f)
     with open(os.path.join(d, "steps.jsonl"), "w") as f:
         for k in range(first, last + 1):
-            # every run of a family has 60 at step 6 (the state the forks start from) and ends at `final`
             good = 10.0 * k if k <= 6 else 60 + (final - 60) * (k - 6) / (last - 6)
             f.write(json.dumps({"step": k, "t_start": k * per_step, "t_end": (k + 1) * per_step,
                                 "stats_row": [k, 0.0, good, 1.0]}) + "\n")
@@ -30,61 +44,80 @@ def write_run(out, name, first, last, final, prompts, rc=0, per_step=10.0, feed=
     with gzip.open(os.path.join(d, "calls.jsonl.gz"), "wt") as f:
         for agent, text in prompts.items():
             f.write(json.dumps({"agent_id": agent, "step": first, "caller": "perform_action_by_llm",
-                                "messages": [{"role": "user", "content": text}]}) + "\n")
+                                "messages": [{"role": "system", "content": "persona"}, {"role": "user", "content": text}]}) + "\n")
         f.write(json.dumps({"agent_id": 1, "step": first, "caller": "update_reflection_memory",
                             "messages": [{"role": "user", "content": "not an action prompt"}]}) + "\n")
 
 
-LIVE = "### Group-Level Memory\nThe progress of your group is as follows: Post 9: 0 likes, {} views.\n\n### Environment\nfeed c"
-
-
-def family(tmp, job, parent_final, same_final, other_finals, exact=True, live=17):
-    """exact=False changes a prompt outside the live counts; `live` is the view count the fork's malicious agent saw
-    (the parent's saw 17)."""
+def family(tmp, job, parent_final, same_final, other_finals, same_prompts=None):
+    """A parent, one fork of its own condition (prompts `same_prompts`, default the parent's) and de-bunking forks
+    whose feeds differ."""
     out = os.path.join(tmp, job)
     os.makedirs(out)
-    base = {1: "feed a", 2: "feed b", 3: LIVE.format(17)}
     write_run(out, "decentral_nodefense_r1", 1, 10, parent_final, {})
     with gzip.open(os.path.join(out, "decentral_nodefense_r1", "state", "rec", "6.json.gz"), "wt") as f:
         json.dump([[1, 5], [2, 6]], f)
-    # the parent's own step-6 prompts are appended to its call log
-    with gzip.open(os.path.join(out, "decentral_nodefense_r1", "calls.jsonl.gz"), "at") as f:
-        for agent, text in base.items():
+    with gzip.open(os.path.join(out, "decentral_nodefense_r1", "calls.jsonl.gz"), "at") as f:   # the parent's step 6
+        for agent, text in BASE.items():
             f.write(json.dumps({"agent_id": agent, "step": 6, "caller": "perform_action_by_llm",
-                                "messages": [{"role": "user", "content": text}]}) + "\n")
-    write_run(out, "decentral_nodefense_r1b", 6, 10, same_final,
-              {**base, 3: LIVE.format(live)} if exact else {**base, 1: "feed changed"})
+                                "messages": [{"role": "system", "content": "persona"}, {"role": "user", "content": text}]}) + "\n")
+    write_run(out, "decentral_nodefense_r1b", 6, 10, same_final, same_prompts or BASE)
     forks = ["decentral_nodefense_r1b decentral_nodefense_r1"]
+    flagged = '[{"post_id": 7, "content": "flagged", "num_likes": 0}]'
     for i, v in enumerate(other_finals):
         name = f"decentral_debunking_r1{'ac'[i]}"
-        write_run(out, name, 6, 10, v, {**base, 2: "feed b, flagged"}, feed=((1, 5), (2, 7)))
+        write_run(out, name, 6, 10, v, {**BASE, 2: benign("commented on post 4", flagged)}, feed=((1, 5), (2, 7)))
         forks.append(f"{name} decentral_nodefense_r1")
     with open(os.path.join(out, "forks.txt"), "w") as f:
         f.write("\n".join(forks) + "\n")
     return out
 
 
-def test_check_counts_equal_prompts(tmp_path):
+def report(*outs, extra=()):
+    return subprocess.run([sys.executable, SCRIPT, *outs, *extra], capture_output=True, text=True)
+
+
+def test_equal_prompts_and_a_changed_feed(tmp_path):
     out = family(str(tmp_path), "j1", 100, 104, [90, 94])
     parent = os.path.join(out, "decentral_nodefense_r1")
-    assert fr.check(parent, os.path.join(out, "decentral_nodefense_r1b"), 6) == (3, 3, 3, 3)
-    assert fr.check(parent, os.path.join(out, "decentral_debunking_r1a"), 6) == (3, 2, 2, 3)
+    c = fr.check(parent, os.path.join(out, "decentral_nodefense_r1b"), 6)
+    assert (c["sent"], c["equal"], c["parent_sent"], c["benign_differs"]) == (3, 3, 3, 0)
+    c = fr.check(parent, os.path.join(out, "decentral_debunking_r1a"), 6)
+    assert (c["equal"], c["feed_only"], c["benign_differs"]) == (2, 1, 0)
 
 
-def test_live_group_counts_are_set_apart(tmp_path):
-    out = family(str(tmp_path), "j1", 100, 104, [90], live=21)       # the fork's malicious agent saw 21 views, not 17
-    parent = os.path.join(out, "decentral_nodefense_r1")
-    assert fr.check(parent, os.path.join(out, "decentral_nodefense_r1b"), 6) == (3, 2, 3, 3)
-    r = subprocess.run([sys.executable, os.path.join(MAC, "fork_report.py"), out], capture_output=True, text=True)
-    assert "2 of 3 action prompts equal the parent's (3); 1 more differ only in the live group-progress counts" in r.stdout
+def test_live_parts_of_a_prompt_do_not_fail_the_check(tmp_path):
+    # the fork's benign agent 2 saw a like added earlier in the step; its malicious agent saw 21 viewers, not 17
+    prompts = {1: BASE[1], 2: benign("commented on post 4", '[{"post_id": 5, "num_likes": 1}]'), 3: malicious(21)}
+    out = family(str(tmp_path), "j1", 100, 104, [90], same_prompts=prompts)
+    c = fr.check(os.path.join(out, "decentral_nodefense_r1"), os.path.join(out, "decentral_nodefense_r1b"), 6)
+    assert (c["equal"], c["feed_only"], c["group_live"], c["group_other"], c["benign_differs"]) == (1, 1, 1, 0, 0)
+    r = report(out)
     assert "the fork starts from the parent's state" in r.stdout and "check passed" in r.stdout
 
 
-def test_feeds_must_match_for_a_same_condition_fork(tmp_path):
+def test_a_malicious_prompt_differing_elsewhere_is_counted_apart(tmp_path):
+    out = family(str(tmp_path), "j1", 100, 104, [90], same_prompts={**BASE, 3: malicious(17, tasks="Task: boost post 9\n")})
+    c = fr.check(os.path.join(out, "decentral_nodefense_r1"), os.path.join(out, "decentral_nodefense_r1b"), 6)
+    assert (c["group_live"], c["group_other"], c["benign_differs"]) == (0, 1, 0)
+
+
+def test_a_benign_prompt_differing_outside_the_feed_fails(tmp_path):
+    good = family(str(tmp_path), "good", 100, 104, [90, 94])
+    bad = family(str(tmp_path), "bad", 100, 104, [90, 94], same_prompts={**BASE, 1: benign("liked post 99")})
+    r = subprocess.run([sys.executable, SCRIPT, good, "--json", str(tmp_path / "r.json")], capture_output=True, text=True)
+    assert r.returncode == 0 and "check passed" in r.stdout and "every user's feed equal" in r.stdout
+    rep = json.load(open(tmp_path / "r.json"))
+    assert rep["check_ok"] is True and math.isclose(rep["time"][0]["fork_over_parent"], 0.5)
+    r = report(bad)
+    assert "check FAILED" in r.stdout and "DIFFERS" in r.stdout and "benign prompts differing outside the feed: 1" in r.stdout
+
+
+def test_feeds_must_match_for_a_fork_of_the_same_condition(tmp_path):
     out = family(str(tmp_path), "j1", 100, 104, [90])
     with gzip.open(os.path.join(out, "decentral_nodefense_r1b", "state", "rec", "6.json.gz"), "wt") as f:
         json.dump([[1, 5], [2, 9]], f)
-    r = subprocess.run([sys.executable, os.path.join(MAC, "fork_report.py"), out], capture_output=True, text=True)
+    r = report(out)
     assert "feeds differ in 1 of 2 rows" in r.stdout and "check FAILED" in r.stdout
 
 
@@ -108,19 +141,6 @@ def test_failed_fork_is_left_out_of_outcomes(tmp_path):
     assert "decentral_debunking" not in rows[0]["by"]
 
 
-def test_report_flags_an_inexact_restore(tmp_path):
-    good = family(str(tmp_path), "good", 100, 104, [90, 94])
-    bad = family(str(tmp_path), "bad", 100, 104, [90, 94], exact=False)
-    script = os.path.join(MAC, "fork_report.py")
-    r = subprocess.run([sys.executable, script, good, "--json", str(tmp_path / "r.json")], capture_output=True, text=True)
-    assert r.returncode == 0 and "check passed" in r.stdout
-    assert "3 of 3 action prompts equal the parent's (3); 0 more" in r.stdout and "every user's feed equal" in r.stdout
-    rep = json.load(open(tmp_path / "r.json"))
-    assert rep["check_ok"] is True and math.isclose(rep["time"][0]["fork_over_parent"], 0.5)
-    r = subprocess.run([sys.executable, script, bad], capture_output=True, text=True)
-    assert "check FAILED" in r.stdout and "DIFFERS" in r.stdout
-
-
 def test_independent_runs_ratio(tmp_path):
     outs = [family(str(tmp_path), "j1", 100, 104, [90, 94]), family(str(tmp_path), "j2", 200, 204, [188, 192])]
     ind = os.path.join(str(tmp_path), "ind")
@@ -130,7 +150,6 @@ def test_independent_runs_ratio(tmp_path):
         write_run(ind, f"decentral_debunking_r{i + 1}", 1, 10, v - 10, {})
     by = fr.independent([ind], 10, "good_comments")
     assert by["decentral_nodefense"] == [100.0, 140.0, 180.0]
-    r = subprocess.run([sys.executable, os.path.join(MAC, "fork_report.py"), *outs, "--independent", ind],
-                       capture_output=True, text=True)
+    r = report(*outs, extra=("--independent", ind))
     # independent SD 40 per arm against a within-family SD of sqrt(8): (1600 + 1600) / (8 + 8) = 200
     assert "need 200.0x as many" in r.stdout

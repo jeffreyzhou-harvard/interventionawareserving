@@ -512,6 +512,10 @@ All four runs ended with rc 0, and the forks waited for the snapshot and took th
   fresh processes, sent 210 identical prompts. So a parent's own continuation and a fork of it are not
   prompt-for-prompt the same from the first step, even on a deterministic server.
 - De-bunking changed 138 of the 210 first-step prompts and 137 of 5,000 feed rows.
+- With the real model a second first-step difference is expected: an agent's feed is read during the step and shows
+  the likes and comments added earlier in that step, and the server's replies are not deterministic. So
+  `fork_report.py` judges a restore on what does not move within a step: the feed each user is assigned, the
+  counts, and every benign agent's prompt outside the feed.
 - The stub is not a model: this run's outcomes and times say nothing about MAC.
 
 **Predicted from the unforked runs** (`fork_predict.py` on the fifteen 100-step B20 runs,

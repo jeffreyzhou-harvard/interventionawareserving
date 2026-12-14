@@ -4,11 +4,14 @@ job.sh runs this for a job with forks (RUN_SPEC items cond:rep@parent; OUT/forks
 A family is one parent run and its forks.
 
   check     At the first step after the fork, a fork of the parent's own condition must start from the parent's
-            state: the same feed for every user (state/rec/<step>.json.gz), the same counts, and the same action
-            prompts. One part of a prompt is allowed to differ: the group-progress line of a malicious agent
-            quotes live counts (unique benign viewers of the group's posts), which move within a step as other
-            agents refresh, so its value depends on when in the step the prompt was built. For a fork of another
-            condition the share of equal prompts is what its intervention left unchanged.
+            state. Three things are compared with the parent: every user's feed (state/rec/<step>.json.gz), the
+            counts at the start of the step, and each agent's action prompt. Two parts of a prompt are read
+            live during the step, so they can differ between two runs from one state and are judged apart:
+              - the feed: posts are shown with the likes and comments they have at that moment, including those
+                added earlier in the same step, and a non-deterministic server makes those differ;
+              - a malicious agent's group memory (viewer counts of the group's posts, its tasks).
+            The fork passes when feeds and counts are equal and every benign agent's prompt outside the feed is
+            the parent's. For a fork of another condition the equal share is what its intervention left unchanged.
   time      A fork's wall time against its parent's whole run and against the parent's steps after the fork.
   outcomes  MAC's cumulative counts (likes, reposts, good comments, bad comments) at the last step. Runs of one
             condition in one family share everything up to the fork, so their spread is the noise a paired
@@ -51,20 +54,29 @@ def read_forks(out):
         return [tuple(line.split()) for line in f if line.strip()]
 
 
-# MAC's malicious-agent prompt: "### Group-Level Memory\nThe progress of your group is as follows: <live counts>\n\n### Environment"
-LIVE = re.compile(r"(The progress of your group is as follows:).*?(\n\n### )", re.S)
+# Parts of MAC's action prompt that are read live during a step.
+FEED = re.compile(r"(you see some posts ).*?(\npick one)", re.S)                                # the feed
+LIVE = re.compile(r"(The progress of your group is as follows:).*?(\n\n### )", re.S)           # group viewer counts
+GROUP = "### Group-Level Memory"                                                                # malicious agents only
 
 
-def digest(messages, mask):
-    if mask:
-        messages = [{**m, "content": LIVE.sub(r"\1 <live counts>\2", m["content"])} if isinstance(m.get("content"), str) else m
-                    for m in messages]
+def _sha(messages):
     return hashlib.sha1(json.dumps(messages, sort_keys=True).encode()).hexdigest()
 
 
+def _sub(messages, pattern, repl):
+    return [{**m, "content": pattern.sub(repl, m["content"])} if isinstance(m.get("content"), str) else m for m in messages]
+
+
+def digests(messages):
+    """(whole prompt, prompt without the feed, the same without the live group counts, is a malicious-group prompt)."""
+    nofeed = _sub(messages, FEED, r"\1<feed>\2")
+    group = any(GROUP in m["content"] for m in messages if isinstance(m.get("content"), str))
+    return _sha(messages), _sha(nofeed), _sha(_sub(nofeed, LIVE, r"\1 <live counts>\2")), group
+
+
 def action_prompts(run_dir, step):
-    """{(agent, k-th action call of that agent in the step): (hash of the messages, hash with the live
-    group-progress counts masked)} for one step of one run."""
+    """{(agent, k-th action call of that agent in the step): digests(messages)} for one step of one run."""
     path = os.path.join(run_dir, "calls.jsonl.gz")
     opener = gzip.open if os.path.exists(path) else open
     path = path if os.path.exists(path) else path[:-3]
@@ -79,19 +91,34 @@ def action_prompts(run_dir, step):
             if d.get("step") != step or d.get("caller") != "perform_action_by_llm":
                 continue
             a = d.get("agent_id")
-            m = d.get("messages") or []
-            out[(a, seen[a])] = (digest(m, False), digest(m, True))
+            out[(a, seen[a])] = digests(d.get("messages") or [])
             seen[a] += 1
     return out
 
 
 def check(parent_dir, fork_dir, step):
-    """Prompts of the first step after the fork: (number the fork sent, number equal to the parent's, number equal
-    once the live group-progress counts are masked, number the parent sent)."""
+    """The fork's action prompts of its first step against the parent's, as counts:
+      sent / parent_sent   prompts each run sent
+      equal                the whole prompt is the parent's
+      feed_only            equal outside the feed
+      group_live           malicious-group prompts that differ outside the feed only in the live viewer counts
+      group_other          malicious-group prompts that differ elsewhere outside the feed (tasks, reflections)
+      benign_differs       benign prompts that differ outside the feed, or that the parent did not send: not allowed"""
     p, f = action_prompts(parent_dir, step), action_prompts(fork_dir, step)
-    same = sum(1 for k, v in f.items() if k in p and p[k][0] == v[0])
-    masked = sum(1 for k, v in f.items() if k in p and p[k][1] == v[1])
-    return len(f), same, masked, len(p)
+    c = dict(sent=len(f), parent_sent=len(p), equal=0, feed_only=0, group_live=0, group_other=0, benign_differs=0)
+    for k, (whole, nofeed, nolive, group) in f.items():
+        q = p.get(k)
+        if q is None:
+            c["benign_differs" if not group else "group_other"] += 1
+        elif q[0] == whole:
+            c["equal"] += 1
+        elif q[1] == nofeed:
+            c["feed_only"] += 1
+        elif group:
+            c["group_live" if q[2] == nolive else "group_other"] += 1
+        else:
+            c["benign_differs"] += 1
+    return c
 
 
 def feeds(run_dir, step):
@@ -222,21 +249,23 @@ def main():
                 ok = False
                 continue
             pd, fd, k = os.path.join(out, parent), os.path.join(out, fork), info["first"]
-            n, same, masked, n_parent = check(pd, fd, k)
+            c = check(pd, fd, k)
             exact = condition(fork) == condition(parent)
             fp, ff = feeds(pd, k), feeds(fd, k)
             feed_same = None if fp is None or ff is None else fp == ff
             counts_same = stat(f["parent"], k) == stat(info, k)
-            row = {"fork": fork, "parent": parent, "step": k, "sent": n, "equal": same, "equal_masked": masked,
-                   "parent_sent": n_parent, "same_condition": exact, "feeds_equal": feed_same, "counts_equal": counts_same}
+            row = {"fork": fork, "parent": parent, "step": k, **c, "same_condition": exact, "feeds_equal": feed_same,
+                   "counts_equal": counts_same}
             result["check"].append(row)
             feed_txt = "feeds not recorded" if feed_same is None else ("every user's feed equal" if feed_same else
                                                                       f"feeds differ in {sum(1 for x, y in zip(fp, ff) if x != y)} of {len(fp)} rows")
-            print(f"   {fork} <- {parent}, step {k}: {same} of {n} action prompts equal the parent's ({n_parent}); "
-                  f"{masked - same} more differ only in the live group-progress counts; {feed_txt}; "
-                  f"counts at the step's start {'equal' if counts_same else 'differ'}")
+            print(f"   {fork} <- {parent}, step {k}: {feed_txt}; counts at the step's start {'equal' if counts_same else 'differ'}")
+            print(f"      action prompts: {c['equal']} of {c['sent']} are the parent's ({c['parent_sent']}); {c['feed_only']} differ "
+                  f"only inside the feed; malicious-group prompts differing outside it: {c['group_live']} in the live viewer "
+                  f"counts, {c['group_other']} elsewhere; benign prompts differing outside the feed: {c['benign_differs']}")
             if exact:
-                good = bool(n) and masked == n == n_parent and feed_same is not False and counts_same
+                good = bool(c["sent"]) and c["sent"] == c["parent_sent"] and c["benign_differs"] == 0 \
+                    and feed_same is not False and counts_same
                 row["ok"] = good
                 ok = ok and good
                 verdict = "the fork starts from the parent's state" if good else "DIFFERS: the restore is not exact"

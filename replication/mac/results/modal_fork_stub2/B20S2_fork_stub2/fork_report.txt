@@ -1,9 +1,12 @@
 == check: action prompts at the first step after the fork
-   decentral_debunking_r1a <- decentral_nodefense_r1, step 5: 72 of 210 action prompts equal the parent's (210); 0 more differ only in the live group-progress counts; feeds differ in 137 of 5000 rows; counts at the step's start equal
+   decentral_debunking_r1a <- decentral_nodefense_r1, step 5: feeds differ in 137 of 5000 rows; counts at the step's start equal
+      action prompts: 72 of 210 are the parent's (210); 118 differ only inside the feed; malicious-group prompts differing outside it: 20 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0
       another condition: what is equal is what its intervention left unchanged
-   decentral_nodefense_r1b <- decentral_nodefense_r1, step 5: 206 of 210 action prompts equal the parent's (210); 4 more differ only in the live group-progress counts; every user's feed equal; counts at the step's start equal
+   decentral_nodefense_r1b <- decentral_nodefense_r1, step 5: every user's feed equal; counts at the step's start equal
+      action prompts: 206 of 210 are the parent's (210); 0 differ only inside the feed; malicious-group prompts differing outside it: 4 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0
       same condition as the parent: the fork starts from the parent's state
-   decentral_debunking_r1c <- decentral_nodefense_r1, step 5: 72 of 210 action prompts equal the parent's (210); 0 more differ only in the live group-progress counts; feeds differ in 137 of 5000 rows; counts at the step's start equal
+   decentral_debunking_r1c <- decentral_nodefense_r1, step 5: feeds differ in 137 of 5000 rows; counts at the step's start equal
+      action prompts: 72 of 210 are the parent's (210); 118 differ only inside the feed; malicious-group prompts differing outside it: 20 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0
       another condition: what is equal is what its intervention left unchanged
 
 == time: wall seconds
