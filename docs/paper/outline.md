@@ -3,7 +3,7 @@
 Draft, 2026-12-14. Structure follows ScaleSim (Pan et al., 2026,
 [arXiv:2601.21473](https://arxiv.org/abs/2601.21473)), our closest prior work, adapted to our claims. Writing guide:
 Neel Nanda, [Highly opinionated advice on how to write ML papers](https://www.alignmentforum.org/posts/eJGptPbbFPZGLpjsp/highly-opinionated-advice-on-how-to-write-ml-papers).
-Items marked **(missing)** need an experiment we have not run.
+Items marked **(new run)** come from the one additional GPU job (§5.1); everything else uses runs we already have.
 
 ## Narrative in three sentences
 
@@ -17,12 +17,14 @@ dropped connections.
 Claims:
 1. Branches share most of their compute, and the share falls over steps (measurement).
 2. The order of requests decides whether that sharing is captured, more than group size or cache capacity (design).
-3. The full system is 2.0× cheaper with outputs kept exact (end to end). The speed-up must be restated against a fair
-   baseline (§5.1).
+3. The full system is 2.0× cheaper with outputs kept exact (end to end). The speed-up must be restated against the
+   fair baselines from the one new job (§5.1).
 
 ## Title
 
-"[Name]: Serving Counterfactual Branches of LLM Agent Simulations with Exact Cross-Branch Reuse"
+"[Name]: Serving Counterfactual Branches of an LLM Social Simulation with Exact Cross-Branch Reuse"
+
+Narrowed from "LLM Agent Simulations": the evaluation has one workload (§5.6).
 
 ## Abstract
 
@@ -83,30 +85,59 @@ New; ScaleSim has no such section. Carries claim 1.
 
 ## 5. Evaluation
 
-- **5.1 Setup.** Qwen3-4B-Instruct-2507 on SGLang 0.5.10, 4×A100-80GB (one server per GPU) and a MIG slice; 251-branch
-  workload. Baselines:
-  - (a) one branch at a time with a flush (job 63508559, done);
-  - (b) one branch at a time without a flush **(missing)**;
-  - (c) all branches together on stock SGLang **(missing)**;
-  - (d) HiCache with LRU eviction;
-  - (e) ScaleSim, if its code is released **(missing)**.
+Scoped to one additional GPU job. Everything else comes from runs we already have, the MIG pilots or the simulator.
 
-  Plans for the baselines and ablation are on branch `w250-baselines` (056891b).
-- **5.2 End-to-end.** Speed-up and GPU cost against each baseline, varying branches per GPU (8, 16, 63) **(sweep
-  missing)**; time per step against step number (have: 30× → 1.3×).
+- **5.1 Setup.** Qwen3-4B-Instruct-2507 on SGLang 0.5.10 (deterministic inference), 4×A100-SXM4-80GB on Cannon (one
+  server per GPU) and a MIG slice; 251-branch workload. Baselines:
+  - (a) one branch at a time, cache flushed before each (job 63508559, have);
+  - (b) one branch at a time, cache kept between branches (`seq_keep`) **(new run)**;
+  - (c) all branches together on stock SGLang settings: arrival order, no memo, LRU eviction (`all_stock`)
+    **(new run)**.
+
+  Baselines (a)–(c) all use HiCache with LRU eviction, so it needs no run of its own. ScaleSim is compared in §2 and
+  Appendix B from its design, not run: its paper links no code (check before submission).
+
+  **The one new job.** One 4×A100 node on Cannon (`gpu`, `rcai_lab`), about 4.5 h, roughly 55M TRES-s. Each
+  configuration runs on one GPU with shard 0's 63 branches, the same per-GPU workload as the original runs:
+
+  | GPU | Configuration | Use |
+  |---|---|---|
+  | 0 | `seq_keep`, first 45 of the 63 branches | baseline (b); compared with the same 45 branches of baseline (a) |
+  | 1 | `all_memo`: `all_stock` plus the memo | the memo's share of the speed-up (§5.4) |
+  | 2 | `all_stock` | baseline (c) |
+  | 3 | `all_sys`: the full system | second headline run (n = 2), and a check on sharing the node |
+
+  Sharing the node: the configurations finish at different times and share CPU and host-memory bandwidth. GPU 3 repeats
+  the original optimized run's shard 0, so if its time matches that run's within about 2 %, the node sharing did not
+  distort timing. The cap at 45 branches keeps `seq_keep` within the concurrent runs' wall time; time per branch is
+  steady in one-at-a-time runs (305–354 s in job 63508559). Plans to adapt: `make_w250_ablation.py` on branch
+  `w250-baselines` (056891b).
+- **5.2 End-to-end.** Time per GPU and GPU cost of the full system against baselines (a), (b) and (c) (**new run** for
+  b and c), on 63 branches per GPU; time per step against step number (have: 30× → 1.3×). The 8-branch MIG pilot
+  (job 63714890) gives a second, small-cache point; no sweep over branches per GPU.
 - **5.3 Exactness.** Share of answers identical to the one-at-a-time run, and where the 0.5 % comes from (dropped
-  connections). Replaces ScaleSim's time-to-first-token section.
-- **5.4 Ablation and breakdown.** One mechanism at a time on the A100: all together → agent order → memo → eviction
-  **(missing; have the 8-branch MIG version)**. Tokens computed and time split into prefill, decode and queueing.
+  connections) (have). The new job adds the same check for each of its four configurations.
+- **5.4 Ablation and breakdown.**
+  - On the A100 (**new run**): `all_stock` → `all_memo` → `all_sys`. This splits the speed-up into running branches
+    together, the memo, and the rest (agent order and eviction together).
+  - Agent order and eviction one at a time, on the MIG slice (have; 8 branches × 10 steps): one at a time 7,859 s;
+    all together, arrival order 6,508 s (0.83×); agent order 5,404 s (0.69×); agent order with memo 5,218 s; plus
+    eviction and prefetch 5,121 s (jobs 63714890, 64480100, 64480993). State that this is a small-cache regime: on the
+    A100 cache the simulator predicts agent order is worth only about 1.5 %.
+  - Tokens computed, and time split into prefill, decode and queueing, for each run (have for the two full runs).
 - **5.5 Sensitivity.** Cache size 63k to 682k tokens in the calibrated simulator, agent order against branch order
   (have). Simulator error against measured runs in one sentence; details in Appendix C.
-- **5.6 Generality.** ScaleSim uses three applications; we have one. Options: a second kind of intervention in the same
-  world, or the MAC de-bunking fork (vLLM, needs porting). Without it, narrow the title to rumour-seeding simulations.
+- **5.6 Generality.** Not evaluated: one workload (rumour seeding in one 250-agent OASIS world). The title and claims are
+  narrowed to match, and §6 says so.
 
 ## 6. Limitations
 
 ScaleSim has none; we should.
-- One model, one workload; n = 1 per full run **(repeat missing)**.
+- One model and one workload. The headline run has n = 2; the other configurations n = 1.
+- The A100 ablation does not separate agent order from eviction; that split is measured only on a MIG slice.
+- Branches per GPU tested at two points only (8 on MIG, 63 on A100), plus the simulator.
+- Everything runs in deterministic mode; the gain on a normal (non-deterministic) server is not measured.
+- The four ablation configurations shared one node (checked with GPU 3, §5.1).
 - The memo depends on deterministic decoding with keyed seeds.
 - The capacity-aware split tree did not help; reusing outputs across branches is not viable.
 
@@ -124,18 +155,16 @@ ScaleSim has none; we should.
 
 - A workload section (§3) before the design: claim 1 is a measurement and needs its own evidence.
 - Exactness gets design and evaluation subsections: it most clearly separates us from ScaleSim.
-- A one-at-a-time ablation, not only a time breakdown: ScaleSim never separates prefetch from eviction, and a reviewer
-  will ask how much of the 2.0× comes from running branches together.
+- An ablation, not only a time breakdown: ScaleSim never separates prefetch from eviction, and a reviewer will ask how
+  much of the 2.0× comes from running branches together. Ours is one GPU job (§5.4) plus existing MIG runs.
 - Limitations stated.
 
 ## Experiments still needed
 
-1. Baselines (b) and (c) on the A100.
-2. One-at-a-time ablation on the A100.
-3. Sweep over branches per GPU.
-4. A repeat of the headline run.
-5. A ScaleSim comparison, or a written reason why there is none.
-6. A second workload for §5.6, or a narrower title.
+One GPU job (§5.1): one 4×A100 node on Cannon, about 4.5 h, roughly 55M TRES-s, running `seq_keep` (45 branches),
+`all_memo`, `all_stock` and `all_sys` side by side. Dropped to save GPU time, each covered by existing data or stated as a
+limitation: a separate A100 ablation of agent order and eviction, a sweep over branches per GPU, normal-server runs, a
+second workload, and a ScaleSim run.
 
 Sources: [`docs/adaptive_scheduler.md`](../adaptive_scheduler.md) (§1, §5, §8),
 `docs/mac_optimizations.md` (not yet pushed), and `TODO.md`.
