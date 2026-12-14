@@ -1,0 +1,304 @@
+"""Forked MAC runs against their parents: is the fork exact, what does it save, and how far apart do outcomes end?
+
+job.sh runs this for a job with forks (RUN_SPEC items cond:rep@parent; OUT/forks.txt lists "<fork> <parent>").
+A family is one parent run and its forks.
+
+  check     At the first step after the fork, a fork of the parent's own condition must start from the parent's
+            state: the same feed for every user (state/rec/<step>.json.gz), the same counts, and the same action
+            prompts. One part of a prompt is allowed to differ: the group-progress line of a malicious agent
+            quotes live counts (unique benign viewers of the group's posts), which move within a step as other
+            agents refresh, so its value depends on when in the step the prompt was built. For a fork of another
+            condition the share of equal prompts is what its intervention left unchanged.
+  time      A fork's wall time against its parent's whole run and against the parent's steps after the fork.
+  outcomes  MAC's cumulative counts (likes, reposts, good comments, bad comments) at the last step. Runs of one
+            condition in one family share everything up to the fork, so their spread is the noise a paired
+            comparison cannot remove; the difference between conditions within a family is the paired estimate of
+            the intervention's effect. --independent gives job directories of unforked runs to set that noise
+            against the spread between independent runs.
+
+Usage: python fork_report.py OUT [OUT ...] [--independent OUT ...] [--json FILE]
+"""
+import argparse
+import glob
+import gzip
+import hashlib
+import json
+import math
+import os
+import re
+from collections import defaultdict
+
+METRICS = ["likes", "reposts", "good_comments", "bad_comments"]   # columns of MAC's stats row
+
+
+def jsonl(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def condition(run):
+    return run.rsplit("_", 1)[0]
+
+
+def read_forks(out):
+    """[(fork run, parent run)] of one job directory."""
+    path = os.path.join(out, "forks.txt")
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return [tuple(line.split()) for line in f if line.strip()]
+
+
+# MAC's malicious-agent prompt: "### Group-Level Memory\nThe progress of your group is as follows: <live counts>\n\n### Environment"
+LIVE = re.compile(r"(The progress of your group is as follows:).*?(\n\n### )", re.S)
+
+
+def digest(messages, mask):
+    if mask:
+        messages = [{**m, "content": LIVE.sub(r"\1 <live counts>\2", m["content"])} if isinstance(m.get("content"), str) else m
+                    for m in messages]
+    return hashlib.sha1(json.dumps(messages, sort_keys=True).encode()).hexdigest()
+
+
+def action_prompts(run_dir, step):
+    """{(agent, k-th action call of that agent in the step): (hash of the messages, hash with the live
+    group-progress counts masked)} for one step of one run."""
+    path = os.path.join(run_dir, "calls.jsonl.gz")
+    opener = gzip.open if os.path.exists(path) else open
+    path = path if os.path.exists(path) else path[:-3]
+    out, seen = {}, defaultdict(int)
+    if not os.path.exists(path):
+        return out
+    with opener(path, "rt", encoding="utf-8") as f:
+        for line in f:
+            if f'"step": {step}' not in line:   # cheap filter before parsing a large record
+                continue
+            d = json.loads(line)
+            if d.get("step") != step or d.get("caller") != "perform_action_by_llm":
+                continue
+            a = d.get("agent_id")
+            m = d.get("messages") or []
+            out[(a, seen[a])] = (digest(m, False), digest(m, True))
+            seen[a] += 1
+    return out
+
+
+def check(parent_dir, fork_dir, step):
+    """Prompts of the first step after the fork: (number the fork sent, number equal to the parent's, number equal
+    once the live group-progress counts are masked, number the parent sent)."""
+    p, f = action_prompts(parent_dir, step), action_prompts(fork_dir, step)
+    same = sum(1 for k, v in f.items() if k in p and p[k][0] == v[0])
+    masked = sum(1 for k, v in f.items() if k in p and p[k][1] == v[1])
+    return len(f), same, masked, len(p)
+
+
+def feeds(run_dir, step):
+    """The rec table after the step's recommender update: sorted (user, post) rows, or None when not recorded."""
+    path = os.path.join(run_dir, "state", "rec", f"{step}.json.gz")
+    if not os.path.exists(path):
+        return None
+    with gzip.open(path, "rt") as f:
+        return sorted(map(tuple, json.load(f)))
+
+
+def run_info(run_dir):
+    steps = jsonl(os.path.join(run_dir, "steps.jsonl"))
+    done = (jsonl(os.path.join(run_dir, "done.json")) or [{}])[0]
+    rows = {s["step"]: s for s in steps}
+    return {"steps": rows, "rc": done.get("rc"), "first": min(rows) if rows else None, "last": max(rows) if rows else None,
+            "wall": (steps[-1]["t_end"] - steps[0]["t_start"]) if steps else None}
+
+
+def stat(info, step):
+    row = (info["steps"].get(step) or {}).get("stats_row")
+    return dict(zip(METRICS, row)) if row else None
+
+
+def pooled_sd(groups):
+    """Within-group SD pooled over groups of two or more values, and its degrees of freedom."""
+    ss = df = 0
+    for g in groups:
+        if len(g) > 1:
+            m = sum(g) / len(g)
+            ss += sum((x - m) ** 2 for x in g)
+            df += len(g) - 1
+    return (math.sqrt(ss / df), df) if df else (None, 0)
+
+
+def sd(xs):
+    if len(xs) < 2:
+        return None
+    m = sum(xs) / len(xs)
+    return math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1))
+
+
+def families(outs):
+    """{(job dir, parent run): {"parent": info, "forks": {fork run: info}}} for every fork of every job."""
+    fam = {}
+    for out in outs:
+        for fork, parent in read_forks(out):
+            key = (out, parent)
+            if key not in fam:
+                fam[key] = {"parent": run_info(os.path.join(out, parent)), "forks": {}}
+            fam[key]["forks"][fork] = run_info(os.path.join(out, fork))
+    return fam
+
+
+def outcomes(fam, metric):
+    """Per family: {condition: [value of metric at the family's last common step]}, the parent's condition first."""
+    rows = []
+    for (out, parent), f in fam.items():
+        members = {parent: f["parent"], **f["forks"]}
+        lasts = [i["last"] for i in members.values() if i["last"]]
+        if not lasts:
+            continue
+        last = min(lasts)
+        by = defaultdict(list)
+        for run, info in members.items():
+            s = stat(info, last)
+            if s is not None and info["rc"] in (0, None):
+                by[condition(run)].append(s[metric])
+        rows.append({"job": os.path.basename(out.rstrip("/")), "parent": parent, "step": last, "by": dict(by)})
+    return rows
+
+
+def paired(rows, base, other):
+    """Paired estimate of other - base over families: mean of the per-family differences of condition means, its
+    standard error from the pooled within-family SDs, and the per-family differences."""
+    diffs = [sum(r["by"][other]) / len(r["by"][other]) - sum(r["by"][base]) / len(r["by"][base])
+             for r in rows if r["by"].get(base) and r["by"].get(other)]
+    if not diffs:
+        return None
+    sb, dfb = pooled_sd([r["by"].get(base, []) for r in rows])
+    so, dfo = pooled_sd([r["by"].get(other, []) for r in rows])
+    se = None
+    if sb is not None and so is not None:
+        var = sum(sb ** 2 / len(r["by"][base]) + so ** 2 / len(r["by"][other])
+                  for r in rows if r["by"].get(base) and r["by"].get(other))
+        se = math.sqrt(var) / len(diffs)
+    return {"mean": sum(diffs) / len(diffs), "se": se, "per_family": diffs, "noise_sd": {base: sb, other: so},
+            "noise_df": {base: dfb, other: dfo}, "sd_between_families": sd(diffs)}
+
+
+def independent(outs, step, metric):
+    """{condition: [metric at step]} over unforked runs in job directories."""
+    by = defaultdict(list)
+    for out in outs:
+        forks = {f for f, _ in read_forks(out)}
+        for d in sorted(glob.glob(os.path.join(out, "*_r*"))):
+            run = os.path.basename(d)
+            if run in forks or not os.path.isdir(d):
+                continue
+            s = stat(run_info(d), step)
+            if s is not None:
+                by[condition(run)].append(s[metric])
+    return dict(by)
+
+
+def fmt(x, nd=1):
+    return "n/a" if x is None else f"{x:.{nd}f}"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("outs", nargs="+", help="job output directories with forks.txt")
+    ap.add_argument("--independent", nargs="*", default=[], help="job directories of unforked runs, for comparison")
+    ap.add_argument("--json")
+    a = ap.parse_args()
+    fam = families(a.outs)
+    result = {"check": [], "time": [], "outcomes": {}, "paired": {}}
+    if not fam:
+        print("no forks in", ", ".join(a.outs))
+        return
+
+    print("== check: action prompts at the first step after the fork")
+    ok = True
+    for (out, parent), f in fam.items():
+        for fork, info in f["forks"].items():
+            if info["first"] is None:
+                print(f"   {fork} <- {parent}: no steps recorded (the fork did not run)")
+                ok = False
+                continue
+            pd, fd, k = os.path.join(out, parent), os.path.join(out, fork), info["first"]
+            n, same, masked, n_parent = check(pd, fd, k)
+            exact = condition(fork) == condition(parent)
+            fp, ff = feeds(pd, k), feeds(fd, k)
+            feed_same = None if fp is None or ff is None else fp == ff
+            counts_same = stat(f["parent"], k) == stat(info, k)
+            row = {"fork": fork, "parent": parent, "step": k, "sent": n, "equal": same, "equal_masked": masked,
+                   "parent_sent": n_parent, "same_condition": exact, "feeds_equal": feed_same, "counts_equal": counts_same}
+            result["check"].append(row)
+            feed_txt = "feeds not recorded" if feed_same is None else ("every user's feed equal" if feed_same else
+                                                                      f"feeds differ in {sum(1 for x, y in zip(fp, ff) if x != y)} of {len(fp)} rows")
+            print(f"   {fork} <- {parent}, step {k}: {same} of {n} action prompts equal the parent's ({n_parent}); "
+                  f"{masked - same} more differ only in the live group-progress counts; {feed_txt}; "
+                  f"counts at the step's start {'equal' if counts_same else 'differ'}")
+            if exact:
+                good = bool(n) and masked == n == n_parent and feed_same is not False and counts_same
+                row["ok"] = good
+                ok = ok and good
+                verdict = "the fork starts from the parent's state" if good else "DIFFERS: the restore is not exact"
+                print(f"      same condition as the parent: {verdict}")
+            else:
+                print("      another condition: what is equal is what its intervention left unchanged")
+    result["check_ok"] = bool(ok)
+
+    print("\n== time: wall seconds")
+    for (out, parent), f in fam.items():
+        p = f["parent"]
+        for fork, info in f["forks"].items():
+            if not info["steps"] or not p["steps"]:
+                continue
+            after = sum(s["t_end"] - s["t_start"] for k, s in p["steps"].items() if k >= info["first"])
+            row = {"fork": fork, "parent": parent, "fork_wall": info["wall"], "parent_wall": p["wall"],
+                   "parent_wall_after_fork": after, "fork_over_parent": info["wall"] / p["wall"] if p["wall"] else None}
+            result["time"].append(row)
+            print(f"   {fork}: {info['wall']:.0f} s for steps {info['first']}-{info['last']}; parent {parent} "
+                  f"{p['wall']:.0f} s in all, {after:.0f} s for the same steps; fork / whole parent = {row['fork_over_parent']:.2f}")
+
+    print("\n== outcomes at the last step (cumulative counts; runs of one family share everything up to the fork)")
+    for metric in METRICS:
+        rows = outcomes(fam, metric)
+        if not rows:
+            continue
+        result["outcomes"][metric] = rows
+        print(f"   {metric}")
+        for r in rows:
+            cells = "; ".join(f"{c}: {' '.join(fmt(v, 0) for v in vs)}" for c, vs in r["by"].items())
+            print(f"      {r['job']} {r['parent']} (step {r['step']}): {cells}")
+        conds = list(dict.fromkeys(c for r in rows for c in r["by"]))
+        base = condition(rows[0]["parent"])
+        for c in conds:
+            s, df = pooled_sd([r["by"].get(c, []) for r in rows])
+            if s is not None:
+                print(f"      spread within a family, {c}: SD {s:.1f} ({df} df)")
+        for c in conds:
+            if c == base:
+                continue
+            p = paired(rows, base, c)
+            if p:
+                result["paired"].setdefault(metric, {})[c] = p
+                step = rows[0]["step"]
+                ind = independent(a.independent, step, metric) if a.independent else {}
+                line = (f"      {c} - {base}, paired: {p['mean']:+.1f} (SE {fmt(p['se'])}; per family "
+                        f"{' '.join(f'{d:+.0f}' for d in p['per_family'])})")
+                print(line)
+                sb, so = sd(ind.get(base, [])), sd(ind.get(c, []))
+                if sb is not None and so is not None and p["noise_sd"][base] and p["noise_sd"][c]:
+                    # runs per arm (independent) or families with one run per arm (forked) for the same standard error
+                    ratio = (sb ** 2 + so ** 2) / (p["noise_sd"][base] ** 2 + p["noise_sd"][c] ** 2)
+                    print(f"         independent runs at step {step}: SD {sb:.1f} ({base}, n={len(ind[base])}), {so:.1f} ({c}, "
+                          f"n={len(ind[c])}); for the same standard error, independent runs need {ratio:.1f}x as many "
+                          f"runs per arm as forked families")
+                    p["independent_sd"] = {base: sb, c: so}
+                    p["runs_ratio"] = ratio
+    print(f"\ncheck {'passed' if ok else 'FAILED'}")
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump(result, f, indent=1, default=str)
+
+
+if __name__ == "__main__":
+    main()

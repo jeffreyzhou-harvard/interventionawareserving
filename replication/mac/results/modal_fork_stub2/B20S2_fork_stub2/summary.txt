@@ -1,0 +1,72 @@
+job fork_stub2 steps=8 repeats=10 conc=2 runs=4
+
+== decentral_debunking_r1a: rc=0 wall=503s steps=4 calls=832 errors=0 logprobs=832
+  step wall s {'n': 4, 'mean': 112.666, 'p50': 113.415, 'p90': 116.443, 'p99': 116.754, 'max': 116.789}
+  phase share {'rec': 0.705, 'rec_dump': 0.0, 'pre': 0.001, 'act': 0.294, 'ref': 0.0, 'shared': 0.0, 'post': 0.0}  agents acting/step {'n': 4, 'mean': 207.5, 'p50': 208.0, 'p90': 210.7, 'p99': 210.97, 'max': 211.0}
+  perform_action_by_llm: n=830 prompt={'n': 830, 'mean': 2203.081, 'p50': 2164.5, 'p90': 2942.2, 'p99': 3325.68, 'max': 3669.0} out={'n': 830, 'mean': 17.766, 'p50': 15.0, 'p90': 25.0, 'p99': 25.0, 'max': 25.0}
+     cached=None latency={'n': 830, 'mean': 0.012, 'p50': 0.008, 'p90': 0.017, 'p99': 0.045, 'max': 0.381} client_wait={'n': 830, 'mean': 9.283, 'p50': 10.552, 'p90': 13.652, 'p99': 16.051, 'max': 16.724}
+     server queue=None prefill=None decode=None
+  running: n=2 prompt={'n': 2, 'mean': 155.0, 'p50': 155.0, 'p90': 155.0, 'p99': 155.0, 'max': 155.0} out={'n': 2, 'mean': 17.0, 'p50': 17.0, 'p90': 17.0, 'p99': 17.0, 'max': 17.0}
+     cached=None latency={'n': 2, 'mean': 0.01, 'p50': 0.01, 'p90': 0.011, 'p99': 0.011, 'max': 0.011} client_wait={'n': 2, 'mean': 0.002, 'p50': 0.002, 'p90': 0.003, 'p99': 0.003, 'max': 0.003}
+     server queue=None prefill=None decode=None
+  tokens {'prompt': 1828867, 'completion': 14780, 'cached': 0, 'cached_frac': None, 'calls_joined_to_server': 0}  finish {'stop': 832}
+  http attempts {1: 832}  preempted 0  thread busy 0.02  db at end {'bytes': 14680064, 'rows': {'user': 1000, 'sqlite_sequence': 5, 'post': 2130, 'follow': 99736, 'mute': 0, 'like': 584, 'dislike': 0, 'trace': 4213, 'rec': 5000, 'comment': 1439, 'comment_like': 0, 'comment_dislike': 0, 'product': 0}}
+  action prompt tokens by step {5: 2028.2, 6: 2130.3, 7: 2313.5, 8: 2343.2}
+  channel latency by kind {'create_comment': {'n': 254, 'mean': 0.159, 'p50': 0.101, 'p90': 0.102, 'p99': 0.103, 'max': 13.888}, 'create_post': {'n': 97, 'mean': 0.119, 'p50': 0.101, 'p90': 0.102, 'p99': 0.838, 'max': 1.108}, 'do_nothing': {'n': 73, 'mean': 0.101, 'p50': 0.101, 'p90': 0.102, 'p99': 0.102, 'max': 0.102}, 'like_post': {'n': 322, 'mean': 0.187, 'p50': 0.101, 'p90': 0.102, 'p99': 0.469, 'max': 13.986}, 'llm': {'n': 832, 'mean': 9.382, 'p50': 10.628, 'p90': 13.78, 'p99': 16.145, 'max': 16.823}, 'refresh': {'n': 830, 'mean': 5.505, 'p50': 4.89, 'p90': 12.329, 'p99': 14.794, 'max': 14.803}, 'repost': {'n': 84, 'mean': 0.101, 'p50': 0.101, 'p90': 0.102, 'p99': 0.102, 'max': 0.102}}
+  LLM delivery lag {'n': 832, 'mean': 0.109, 'p50': 0.103, 'p90': 0.188, 'p99': 0.382, 'max': 0.643}
+  MAC stats at last step {'likes': 150.0, 'reposts': 41.0, 'good_comments': 58.0, 'bad_comments': 73.0}
+
+== decentral_debunking_r1c: rc=0 wall=524s steps=4 calls=832 errors=0 logprobs=832
+  step wall s {'n': 4, 'mean': 118.717, 'p50': 118.181, 'p90': 128.667, 'p99': 131.724, 'max': 132.064}
+  phase share {'rec': 0.707, 'rec_dump': 0.0, 'pre': 0.001, 'act': 0.291, 'ref': 0.0, 'shared': 0.001, 'post': 0.0}  agents acting/step {'n': 4, 'mean': 207.5, 'p50': 208.0, 'p90': 210.7, 'p99': 210.97, 'max': 211.0}
+  perform_action_by_llm: n=830 prompt={'n': 830, 'mean': 2193.884, 'p50': 2185.5, 'p90': 2914.0, 'p99': 3274.71, 'max': 3757.0} out={'n': 830, 'mean': 17.624, 'p50': 15.0, 'p90': 25.0, 'p99': 25.0, 'max': 25.0}
+     cached=None latency={'n': 830, 'mean': 0.012, 'p50': 0.008, 'p90': 0.022, 'p99': 0.042, 'max': 0.339} client_wait={'n': 830, 'mean': 9.34, 'p50': 10.629, 'p90': 13.43, 'p99': 16.254, 'max': 16.958}
+     server queue=None prefill=None decode=None
+  running: n=2 prompt={'n': 2, 'mean': 155.0, 'p50': 155.0, 'p90': 155.0, 'p99': 155.0, 'max': 155.0} out={'n': 2, 'mean': 17.0, 'p50': 17.0, 'p90': 17.0, 'p99': 17.0, 'max': 17.0}
+     cached=None latency={'n': 2, 'mean': 0.01, 'p50': 0.01, 'p90': 0.011, 'p99': 0.011, 'max': 0.011} client_wait={'n': 2, 'mean': 0.035, 'p50': 0.035, 'p90': 0.059, 'p99': 0.065, 'max': 0.065}
+     server queue=None prefill=None decode=None
+  tokens {'prompt': 1821234, 'completion': 14662, 'cached': 0, 'cached_frac': None, 'calls_joined_to_server': 0}  finish {'stop': 832}
+  http attempts {1: 832}  preempted 0  thread busy 0.02  db at end {'bytes': 14626816, 'rows': {'user': 1000, 'sqlite_sequence': 5, 'post': 2119, 'follow': 99736, 'mute': 0, 'like': 561, 'dislike': 0, 'trace': 4213, 'rec': 5000, 'comment': 1447, 'comment_like': 0, 'comment_dislike': 0, 'product': 0}}
+  action prompt tokens by step {5: 2028.2, 6: 2130.3, 7: 2239.8, 8: 2382.2}
+  channel latency by kind {'create_comment': {'n': 262, 'mean': 0.111, 'p50': 0.101, 'p90': 0.102, 'p99': 0.219, 'max': 1.519}, 'create_post': {'n': 76, 'mean': 0.101, 'p50': 0.101, 'p90': 0.102, 'p99': 0.103, 'max': 0.103}, 'do_nothing': {'n': 99, 'mean': 0.277, 'p50': 0.101, 'p90': 0.102, 'p99': 6.002, 'max': 11.662}, 'like_post': {'n': 300, 'mean': 0.202, 'p50': 0.101, 'p90': 0.102, 'p99': 0.105, 'max': 16.38}, 'llm': {'n': 832, 'mean': 9.442, 'p50': 10.688, 'p90': 13.548, 'p99': 16.407, 'max': 17.155}, 'refresh': {'n': 830, 'mean': 6.165, 'p50': 5.286, 'p90': 12.376, 'p99': 15.524, 'max': 16.776}, 'repost': {'n': 93, 'mean': 0.101, 'p50': 0.101, 'p90': 0.102, 'p99': 0.103, 'max': 0.103}}
+  LLM delivery lag {'n': 832, 'mean': 0.113, 'p50': 0.09, 'p90': 0.183, 'p99': 0.467, 'max': 0.64}
+  MAC stats at last step {'likes': 138.0, 'reposts': 46.0, 'good_comments': 64.0, 'bad_comments': 65.0}
+
+== decentral_nodefense_r1: rc=0 wall=841s steps=8 calls=1699 errors=0 logprobs=1699
+  step wall s {'n': 8, 'mean': 99.11, 'p50': 91.756, 'p90': 121.017, 'p99': 123.722, 'max': 124.022}
+  phase share {'rec': 0.682, 'rec_dump': 0.0, 'pre': 0.002, 'act': 0.314, 'ref': 0.0, 'shared': 0.001, 'post': 0.001}  agents acting/step {'n': 8, 'mean': 211.875, 'p50': 209.5, 'p90': 223.6, 'p99': 231.16, 'max': 232.0}
+  perform_action_by_llm: n=1695 prompt={'n': 1695, 'mean': 1671.603, 'p50': 1585.0, 'p90': 2174.0, 'p99': 2755.42, 'max': 3191.0} out={'n': 1695, 'mean': 17.573, 'p50': 15.0, 'p90': 25.0, 'p99': 25.0, 'max': 25.0}
+     cached=None latency={'n': 1695, 'mean': 0.01, 'p50': 0.007, 'p90': 0.014, 'p99': 0.042, 'max': 0.352} client_wait={'n': 1695, 'mean': 9.53, 'p50': 10.291, 'p90': 15.632, 'p99': 18.882, 'max': 19.955}
+     server queue=None prefill=None decode=None
+  running: n=4 prompt={'n': 4, 'mean': 155.0, 'p50': 155.0, 'p90': 155.0, 'p99': 155.0, 'max': 155.0} out={'n': 4, 'mean': 17.0, 'p50': 17.0, 'p90': 17.0, 'p99': 17.0, 'max': 17.0}
+     cached=None latency={'n': 4, 'mean': 0.008, 'p50': 0.008, 'p90': 0.01, 'p99': 0.01, 'max': 0.01} client_wait={'n': 4, 'mean': 0.023, 'p50': 0.004, 'p90': 0.06, 'p99': 0.081, 'max': 0.083}
+     server queue=None prefill=None decode=None
+  tokens {'prompt': 2833987, 'completion': 29855, 'cached': 0, 'cached_frac': None, 'calls_joined_to_server': 0}  finish {'stop': 1699}
+  http attempts {1: 1699}  preempted 0  thread busy 0.02  db at end {'bytes': 12640256, 'rows': {'user': 1000, 'sqlite_sequence': 5, 'post': 2111, 'follow': 99736, 'mute': 0, 'like': 599, 'dislike': 0, 'trace': 3303, 'rec': 5000, 'comment': 515, 'comment_like': 0, 'comment_dislike': 0, 'product': 0}}
+  action prompt tokens by step {1: 1364.0, 2: 1461.3, 3: 1569.4, 4: 1620.7, 5: 1698.4, 6: 1769.3, 7: 1870.7, 8: 2055.7}
+  channel latency by kind {'create_comment': {'n': 515, 'mean': 0.144, 'p50': 0.101, 'p90': 0.102, 'p99': 0.103, 'max': 17.815}, 'create_post': {'n': 155, 'mean': 0.218, 'p50': 0.101, 'p90': 0.102, 'p99': 2.16, 'max': 13.628}, 'do_nothing': {'n': 183, 'mean': 0.2, 'p50': 0.101, 'p90': 0.102, 'p99': 0.903, 'max': 13.706}, 'like_post': {'n': 675, 'mean': 0.12, 'p50': 0.101, 'p90': 0.102, 'p99': 0.111, 'max': 6.643}, 'llm': {'n': 1699, 'mean': 9.62, 'p50': 10.364, 'p90': 15.725, 'p99': 19.009, 'max': 19.976}, 'refresh': {'n': 1695, 'mean': 4.431, 'p50': 3.037, 'p90': 11.264, 'p99': 17.003, 'max': 18.455}, 'repost': {'n': 167, 'mean': 0.101, 'p50': 0.101, 'p90': 0.102, 'p99': 0.103, 'max': 0.112}}
+  LLM delivery lag {'n': 1699, 'mean': 0.102, 'p50': 0.089, 'p90': 0.178, 'p99': 0.48, 'max': 0.699}
+  MAC stats at last step {'likes': 143.0, 'reposts': 47.0, 'good_comments': 60.0, 'bad_comments': 63.0}
+
+== decentral_nodefense_r1b: rc=0 wall=525s steps=4 calls=832 errors=0 logprobs=832
+  step wall s {'n': 4, 'mean': 117.186, 'p50': 118.971, 'p90': 130.488, 'p99': 132.79, 'max': 133.046}
+  phase share {'rec': 0.698, 'rec_dump': 0.0, 'pre': 0.001, 'act': 0.301, 'ref': 0.0, 'shared': 0.001, 'post': 0.0}  agents acting/step {'n': 4, 'mean': 207.5, 'p50': 208.0, 'p90': 210.7, 'p99': 210.97, 'max': 211.0}
+  perform_action_by_llm: n=830 prompt={'n': 830, 'mean': 1872.731, 'p50': 1797.5, 'p90': 2447.4, 'p99': 3025.71, 'max': 3106.0} out={'n': 830, 'mean': 17.236, 'p50': 15.0, 'p90': 25.0, 'p99': 25.0, 'max': 25.0}
+     cached=None latency={'n': 830, 'mean': 0.014, 'p50': 0.009, 'p90': 0.024, 'p99': 0.055, 'max': 0.411} client_wait={'n': 830, 'mean': 9.256, 'p50': 10.601, 'p90': 13.241, 'p99': 16.323, 'max': 17.041}
+     server queue=None prefill=None decode=None
+  running: n=2 prompt={'n': 2, 'mean': 155.0, 'p50': 155.0, 'p90': 155.0, 'p99': 155.0, 'max': 155.0} out={'n': 2, 'mean': 17.0, 'p50': 17.0, 'p90': 17.0, 'p99': 17.0, 'max': 17.0}
+     cached=None latency={'n': 2, 'mean': 0.007, 'p50': 0.007, 'p90': 0.007, 'p99': 0.007, 'max': 0.007} client_wait={'n': 2, 'mean': 0.053, 'p50': 0.053, 'p90': 0.092, 'p99': 0.101, 'max': 0.102}
+     server queue=None prefill=None decode=None
+  tokens {'prompt': 1554677, 'completion': 14340, 'cached': 0, 'cached_frac': None, 'calls_joined_to_server': 0}  finish {'stop': 832}
+  http attempts {1: 832}  preempted 0  thread busy 0.022  db at end {'bytes': 12660736, 'rows': {'user': 1000, 'sqlite_sequence': 5, 'post': 2108, 'follow': 99736, 'mute': 0, 'like': 594, 'dislike': 0, 'trace': 3311, 'rec': 5000, 'comment': 513, 'comment_like': 0, 'comment_dislike': 0, 'product': 0}}
+  action prompt tokens by step {5: 1698.4, 6: 1767.4, 7: 1917.9, 8: 2113.0}
+  channel latency by kind {'create_comment': {'n': 237, 'mean': 0.243, 'p50': 0.101, 'p90': 0.102, 'p99': 0.71, 'max': 16.7}, 'create_post': {'n': 70, 'mean': 0.113, 'p50': 0.101, 'p90': 0.102, 'p99': 0.438, 'max': 0.63}, 'do_nothing': {'n': 109, 'mean': 0.101, 'p50': 0.101, 'p90': 0.102, 'p99': 0.103, 'max': 0.103}, 'like_post': {'n': 330, 'mean': 0.156, 'p50': 0.101, 'p90': 0.102, 'p99': 0.565, 'max': 11.251}, 'llm': {'n': 832, 'mean': 9.369, 'p50': 10.675, 'p90': 13.379, 'p99': 16.514, 'max': 17.136}, 'refresh': {'n': 830, 'mean': 6.493, 'p50': 5.374, 'p90': 13.611, 'p99': 16.922, 'max': 17.305}, 'repost': {'n': 84, 'mean': 0.102, 'p50': 0.101, 'p90': 0.102, 'p99': 0.115, 'max': 0.173}}
+  LLM delivery lag {'n': 832, 'mean': 0.121, 'p50': 0.116, 'p90': 0.192, 'p99': 0.481, 'max': 0.676}
+  MAC stats at last step {'likes': 154.0, 'reposts': 42.0, 'good_comments': 64.0, 'bad_comments': 59.0}
+
+server {'running': {'n': 143, 'mean': 0.0, 'p50': 0.0, 'p90': 0.0, 'p99': 0.0, 'max': 0.0}, 'waiting': None, 'kv_usage': None, 'prefix_cache_hit_rate': None, 'prompt_tok_per_s': None, 'gen_tok_per_s': None, 'prefix_cache_note': 'vLLM V1 counts prefix-cache queries and hits in tokens of full blocks', 'preemptions': None, 'scrapes': 143}
+gpu {'by_gpu': {}, 'gpu_mem_by_pid_mib': {}}
+host {'load1': {'n': 96, 'mean': 0.0, 'p50': 0.0, 'p90': 0.0, 'p99': 0.0, 'max': 0.0}, 'mem_avail_gb': {'n': 96, 'mean': 389.432, 'p50': 389.481, 'p90': 391.546, 'p99': 396.367, 'max': 396.381}, 'by_run': {'decentral_debunking_r1a': {'max_rss_gb': 7.22, 'mean_cpu_pct': 729.4}, 'decentral_debunking_r1c': {'max_rss_gb': 7.73, 'mean_cpu_pct': 767.1}, 'decentral_nodefense_r1': {'max_rss_gb': 7.49, 'mean_cpu_pct': 866.3}, 'decentral_nodefense_r1b': {'max_rss_gb': 7.69, 'mean_cpu_pct': 737.1}}}
+server per-request records: 0
+by condition (last step, 90% t-interval as in MAC's figure script) {'decentral_debunking': {'likes': '144.0 [117.2, 170.8] n=2', 'reposts': '43.5 [32.3, 54.7] n=2', 'good_comments': '61.0 [47.6, 74.4] n=2', 'bad_comments': '69.0 [51.1, 86.9] n=2'}, 'decentral_nodefense': {'likes': '148.5 [123.9, 173.1] n=2', 'reposts': '44.5 [33.3, 55.7] n=2', 'good_comments': '62.0 [53.1, 70.9] n=2', 'bad_comments': '61.0 [52.1, 69.9] n=2'}}
+projection {'by_condition': {'decentral_debunking': {'fit_s': '116.2 + 0.00*step', 'reflection_step_extra_s': -7.4, 'per_run_h': 3.19}, 'decentral_nodefense': {'fit_s': '73.1 + 6.55*step', 'reflection_step_extra_s': -10.8, 'per_run_h': 11.16}}, 'conc': 2, 'total_h_if_perfectly_packed': 71.73, 'assumes': "per-call latency at CONC=2 equals the pilot's at CONC=2; step time keeps the pilot's linear trend past step 8 (flat median if the trend falls); shared reflection (every 20 steps) and de-bunking are not in the fit unless the pilot reached them"}

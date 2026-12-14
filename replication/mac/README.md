@@ -138,6 +138,9 @@ centralized (Fig. 2), de-bunking lowest, then ban, then pre-bunking, against no 
 | `flag_probe.py`, `flag_probe1_2026-12-01.txt` | paired probe: recorded prompts sent with and without the de-bunking flag to a server setup (`modal_mac.py --flag-probe`; tests in `tests/test_flag_probe.py`) |
 | `mac_s2.patch` | Michelle's setup S2 patch (2026-11-07), unchanged: the telemetry of `mac.patch` plus seeded draws, ordered apply, threads per port and fork save/restore, each off unless its variable is set. `MAC_PATCH=mac_s2.patch` in `job.sh` and `setup.sh`; setup `B20S2` in `modal_mac.py` |
 | `compare_2026-11-19.txt` | `compare_paper.py` on jobs 1-4 with the verdict and diagnostics (Fig. 2 against `decentral_nodefense`) |
+| `fork_predict.py`, `fork_predict_b20bc_2026-12-13.txt` | what forking de-bunking from a no-defense run would save in time and in runs, predicted from unforked runs' `steps.jsonl` |
+| `fork_report.py` | for a job with forks (`RUN_SPEC` items `cond:rep@parent`): each fork's first-step prompts against its parent's, wall times, outcomes and the paired estimate (tests in `tests/test_fork_report.py`) |
+| `cannon_fork.sh` | the fork test on Cannon: per family one no-defense run, a second no-defense continuation and two de-bunking continuations from its step-50 state |
 
 ## How we judge the replication (Michelle, 2026-11-05: fewer repeats, judged against the paper's own spread)
 
@@ -480,3 +483,58 @@ Stacked, rows 1, 2, 3 and 5 predict about 1.2x, unmeasured. The next step needs 
 step-25 level inside the paper's intervals; B40 does not (Fig. 5a no-defense good comments). `--max-num-seqs 48`
 shrinks vLLM's profiling peak and grows the KV pool to 369k tokens at the same `GPU_UTIL`, so B40/B40K need
 `VLLM_KV_BLOCKS=8934` to stay at B20's 285,888. Stage 2 (100 steps, B20/B20K/B40K) is planned, not run.
+
+## Forked arms: de-bunking from a no-defense run at step 50 (2026-12-13)
+
+Stage 1's setups were server tuning and each gained under 1.09x: the GPU is 93-97% busy at B20, throughput is flat
+past about 30 requests in flight, and at most 28% of prompt tokens repeat as a prefix. The saving left is between
+arms: `decentral_debunking` is `decentral_nodefense` until `perform_debunking` runs at step 50, so a de-bunking run
+can start from a no-defense run's state at that step. This is the rumour workload's idea (branches of one world
+share their past) applied to MAC.
+
+**What a fork is here.** `mac_s2.patch` saves a run's whole state at the end of a step (`MAC_FORK_SAVE`,
+`MAC_FORK_STEP`: DB, agent memories, recommender caches and pooler, RNG states) and restores it into a new process
+(`MAC_FORK_LOAD`), which applies its own condition's end-of-step intervention and runs on. `job.sh` now drives
+this: a `RUN_SPEC` item `cond:rep@parent` is a fork of the run `parent` listed before it. The parent saves at the
+end of step `FORK_STEP` (default `DEBUNK_STEP`) and runs to the end; the fork waits for the snapshot, holding one
+of the `CONC` slots, and gets its parent's `MAC_KEYED_RNG` seed, so both make the same draws. A family is a parent
+and its forks. `fork_report.py` runs at the end of the job.
+
+**Checked without a GPU** (Modal run `fork_stub2`, a CPU container: `job.sh` with `MAC_STUB=1`, which serves
+`stub_server.py --deterministic` in place of vLLM; 8 steps, one no-defense parent forked at step 4 into a second
+no-defense run and two de-bunking runs; [fork_report.txt](results/modal_fork_stub2/B20S2_fork_stub2/fork_report.txt)).
+All four runs ended with rc 0, and the forks waited for the snapshot and took their turns in the two slots.
+- The no-defense fork starts from its parent's state: every user's feed and the counts at step 5 are equal, and
+  206 of its 210 action prompts are the parent's.
+- The other 4 are malicious agents. Their prompt quotes the group's progress with a live count of benign viewers,
+  which moves within a step as other agents refresh (17 against 21 views of one post, 25 against 26), so it depends
+  on when in the step the prompt is built. `fork_report.py` counts these apart. The two de-bunking forks, both
+  fresh processes, sent 210 identical prompts. So a parent's own continuation and a fork of it are not
+  prompt-for-prompt the same from the first step, even on a deterministic server.
+- De-bunking changed 138 of the 210 first-step prompts and 137 of 5,000 feed rows.
+- The stub is not a model: this run's outcomes and times say nothing about MAC.
+
+**Predicted from the unforked runs** (`fork_predict.py` on the fifteen 100-step B20 runs,
+[fork_predict_b20bc_2026-12-13.txt](fork_predict_b20bc_2026-12-13.txt); no GPU):
+
+| Saving | Predicted | From |
+|---|---|---|
+| Time: a de-bunking fork skips steps 1-50 | 44% of that run; 1.14x on one run of each of the four arms | step times |
+| Runs: a family shares its first half, so less noise separates its arms | about 2 families against 12 independent runs per arm; 7x fewer run-hours (1.3-18x) | spread of 6 no-defense runs |
+
+- A no-defense run's good comments after step 50 predict what it adds in steps 51-100 (correlation +0.86): the
+  spread between runs is mostly set before the fork. The later part has SD 118 across runs; 68 is left after a
+  straight-line fit on the count after step 50 (90% interval 44-163 with 4 df). A forked pair shares the whole
+  state, so 68 is an upper estimate of the noise it keeps.
+- Sized for one task: resolving the measured difference between no defense and de-bunking in steps 51-100
+  (131 good comments, 7%) at 2 standard errors. Independent runs need 12 per arm when they compare the later part
+  and 47 when they compare final counts.
+- The paper's runs are independent. Forked runs are paired, so this is a result about the experiment's design and
+  is reported apart from the replication.
+
+**Not measured yet.** The noise a forked pair keeps with the real model (the server is not deterministic: of 78
+identical prompts 44 got the same reply), the wall time of a fork beside its parent, and whether forked runs stay
+inside the paper's intervals. `cannon_fork.sh` measures all three: two families, each a no-defense parent, a second
+no-defense continuation and two de-bunking continuations from the parent's step-50 state, about 8-9 A100-h.
+`SMOKE=1` first runs one 12-step family forked at step 6. The snapshots stay in the job's `forks/` (state and DB; with the
+large files, not in git).

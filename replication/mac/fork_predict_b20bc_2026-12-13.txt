@@ -1,0 +1,21 @@
+== 1. Time: share of a run's wall time up to step 50 (a fork skips it)
+   central_nodefense      n=3  0.45  (whole run 2.10 h)
+   decentral_debunking    n=3  0.44  (whole run 3.44 h)
+   decentral_nodefense    n=6  0.47  (whole run 3.01 h)
+   decentral_prebunking   n=3  0.45  (whole run 3.50 h)
+   one run of each arm: 12.0 h; with decentral_debunking forked: 10.5 h (1.14x)
+
+== 2. Spread of good_comments across 6 independent decentral_nodefense runs
+   after step 50: mean 1754, SD 144;  at the end: mean 3578, SD 253
+   added after step 50: mean 1824, SD 118; correlation with the count after step 50: +0.86
+   SD of that later part left after a straight-line fit on the count after step 50: 68 (90% interval 44-163, 4 df)
+
+== 3. Runs needed to resolve decentral_nodefense - decentral_debunking after step 50 at 2 standard errors
+   measured difference in the later part: 131 (7% of decentral_nodefense's; 6 and 3 runs)
+   independent runs, comparing final counts:       47.0 per arm,    303 run-hours
+   independent runs, comparing the later part:     12.2 per arm,     79 run-hours
+   forked families, noise SD   68 (estimate):   2.1 families,     11 run-hours: 28.5x fewer than final counts, 7.4x fewer than the later part
+   forked families, noise SD   44 (low     ):   0.9 families,      4 run-hours: 67.4x fewer than final counts, 17.6x fewer than the later part
+   forked families, noise SD  163 (high    ):  12.4 families,     61 run-hours: 4.9x fewer than final counts, 1.3x fewer than the later part
+   A family is one no-defense run plus one de-bunking fork. The noise SD is an upper estimate (see the top of
+   this file) from few runs; cannon_fork.sh measures it directly with two continuations per arm.

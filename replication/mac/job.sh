@@ -16,6 +16,17 @@
 #      CONDITIONS (default: all in make_configs.py), TAG (output name),
 #      RUN_SPEC (optional explicit run list, e.g. decentral_nodefense:r1,central_nodefense:r4;
 #      overrides REPEATS and CONDITIONS, so a full run can be split into batches with unique repeat ids).
+# Forks (2026-12-13; need MAC_PATCH=mac_s2.patch): a RUN_SPEC item cond:rep@parent is a fork of the run named
+#      parent (cond_rep, listed earlier in the same RUN_SPEC). The parent saves its whole state at the end of step
+#      FORK_STEP (default DEBUNK_STEP) to $OUT/forks/<parent>.snap and runs on; the fork waits for that file,
+#      restores it, applies its own condition's end-of-step intervention (de-bunking when its step is FORK_STEP)
+#      and runs steps FORK_STEP+1..STEPS. A fork holds one of the CONC slots while it waits. With MAC_KEYED_RNG a
+#      fork gets its parent's seed, so parent and forks make the same draws. Example, one no-defense run with a
+#      second no-defense continuation and two de-bunking continuations:
+#        RUN_SPEC=decentral_nodefense:r1,decentral_debunking:r1a@decentral_nodefense_r1,decentral_nodefense:r1b@decentral_nodefense_r1,decentral_debunking:r1c@decentral_nodefense_r1
+#      fork_report.py checks each fork against its parent and compares outcomes and wall time.
+#      MAC_STUB=1 serves stub_server.py (no model, no GPU; a reply depends only on its prompt) in place of vLLM,
+#      to test the scripts end to end.
 # Server setup (2026-11-22, the repost probe; defaults are jobs 1-4's setup):
 #      VLLM_GENCFG  vllm (default: no model defaults), auto (vLLM >= 0.8 default: Qwen2.5's repetition_penalty
 #                   1.05 applies even at temperature 0), none (flag left out: vLLM's own default, e.g. 0.7.3's None)
@@ -53,6 +64,7 @@ if [ -n "$RUN_SPEC" ]; then
   CONDITIONS=$(for x in ${RUN_SPEC//,/ }; do echo "${x%%:*}"; done | sort -u | paste -sd,)
 fi
 DEBUNK_STEP=${DEBUNK_STEP:-50}   # 50 as shipped; pilots shorter than 50 steps set it lower
+FORK_STEP=${FORK_STEP:-$DEBUNK_STEP}   # forks (RUN_SPEC items with @parent) start from the end of this step
 MAC_ROOT=${MAC_ROOT:-/n/netscratch/hoffman_lab/Lab/$USER/mac}   # setup.sh's venvs and weights
 # Devices: the first visible GPU serves vLLM; a second one, if present, takes the simulations.
 IFS=, read -ra DEVS <<< "${CUDA_VISIBLE_DEVICES:-}"
@@ -106,6 +118,11 @@ fi
 if [ "$MAC_PATCH" = mac.patch ] && [ -n "${MAC_KEYED_RNG:-}${MAC_ORDERED_APPLY:-}" ]; then
   say "MAC_KEYED_RNG and MAC_ORDERED_APPLY need MAC_PATCH=mac_s2.patch"; exit 1
 fi
+if [[ "$RUN_SPEC" == *@* ]]; then
+  [ "$MAC_PATCH" = mac_s2.patch ] || { say "forks (RUN_SPEC items with @parent) need MAC_PATCH=mac_s2.patch"; exit 1; }
+  [ "$FORK_STEP" -ge 1 ] && [ "$FORK_STEP" -lt "$STEPS" ] || { say "FORK_STEP=$FORK_STEP must be in 1..$((STEPS - 1))"; exit 1; }
+  [ -n "${MAC_KEYED_RNG:-}" ] || say "warning: forks without MAC_KEYED_RNG do not share their parent's draws after the fork"
+fi
 # Metadata for the run: versions, hardware, flags. Package lists and GPU details beside it.
 mkdir -p "$OUT/env"
 # uv-made venvs have no pip; uv pip freeze reads them directly.
@@ -124,8 +141,10 @@ meta = {"git_rev": "${GIT_REV:-unknown}", "slurm_job": "${SLURM_JOB_ID:-local}",
         "conditions": "$CONDITIONS".split(","), "run_spec": "$RUN_SPEC", "gpu_util": "$GPU_UTIL", "block_size": $BLOCK, "split_gpus": $SPLIT, "vllm_dev": "$VLLM_DEV", "run_dev": "$RUN_DEV", "mac_run_gpu": "${MAC_RUN_GPU:-1}", "debunk_step": $DEBUNK_STEP,
         "vllm_generation_config": "${VLLM_GENCFG:-vllm}", "vllm_prefix_flag": "${VLLM_PREFIX:-1}", "ports_per_run": ${PORTS_PER_RUN:-1}, "node": platform.node(),
         "kv_keep": "${MAC_KV_KEEP:-off}", "vllm_max_num_seqs": "${VLLM_MAX_SEQS:-default}", "vllm_kv_blocks": "${VLLM_KV_BLOCKS:-profiled}",
-        "kv_keep": "${MAC_KV_KEEP:-off}", "mac_patch_file": "$MAC_PATCH",
+        "mac_patch_file": "$MAC_PATCH",
         "keyed_rng": "${MAC_KEYED_RNG:-off}", "ordered_apply": "${MAC_ORDERED_APPLY:-off}",
+        "fork_step": $FORK_STEP if "@" in "$RUN_SPEC" else None, "stable_ids": "${MAC_STABLE_IDS:-off}",
+        "server": "stub_server.py (MAC_STUB=1: no model)" if "${MAC_STUB:-0}" == "1" else "vllm",
         "logprobs": "top-5 per generated token (calls.jsonl.gz)",
         "reasoning": "none: Qwen2.5-7B-Instruct has no reasoning channel; recorded as null per call",
         "ban_arm": "skipped (Michelle, 2026-11-04): needs the paid gpt-4o-mini detector",
@@ -166,15 +185,20 @@ VLLM_ARGS=(serve "$MODEL" --served-model-name "$SERVED" --port "$PORT"
 # MAC sends only temperature 0, so "vllm" (no model defaults) gives plain greedy decoding.
 # (--enable-prompt-tokens-details is dropped: the V1 engine in 0.8.5 never fills cached_tokens.)
 echo "vllm ${VLLM_ARGS[*]}" > "$OUT/env/vllm_cmd.txt"
-say "starting vLLM $("$VLLM_ENV/bin/python" -c 'import vllm; print(vllm.__version__)')"
+if [ "${MAC_STUB:-0}" = 1 ]; then say "starting stub_server.py in place of vLLM (MAC_STUB=1: no model, test only)"
+else say "starting vLLM $("$VLLM_ENV/bin/python" -c 'import vllm; print(vllm.__version__)')"; fi
 T_VLLM=$(date +%s.%N)
 # On a MIG slice (gpu_test) Slurm sets CUDA_VISIBLE_DEVICES to a MIG UUID, which vLLM 0.8.5
 # parses as an int and crashes (smoke job 57900775). The cgroup exposes only our slice, so index 0
 # is the same device. Full GPUs (the gpu partition) already get an index.
 VLLM_CVD=$VLLM_DEV
 [[ "$VLLM_DEV" == MIG-* ]] && VLLM_CVD=0
-CUDA_VISIBLE_DEVICES=$VLLM_CVD PYTHONPATH="$HERE/vllm_hooks${PYTHONPATH:+:$PYTHONPATH}" \
-  "$VLLM_ENV/bin/vllm" "${VLLM_ARGS[@]}" > "$OUT/vllm.log" 2>&1 &
+if [ "${MAC_STUB:-0}" = 1 ]; then
+  "$MAC_PY" "$HERE/stub_server.py" --port "$PORT" --deterministic > "$OUT/vllm.log" 2>&1 &
+else
+  CUDA_VISIBLE_DEVICES=$VLLM_CVD PYTHONPATH="$HERE/vllm_hooks${PYTHONPATH:+:$PYTHONPATH}" \
+    "$VLLM_ENV/bin/vllm" "${VLLM_ARGS[@]}" > "$OUT/vllm.log" 2>&1 &
+fi
 VLLM_PID=$!
 # kill -0 also succeeds on a zombie (vLLM is our child and is not reaped until the job ends), so check its state.
 vllm_alive() { local st; st=$(ps -o stat= -p "$VLLM_PID" 2>/dev/null) && [[ "$st" != Z* ]]; }
@@ -273,25 +297,55 @@ fi
   --conditions "$CONDITIONS" --debunk-step "$DEBUNK_STEP"
 
 # One line per run: condition and repeat. Conditions interleave so a cut-short job has all of them.
+# forks.txt: one line per fork, "<fork run> <parent run>" (run names are cond_rep); empty without forks.
 RUNS=$OUT/runs.txt; : > "$RUNS"
+FORKS=$OUT/forks.txt; : > "$FORKS"; mkdir -p "$OUT/forks"
 if [ -n "$RUN_SPEC" ]; then
-  for x in ${RUN_SPEC//,/ }; do echo "${x%%:*} ${x##*:}" >> "$RUNS"; done
+  for x in ${RUN_SPEC//,/ }; do
+    item=${x%%@*}; c=${item%%:*}; r=${item##*:}
+    if [[ "$x" == *@* ]]; then
+      parent=${x##*@}
+      grep -qx "${parent%_*} ${parent##*_}" "$RUNS" || { say "fork $x: parent $parent must be listed before it in RUN_SPEC"; exit 1; }
+      grep -q "^$parent " "$FORKS" && { say "fork $x: parent $parent is itself a fork (one level only)"; exit 1; }
+      echo "${c}_$r $parent" >> "$FORKS"
+    fi
+    echo "$c $r" >> "$RUNS"
+  done
 else
   for r in $(seq 1 "$REPEATS"); do
     for c in ${CONDITIONS//,/ }; do echo "$c r$r" >> "$RUNS"; done
   done
 fi
 say "$(wc -l < "$RUNS") runs, $CONC at a time"
-export OUT LOCAL HERE MAC_RUN_GPU RUN_DEV
+[ -s "$FORKS" ] && say "$(wc -l < "$FORKS") forks from the end of step $FORK_STEP: $(awk '{print $1 "<-" $2}' "$FORKS" | paste -sd' ')"
+export OUT LOCAL HERE MAC_RUN_GPU RUN_DEV FORK_STEP
 run() {
   local c=$1 r=$2 name="$1_$2"
   [ -f "$OUT/VLLM_DOWN" ] && { echo "[job] $name skipped: vLLM down"; return; }
+  # Forks: a parent saves its state at the end of step FORK_STEP; a fork waits for it (holding its slot) and gets
+  # the parent's seed. The snapshot is complete once its file exists (fork_state.save renames it into place last).
+  local parent seed_rep=$r fork_env=()
+  parent=$(awk -v n="$name" '$1 == n {print $2}' "$OUT/forks.txt")
+  if [ -n "$parent" ]; then
+    seed_rep=${parent##*_}
+    echo "$name wait $(date +%s.%N)" >> "$OUT/telemetry/run_events.txt"
+    while [ ! -f "$OUT/forks/$parent.snap" ]; do
+      if [ -f "$OUT/$parent/done.json" ] || [ -f "$OUT/VLLM_DOWN" ]; then
+        echo "[job] $name skipped: $parent ended without a snapshot at step $FORK_STEP"
+        echo "$name skipped_no_snapshot $(date +%s.%N)" >> "$OUT/telemetry/run_events.txt"; return
+      fi
+      sleep "${FORK_POLL_S:-10}"
+    done
+    fork_env=(MAC_FORK_LOAD="$OUT/forks/$parent.snap")
+  elif grep -q " $name\$" "$OUT/forks.txt"; then
+    fork_env=(MAC_FORK_SAVE="$OUT/forks/$name.snap" MAC_FORK_STEP="$FORK_STEP")
+  fi
   echo "$name start $(date +%s.%N)" >> "$OUT/telemetry/run_events.txt"
   # Allocator setting only (less fragmentation between twhin-bert batches); results unchanged.
   export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
   local dev=$RUN_DEV; [ "${MAC_RUN_GPU:-1}" = 0 ] && dev=
   # the run's own seed (see MAC_KEYED_RNG above); the variable stays unset when no seed was asked for
-  env ${MAC_KEYED_RNG:+MAC_KEYED_RNG="$MAC_KEYED_RNG-$r"} CUDA_VISIBLE_DEVICES="$dev" \
+  env ${MAC_KEYED_RNG:+MAC_KEYED_RNG="$MAC_KEYED_RNG-$seed_rep"} ${fork_env[@]+"${fork_env[@]}"} CUDA_VISIBLE_DEVICES="$dev" \
     "$HERE/run_one.sh" "$OUT/configs/$c.yaml" "$LOCAL/$name" > /dev/null 2>&1
   echo "$name end $(date +%s.%N)" >> "$OUT/telemetry/run_events.txt"
   rm -f "$LOCAL/$name"/{scripts,oasis,data}
@@ -306,6 +360,11 @@ if ! grep -qh '"rc": 0' "$OUT"/*_r*/done.json 2>/dev/null; then
   REPLAY_N=0
 fi
 rm -rf "$T/progress"   # finished runs are complete in $OUT/<run>/
+if [ -s "$FORKS" ]; then
+  "$MAC_PY" "$HERE/fork_report.py" "$OUT" --json "$OUT/fork_report.json" > "$OUT/fork_report.txt" 2>&1 \
+    || say "fork_report.py failed (see fork_report.txt)"
+  cat "$OUT/fork_report.txt"
+fi
 # Determinism probe: resend recorded prompts one at a time to the same server and compare the
 # replies (greedy decoding; differences come from batching, not sampling).
 [ "${REPLAY_N:-300}" -gt 0 ] && { "$MAC_PY" "$HERE/replay.py" "$OUT" "http://localhost:$PORT/v1" "$SERVED" --n "${REPLAY_N:-300}" \

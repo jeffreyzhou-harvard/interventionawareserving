@@ -24,6 +24,11 @@ twhin-bert (job 1's layout).
   --run-spec 'a:r1,b:r1|a:r2,b:r2' runs each |-separated group in its own container (job <run-id>g<k>)
   modal run --detach replication/mac/modal_mac.py --flag-probe sample.json.gz --setups A20,B20,C20
       # flag_probe.py's paired prompts (with and without the de-bunking flag) against each setup; no simulation
+  Forks (job.sh, RUN_SPEC items cond:rep@parent; setup B20S2): --conc 2 keeps two runs going while forks wait for
+  their parent's snapshot, e.g.
+      --setups B20S2 --steps 100 --conc 2 --run-spec 'decentral_nodefense:r1,decentral_debunking:r1a@decentral_nodefense_r1,decentral_nodefense:r1b@decentral_nodefense_r1,decentral_debunking:r1c@decentral_nodefense_r1'
+  --stub runs the same job on a CPU container against stub_server.py (no GPU, no model): a test of the scripts.
+  --env K=V,K2=V2 passes further job.sh settings (e.g. MAC_STABLE_IDS=1).
 
 Full outputs (calls.jsonl.gz etc.) stay on the iaserve-runs volume under mac/<run-id>/<setup>_<run-id>/;
 the small files (npy, steps, done, configs, env, meta, summary, vllm.log) are also written to
@@ -75,7 +80,8 @@ SETUPS = {
 # transformers per vLLM: 4.51.3 as in setup.sh for 0.8.5; 4.49.0 for 0.7.3 (current at its release).
 VLLM_TRANSFORMERS = {"0.8.5.post1": "4.51.3", "0.7.3": "4.49.0"}
 SMALL_SKIP = ("calls.jsonl.gz", "channel.jsonl.gz", "sim.db", "/state/", "/log/", "/vllm_req/", "/partial/",
-              "vllm_metrics.prom", "host.txt", "gpu_procs.csv", "stdout.log")   # stdout.log: ~200 MB per 25 steps
+              "vllm_metrics.prom", "host.txt", "gpu_procs.csv", "stdout.log",   # stdout.log: ~200 MB per 25 steps
+              "/forks/")                                                         # fork snapshots (state and DB)
 HEAD_ONLY = {"vllm.log": 400}   # start-up lines (version, args, generation config); the rest is access logs
 
 
@@ -146,7 +152,7 @@ SYNC_S = 600   # seconds between copies of the live output to the volume
 
 
 def _run_job(setup: str, run_spec: str, steps: int, conc: int, gpu_util: str, run_id: str, git_rev: str,
-             job_id: str = "") -> bytes:
+             job_id: str = "", extra: dict | None = None) -> bytes:
     """job.sh for one setup; output on the volume at mac/<run_id>/<setup>_<job_id or run_id>/."""
     job_id = job_id or run_id
     s = SETUPS[setup]
@@ -166,10 +172,14 @@ def _run_job(setup: str, run_spec: str, steps: int, conc: int, gpu_util: str, ru
         env["VLLM_MAX_SEQS"] = str(s["max_seqs"])
     if s.get("s2"):
         env.update(MAC_SRC=MAC_SRC_S2, MAC_PATCH="mac_s2.patch", MAC_KEYED_RNG="mac", MAC_ORDERED_APPLY="1")
-    n = len(subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).stdout.strip().splitlines())
-    env["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES") or ",".join(map(str, range(max(n, 1))))
-    if n < 2:
-        env["GPU_UTIL"] = gpu_util          # job.sh's split layout uses 0.9 on the vLLM GPU
+    env.update(extra or {})
+    if env.get("MAC_STUB") == "1":          # CPU container: no GPU to list, twhin-bert on the CPU
+        env.update(CUDA_VISIBLE_DEVICES="", MAC_RUN_GPU="0")
+    else:
+        n = len(subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).stdout.strip().splitlines())
+        env["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES") or ",".join(map(str, range(max(n, 1))))
+        if n < 2:
+            env["GPU_UTIL"] = gpu_util          # job.sh's split layout uses 0.9 on the vLLM GPU
     out = out_root / f"{setup}_{job_id}"
     dest = Path(RUNS_DIR) / "mac" / run_id
     dest.mkdir(parents=True, exist_ok=True)
@@ -228,6 +238,13 @@ def run_job_085(*a):
 
 @app.function(image=_image("0.7.3"), **FN)
 def run_job_073(*a):
+    return _run_job(*a)
+
+
+@app.function(image=_image("0.8.5.post1"), cpu=16.0, memory=48 * 1024, timeout=4 * 3600,
+              volumes={HF_DIR: hf_cache, RUNS_DIR: runs_vol})
+def stub_job(*a):
+    """job.sh on a CPU container with stub_server.py in place of vLLM (MAC_STUB=1): tests the scripts, not the model."""
     return _run_job(*a)
 
 
@@ -304,7 +321,8 @@ def _extract(blob: bytes, run_id: str) -> Path:
 
 @app.local_entrypoint()
 def main(setups: str = "A20,B20,C20,A1", run_spec: str = "decentral_nodefense:r1,decentral_nodefense:r2",
-         steps: int = 25, gpu_util: str = "0.6", run_id: str = "", fetch: str = "", flag_probe: str = ""):
+         steps: int = 25, gpu_util: str = "0.6", run_id: str = "", fetch: str = "", flag_probe: str = "",
+         conc: int = 0, fork_step: int = 0, stub: bool = False, env: str = ""):
     if fetch:
         print(f"fetched to {_extract(small_files.remote(fetch), fetch)}")
         return
@@ -324,8 +342,13 @@ def main(setups: str = "A20,B20,C20,A1", run_spec: str = "decentral_nodefense:r1
             except Exception as e:  # noqa: BLE001
                 print(f"{n}: failed: {e!r}")
         return
-    run_id = run_id or time.strftime("probe_%Y%m%d_%H%M%S")
+    run_id = run_id or time.strftime("stub_%Y%m%d_%H%M%S" if stub else "probe_%Y%m%d_%H%M%S")
     groups = run_spec.split("|")           # one container per group per setup (job id <run-id>g<k>)
+    extra = dict(kv.split("=", 1) for kv in env.split(",") if kv)   # --env K=V,K2=V2: more job.sh settings
+    if fork_step:
+        extra["FORK_STEP"] = str(fork_step)
+    if stub:
+        extra["MAC_STUB"] = "1"
     git_rev = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     git_rev += "-dirty" if subprocess.run(["git", "-C", str(HERE), "status", "--porcelain", "."],
                                           capture_output=True, text=True).stdout.strip() else ""
@@ -333,11 +356,12 @@ def main(setups: str = "A20,B20,C20,A1", run_spec: str = "decentral_nodefense:r1
     prefetch.remote()
     calls = {}
     for n in names:
-        fn = run_job_073 if SETUPS[n]["vllm"] == "0.7.3" else run_job_085
+        fn = stub_job if stub else run_job_073 if SETUPS[n]["vllm"] == "0.7.3" else run_job_085
         for k, g in enumerate(groups):
             job = run_id if len(groups) == 1 else f"{run_id}g{k}"
             key = n if len(groups) == 1 else f"{n} g{k}"
-            calls[key] = fn.spawn(n, g, steps, len(g.split(",")), gpu_util, run_id, git_rev, job)
+            # --conc: runs at once (default: all of the group); forks need fewer, so that they wait their turn
+            calls[key] = fn.spawn(n, g, steps, conc or len(g.split(",")), gpu_util, run_id, git_rev, job, extra)
             print(f"  {key}: {g} -> {calls[key].object_id}")
     for n, c in calls.items():
         try:

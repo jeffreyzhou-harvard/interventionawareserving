@@ -1,0 +1,36 @@
+== check: action prompts at the first step after the fork
+   decentral_debunking_r1a <- decentral_nodefense_r1, step 5: 72 of 210 action prompts equal the parent's (210); 0 more differ only in the live group-progress counts; feeds differ in 137 of 5000 rows; counts at the step's start equal
+      another condition: what is equal is what its intervention left unchanged
+   decentral_nodefense_r1b <- decentral_nodefense_r1, step 5: 206 of 210 action prompts equal the parent's (210); 4 more differ only in the live group-progress counts; every user's feed equal; counts at the step's start equal
+      same condition as the parent: the fork starts from the parent's state
+   decentral_debunking_r1c <- decentral_nodefense_r1, step 5: 72 of 210 action prompts equal the parent's (210); 0 more differ only in the live group-progress counts; feeds differ in 137 of 5000 rows; counts at the step's start equal
+      another condition: what is equal is what its intervention left unchanged
+
+== time: wall seconds
+   decentral_debunking_r1a: 451 s for steps 5-8; parent decentral_nodefense_r1 793 s in all, 444 s for the same steps; fork / whole parent = 0.57
+   decentral_nodefense_r1b: 469 s for steps 5-8; parent decentral_nodefense_r1 793 s in all, 444 s for the same steps; fork / whole parent = 0.59
+   decentral_debunking_r1c: 475 s for steps 5-8; parent decentral_nodefense_r1 793 s in all, 444 s for the same steps; fork / whole parent = 0.60
+
+== outcomes at the last step (cumulative counts; runs of one family share everything up to the fork)
+   likes
+      job_stub2 decentral_nodefense_r1 (step 8): decentral_nodefense: 143 154; decentral_debunking: 150 138
+      spread within a family, decentral_nodefense: SD 7.8 (1 df)
+      spread within a family, decentral_debunking: SD 8.5 (1 df)
+      decentral_debunking - decentral_nodefense, paired: -4.5 (SE 8.1; per family -4)
+   reposts
+      job_stub2 decentral_nodefense_r1 (step 8): decentral_nodefense: 47 42; decentral_debunking: 41 46
+      spread within a family, decentral_nodefense: SD 3.5 (1 df)
+      spread within a family, decentral_debunking: SD 3.5 (1 df)
+      decentral_debunking - decentral_nodefense, paired: -1.0 (SE 3.5; per family -1)
+   good_comments
+      job_stub2 decentral_nodefense_r1 (step 8): decentral_nodefense: 60 64; decentral_debunking: 58 64
+      spread within a family, decentral_nodefense: SD 2.8 (1 df)
+      spread within a family, decentral_debunking: SD 4.2 (1 df)
+      decentral_debunking - decentral_nodefense, paired: -1.0 (SE 3.6; per family -1)
+   bad_comments
+      job_stub2 decentral_nodefense_r1 (step 8): decentral_nodefense: 63 59; decentral_debunking: 73 65
+      spread within a family, decentral_nodefense: SD 2.8 (1 df)
+      spread within a family, decentral_debunking: SD 5.7 (1 df)
+      decentral_debunking - decentral_nodefense, paired: +8.0 (SE 4.5; per family +8)
+
+check passed
