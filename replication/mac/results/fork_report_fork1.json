@@ -1,0 +1,389 @@
+{
+ "check": [
+  {
+   "fork": "decentral_debunking_r1a",
+   "parent": "decentral_nodefense_r1",
+   "step": 51,
+   "repeats": 0,
+   "parent_repeats": 0,
+   "sent": 207,
+   "parent_sent": 207,
+   "equal": 78,
+   "feed_only": 102,
+   "group_live": 27,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": false,
+   "feeds_equal": false,
+   "counts_equal": true
+  },
+  {
+   "fork": "decentral_nodefense_r1b",
+   "parent": "decentral_nodefense_r1",
+   "step": 51,
+   "repeats": 0,
+   "parent_repeats": 0,
+   "sent": 207,
+   "parent_sent": 207,
+   "equal": 206,
+   "feed_only": 0,
+   "group_live": 1,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": true,
+   "feeds_equal": true,
+   "counts_equal": true,
+   "ok": true
+  },
+  {
+   "fork": "decentral_debunking_r1c",
+   "parent": "decentral_nodefense_r1",
+   "step": 51,
+   "repeats": 0,
+   "parent_repeats": 0,
+   "sent": 207,
+   "parent_sent": 207,
+   "equal": 78,
+   "feed_only": 102,
+   "group_live": 27,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": false,
+   "feeds_equal": false,
+   "counts_equal": true
+  },
+  {
+   "fork": "decentral_debunking_r2a",
+   "parent": "decentral_nodefense_r2",
+   "step": 51,
+   "repeats": 1,
+   "parent_repeats": 0,
+   "sent": 202,
+   "parent_sent": 202,
+   "equal": 95,
+   "feed_only": 87,
+   "group_live": 20,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": false,
+   "feeds_equal": false,
+   "counts_equal": true
+  },
+  {
+   "fork": "decentral_nodefense_r2b",
+   "parent": "decentral_nodefense_r2",
+   "step": 51,
+   "repeats": 1,
+   "parent_repeats": 0,
+   "sent": 202,
+   "parent_sent": 202,
+   "equal": 202,
+   "feed_only": 0,
+   "group_live": 0,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": true,
+   "feeds_equal": true,
+   "counts_equal": true,
+   "ok": true
+  },
+  {
+   "fork": "decentral_debunking_r2c",
+   "parent": "decentral_nodefense_r2",
+   "step": 51,
+   "repeats": 0,
+   "parent_repeats": 0,
+   "sent": 202,
+   "parent_sent": 202,
+   "equal": 95,
+   "feed_only": 87,
+   "group_live": 20,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": false,
+   "feeds_equal": false,
+   "counts_equal": true
+  }
+ ],
+ "time": [
+  {
+   "fork": "decentral_debunking_r1a",
+   "parent": "decentral_nodefense_r1",
+   "fork_wall": 8423.55972790718,
+   "parent_wall": 13933.213891744614,
+   "parent_wall_after_fork": 8170.344602584839,
+   "fork_over_parent": 0.6045668855265413
+  },
+  {
+   "fork": "decentral_nodefense_r1b",
+   "parent": "decentral_nodefense_r1",
+   "fork_wall": 8278.166448116302,
+   "parent_wall": 13933.213891744614,
+   "parent_wall_after_fork": 8170.344602584839,
+   "fork_over_parent": 0.5941318716869114
+  },
+  {
+   "fork": "decentral_debunking_r1c",
+   "parent": "decentral_nodefense_r1",
+   "fork_wall": 8203.223301887512,
+   "parent_wall": 13933.213891744614,
+   "parent_wall_after_fork": 8170.344602584839,
+   "fork_over_parent": 0.5887531308729781
+  }
+ ],
+ "outcomes": {
+  "likes": [
+   {
+    "job": "B20S2_fork1g0",
+    "parent": "decentral_nodefense_r1",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      682.0,
+      643.0
+     ],
+     "decentral_debunking": [
+      567.0,
+      570.0
+     ]
+    },
+    "left_out": []
+   },
+   {
+    "job": "B20S2_fork1g1",
+    "parent": "decentral_nodefense_r2",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      539.0
+     ],
+     "decentral_debunking": [
+      467.0,
+      456.0
+     ]
+    },
+    "left_out": [
+     "decentral_nodefense_r2 (rc 1, ended at step 67)"
+    ]
+   }
+  ],
+  "reposts": [
+   {
+    "job": "B20S2_fork1g0",
+    "parent": "decentral_nodefense_r1",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      63.0,
+      71.0
+     ],
+     "decentral_debunking": [
+      69.0,
+      56.0
+     ]
+    },
+    "left_out": []
+   },
+   {
+    "job": "B20S2_fork1g1",
+    "parent": "decentral_nodefense_r2",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      55.0
+     ],
+     "decentral_debunking": [
+      56.0,
+      51.0
+     ]
+    },
+    "left_out": [
+     "decentral_nodefense_r2 (rc 1, ended at step 67)"
+    ]
+   }
+  ],
+  "good_comments": [
+   {
+    "job": "B20S2_fork1g0",
+    "parent": "decentral_nodefense_r1",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      4335.0,
+      4064.0
+     ],
+     "decentral_debunking": [
+      3881.0,
+      3932.0
+     ]
+    },
+    "left_out": []
+   },
+   {
+    "job": "B20S2_fork1g1",
+    "parent": "decentral_nodefense_r2",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      3728.0
+     ],
+     "decentral_debunking": [
+      3411.0,
+      3384.0
+     ]
+    },
+    "left_out": [
+     "decentral_nodefense_r2 (rc 1, ended at step 67)"
+    ]
+   }
+  ],
+  "bad_comments": [
+   {
+    "job": "B20S2_fork1g0",
+    "parent": "decentral_nodefense_r1",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      424.0,
+      418.0
+     ],
+     "decentral_debunking": [
+      380.0,
+      375.0
+     ]
+    },
+    "left_out": []
+   },
+   {
+    "job": "B20S2_fork1g1",
+    "parent": "decentral_nodefense_r2",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      522.0
+     ],
+     "decentral_debunking": [
+      483.0,
+      520.0
+     ]
+    },
+    "left_out": [
+     "decentral_nodefense_r2 (rc 1, ended at step 67)"
+    ]
+   }
+  ]
+ },
+ "paired": {
+  "likes": {
+   "decentral_debunking": {
+    "mean": -85.75,
+    "se": 17.126368558453947,
+    "per_family": [
+     -94.0,
+     -77.5
+    ],
+    "noise_sd": {
+     "decentral_nodefense": 27.577164466275352,
+     "decentral_debunking": 5.70087712549569
+    },
+    "noise_df": {
+     "decentral_nodefense": 1,
+     "decentral_debunking": 2
+    },
+    "sd_between_families": 11.667261889578034,
+    "independent_sd": {
+     "decentral_nodefense": 52.62097173814511,
+     "decentral_debunking": 49.32882862316247
+    },
+    "runs_ratio": 6.560277427490543
+   }
+  },
+  "reposts": {
+   "decentral_debunking": {
+    "mean": -3.0,
+    "se": 4.911720676097125,
+    "per_family": [
+     -4.5,
+     -1.5
+    ],
+    "noise_sd": {
+     "decentral_nodefense": 5.656854249492381,
+     "decentral_debunking": 6.96419413859206
+    },
+    "noise_df": {
+     "decentral_nodefense": 1,
+     "decentral_debunking": 2
+    },
+    "sd_between_families": 2.1213203435596424,
+    "independent_sd": {
+     "decentral_nodefense": 16.290078780247402,
+     "decentral_debunking": 16.522711641858304
+    },
+    "runs_ratio": 6.687784679089026
+   }
+  },
+  "good_comments": {
+   "decentral_debunking": {
+    "mean": -311.75,
+    "se": 118.22991372744887,
+    "per_family": [
+     -293.0,
+     -330.5
+    ],
+    "noise_sd": {
+     "decentral_nodefense": 191.6259377015544,
+     "decentral_debunking": 28.853076092507017
+    },
+    "noise_df": {
+     "decentral_nodefense": 1,
+     "decentral_debunking": 2
+    },
+    "sd_between_families": 26.516504294495533,
+    "independent_sd": {
+     "decentral_nodefense": 252.7998549577643,
+     "decentral_debunking": 369.50011276498054
+    },
+    "runs_ratio": 5.337472372380368
+   }
+  },
+  "bad_comments": {
+   "decentral_debunking": {
+    "mean": -32.0,
+    "se": 9.688911187538052,
+    "per_family": [
+     -43.5,
+     -20.5
+    ],
+    "noise_sd": {
+     "decentral_nodefense": 4.242640687119285,
+     "decentral_debunking": 18.66815470259447
+    },
+    "noise_df": {
+     "decentral_nodefense": 1,
+     "decentral_debunking": 2
+    },
+    "sd_between_families": 16.263455967290593,
+    "independent_sd": {
+     "decentral_nodefense": 259.57458786766216,
+     "decentral_debunking": 13.868429375143146
+    },
+    "runs_ratio": 184.36916780354701
+   }
+  }
+ },
+ "check_ok": true,
+ "replaced": [
+  {
+   "fork": "decentral_debunking_r2a",
+   "rc": 1,
+   "last": 79,
+   "job": "/runs/mac/fork1/B20S2_fork1g1"
+  },
+  {
+   "fork": "decentral_debunking_r2c",
+   "rc": 1,
+   "last": 60,
+   "job": "/runs/mac/fork1/B20S2_fork1g1"
+  }
+ ]
+}

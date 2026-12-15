@@ -1,0 +1,18 @@
+== check: action prompts at the first step after the fork
+   decentral_debunking_r2a <- decentral_nodefense_r2, step 51: feeds not recorded; counts at the step's start differ
+      action prompts: 0 of 202 agents' are the parent's (0 agents); 0 differ only inside the feed; malicious-group prompts differing outside it: 0 in the live viewer counts, 20 elsewhere; benign prompts differing outside the feed: 182; repeat calls 1 (parent 0)
+      another condition: what is equal is what its intervention left unchanged
+
+== time: wall seconds
+
+== outcomes at the last step (cumulative counts; runs of one family share everything up to the fork)
+   likes
+      B20S2_fork1rg0 decentral_nodefense_r2 (step 100): decentral_debunking: 467
+   reposts
+      B20S2_fork1rg0 decentral_nodefense_r2 (step 100): decentral_debunking: 56
+   good_comments
+      B20S2_fork1rg0 decentral_nodefense_r2 (step 100): decentral_debunking: 3411
+   bad_comments
+      B20S2_fork1rg0 decentral_nodefense_r2 (step 100): decentral_debunking: 483
+
+check passed

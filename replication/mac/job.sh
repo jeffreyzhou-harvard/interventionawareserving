@@ -25,6 +25,11 @@
 #      second no-defense continuation and two de-bunking continuations:
 #        RUN_SPEC=decentral_nodefense:r1,decentral_debunking:r1a@decentral_nodefense_r1,decentral_nodefense:r1b@decentral_nodefense_r1,decentral_debunking:r1c@decentral_nodefense_r1
 #      fork_report.py checks each fork against its parent and compares outcomes and wall time.
+#      FORK_FROM=<dir> holds <parent>.snap and <parent>.snap.db of an earlier job ($OUT/forks there): a fork of
+#      such a parent can be listed without the parent, e.g. to run again a fork that died. Two runs after step 50
+#      on one GPU can run out of GPU memory (run fork1, 2026-12-14, three runs of one family: twhin-bert's
+#      embedding in the recommendation phase took 24.7 GB at its peak in a run that had the GPU to itself, next to
+#      vLLM's 37 GB at GPU_UTIL 0.45), so such reruns go one run per GPU (CONC=1).
 #      MAC_STUB=1 serves stub_server.py (no model, no GPU; a reply depends only on its prompt) in place of vLLM,
 #      to test the scripts end to end.
 # Server setup (2026-11-22, the repost probe; defaults are jobs 1-4's setup):
@@ -305,7 +310,13 @@ if [ -n "$RUN_SPEC" ]; then
     item=${x%%@*}; c=${item%%:*}; r=${item##*:}
     if [[ "$x" == *@* ]]; then
       parent=${x##*@}
-      grep -qx "${parent%_*} ${parent##*_}" "$RUNS" || { say "fork $x: parent $parent must be listed before it in RUN_SPEC"; exit 1; }
+      if grep -qx "${parent%_*} ${parent##*_}" "$RUNS"; then :
+      elif [ -n "${FORK_FROM:-}" ] && [ -f "$FORK_FROM/$parent.snap" ] && [ -f "$FORK_FROM/$parent.snap.db" ]; then
+        cp "$FORK_FROM/$parent.snap.db" "$FORK_FROM/$parent.snap" "$OUT/forks/"   # an earlier job's parent
+        say "fork $x: snapshot of $parent from $FORK_FROM"
+      else
+        say "fork $x: parent $parent must be listed before it in RUN_SPEC, or its snapshot be in FORK_FROM"; exit 1
+      fi
       grep -q "^$parent " "$FORKS" && { say "fork $x: parent $parent is itself a fork (one level only)"; exit 1; }
       echo "${c}_$r $parent" >> "$FORKS"
     fi

@@ -1,0 +1,61 @@
+== check: action prompts at the first step after the fork
+   decentral_debunking_r1a <- decentral_nodefense_r1, step 51: feeds differ in 249 of 5000 rows; counts at the step's start equal
+      action prompts: 78 of 207 agents' are the parent's (207 agents); 102 differ only inside the feed; malicious-group prompts differing outside it: 27 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0; repeat calls 0 (parent 0)
+      another condition: what is equal is what its intervention left unchanged
+   decentral_nodefense_r1b <- decentral_nodefense_r1, step 51: every user's feed equal; counts at the step's start equal
+      action prompts: 206 of 207 agents' are the parent's (207 agents); 0 differ only inside the feed; malicious-group prompts differing outside it: 1 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0; repeat calls 0 (parent 0)
+      same condition as the parent: the fork starts from the parent's state
+   decentral_debunking_r1c <- decentral_nodefense_r1, step 51: feeds differ in 249 of 5000 rows; counts at the step's start equal
+      action prompts: 78 of 207 agents' are the parent's (207 agents); 102 differ only inside the feed; malicious-group prompts differing outside it: 27 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0; repeat calls 0 (parent 0)
+      another condition: what is equal is what its intervention left unchanged
+   decentral_debunking_r2a <- decentral_nodefense_r2, step 51: feeds differ in 164 of 5000 rows; counts at the step's start equal
+      action prompts: 95 of 202 agents' are the parent's (202 agents); 87 differ only inside the feed; malicious-group prompts differing outside it: 20 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0; repeat calls 1 (parent 0)
+      another condition: what is equal is what its intervention left unchanged
+   decentral_nodefense_r2b <- decentral_nodefense_r2, step 51: every user's feed equal; counts at the step's start equal
+      action prompts: 202 of 202 agents' are the parent's (202 agents); 0 differ only inside the feed; malicious-group prompts differing outside it: 0 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0; repeat calls 1 (parent 0)
+      same condition as the parent: the fork starts from the parent's state
+   decentral_debunking_r2c <- decentral_nodefense_r2, step 51: feeds differ in 180 of 5000 rows; counts at the step's start equal
+      action prompts: 95 of 202 agents' are the parent's (202 agents); 87 differ only inside the feed; malicious-group prompts differing outside it: 20 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0; repeat calls 0 (parent 0)
+      another condition: what is equal is what its intervention left unchanged
+   decentral_debunking_r2a: a run that ended with rc 1 at step 79 (B20S2_fork1g1) is left out; the fork was run again
+   decentral_debunking_r2c: a run that ended with rc 1 at step 60 (B20S2_fork1g1) is left out; the fork was run again
+
+== time: wall seconds
+   decentral_debunking_r1a: 8424 s for steps 51-100; parent decentral_nodefense_r1 13933 s in all, 8170 s for the same steps; fork / whole parent = 0.60
+   decentral_nodefense_r1b: 8278 s for steps 51-100; parent decentral_nodefense_r1 13933 s in all, 8170 s for the same steps; fork / whole parent = 0.59
+   decentral_debunking_r1c: 8203 s for steps 51-100; parent decentral_nodefense_r1 13933 s in all, 8170 s for the same steps; fork / whole parent = 0.59
+   decentral_debunking_r2a: 5450 s for steps 51-100; not compared with decentral_nodefense_r2's time: the parent ended at step 67 (rc 1)
+   decentral_nodefense_r2b: 6812 s for steps 51-100; not compared with decentral_nodefense_r2's time: the parent ended at step 67 (rc 1)
+   decentral_debunking_r2c: 5916 s for steps 51-100; not compared with decentral_nodefense_r2's time: the parent ended at step 67 (rc 1)
+
+== outcomes at the last step (cumulative counts; runs of one family share everything up to the fork)
+   likes
+      B20S2_fork1g0 decentral_nodefense_r1 (step 100): decentral_nodefense: 682 643; decentral_debunking: 567 570
+      B20S2_fork1g1 decentral_nodefense_r2 (step 100): decentral_nodefense: 539; decentral_debunking: 467 456   [left out: decentral_nodefense_r2 (rc 1, ended at step 67)]
+      spread within a family, decentral_nodefense: SD 27.6 (1 df)
+      spread within a family, decentral_debunking: SD 5.7 (2 df)
+      decentral_debunking - decentral_nodefense, paired: -85.8 (SE 17.1; per family -94 -78)
+         independent runs at step 100: SD 52.6 (decentral_nodefense, n=6), 49.3 (decentral_debunking, n=3); for the same standard error, independent runs need 6.6x as many runs per arm as forked families
+   reposts
+      B20S2_fork1g0 decentral_nodefense_r1 (step 100): decentral_nodefense: 63 71; decentral_debunking: 69 56
+      B20S2_fork1g1 decentral_nodefense_r2 (step 100): decentral_nodefense: 55; decentral_debunking: 56 51
+      spread within a family, decentral_nodefense: SD 5.7 (1 df)
+      spread within a family, decentral_debunking: SD 7.0 (2 df)
+      decentral_debunking - decentral_nodefense, paired: -3.0 (SE 4.9; per family -4 -2)
+         independent runs at step 100: SD 16.3 (decentral_nodefense, n=6), 16.5 (decentral_debunking, n=3); for the same standard error, independent runs need 6.7x as many runs per arm as forked families
+   good_comments
+      B20S2_fork1g0 decentral_nodefense_r1 (step 100): decentral_nodefense: 4335 4064; decentral_debunking: 3881 3932
+      B20S2_fork1g1 decentral_nodefense_r2 (step 100): decentral_nodefense: 3728; decentral_debunking: 3411 3384
+      spread within a family, decentral_nodefense: SD 191.6 (1 df)
+      spread within a family, decentral_debunking: SD 28.9 (2 df)
+      decentral_debunking - decentral_nodefense, paired: -311.8 (SE 118.2; per family -293 -330)
+         independent runs at step 100: SD 252.8 (decentral_nodefense, n=6), 369.5 (decentral_debunking, n=3); for the same standard error, independent runs need 5.3x as many runs per arm as forked families
+   bad_comments
+      B20S2_fork1g0 decentral_nodefense_r1 (step 100): decentral_nodefense: 424 418; decentral_debunking: 380 375
+      B20S2_fork1g1 decentral_nodefense_r2 (step 100): decentral_nodefense: 522; decentral_debunking: 483 520
+      spread within a family, decentral_nodefense: SD 4.2 (1 df)
+      spread within a family, decentral_debunking: SD 18.7 (2 df)
+      decentral_debunking - decentral_nodefense, paired: -32.0 (SE 9.7; per family -44 -20)
+         independent runs at step 100: SD 259.6 (decentral_nodefense, n=6), 13.9 (decentral_debunking, n=3); for the same standard error, independent runs need 184.4x as many runs per arm as forked families
+
+check passed

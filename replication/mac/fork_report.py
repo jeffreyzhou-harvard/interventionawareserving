@@ -167,33 +167,53 @@ def sd(xs):
     return math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1))
 
 
+def ended_well(info):
+    return info["rc"] in (0, None)
+
+
 def families(outs):
-    """{(job dir, parent run): {"parent": info, "forks": {fork run: info}}} for every fork of every job."""
+    """{(parent's job dir, parent run): {"parent": info, "forks": {fork run: info}, "replaced": [...]}} for every
+    fork of every job. A fork run again in a later job (job.sh FORK_FROM) has its parent in another of the job
+    directories; of two runs of one fork, the one that ended with rc 0 is kept and the other is listed."""
     fam = {}
     for out in outs:
         for fork, parent in read_forks(out):
-            key = (out, parent)
+            home = next((o for o in [out] + [x for x in outs if x != out]
+                         if os.path.exists(os.path.join(o, parent, "steps.jsonl"))), out)
+            key = (home, parent)
             if key not in fam:
-                fam[key] = {"parent": run_info(os.path.join(out, parent)), "forks": {}}
-            fam[key]["forks"][fork] = run_info(os.path.join(out, fork))
+                fam[key] = {"parent": run_info(os.path.join(home, parent)), "forks": {}, "replaced": []}
+            info = run_info(os.path.join(out, fork))
+            info["job"] = out
+            old = fam[key]["forks"].get(fork)
+            if old is None or (not ended_well(old) and ended_well(info)):
+                if old is not None:
+                    fam[key]["replaced"].append((fork, old))
+                fam[key]["forks"][fork] = info
+            else:
+                fam[key]["replaced"].append((fork, info))
     return fam
 
 
 def outcomes(fam, metric):
-    """Per family: {condition: [value of metric at the family's last common step]}, the parent's condition first."""
+    """Per family: {condition: [value of metric at the last step common to the family's runs that ended with rc 0]},
+    the parent's condition first. A run that died is left out and named in `left_out`."""
     rows = []
     for (out, parent), f in fam.items():
         members = {parent: f["parent"], **f["forks"]}
-        lasts = [i["last"] for i in members.values() if i["last"]]
-        if not lasts:
+        good = {run: info for run, info in members.items() if ended_well(info) and info["last"]}
+        if not good:
             continue
-        last = min(lasts)
-        by = defaultdict(list)
-        for run, info in members.items():
+        last = min(i["last"] for i in good.values())
+        by = {condition(parent): []}
+        for run, info in good.items():
             s = stat(info, last)
-            if s is not None and info["rc"] in (0, None):
-                by[condition(run)].append(s[metric])
-        rows.append({"job": os.path.basename(out.rstrip("/")), "parent": parent, "step": last, "by": dict(by)})
+            if s is not None:
+                by.setdefault(condition(run), []).append(s[metric])
+        rows.append({"job": os.path.basename(out.rstrip("/")), "parent": parent, "step": last,
+                     "by": {c: v for c, v in by.items() if v},
+                     "left_out": [f"{run} (rc {members[run]['rc']}, ended at step {members[run]['last']})"
+                                  for run in members if run not in good]})
     return rows
 
 
@@ -254,7 +274,17 @@ def main():
                 print(f"   {fork} <- {parent}: no steps recorded (the fork did not run)")
                 ok = False
                 continue
-            pd, fd, k = os.path.join(out, parent), os.path.join(out, fork), info["first"]
+            pd, fd, k = os.path.join(out, parent), os.path.join(info.get("job", out), fork), info["first"]
+            if not all(os.path.exists(os.path.join(d, "calls.jsonl.gz")) or os.path.exists(os.path.join(d, "calls.jsonl"))
+                       for d in (pd, fd)):
+                # a job folder fetched without its per-call records (modal_mac.py --fetch): the check was made in the job
+                same = stat(f["parent"], k) == stat(info, k)
+                print(f"   {fork} <- {parent}, step {k}: prompts are not in these folders (see the job's own "
+                      f"fork_report.txt); counts at the step's start {'equal' if same else 'differ'}")
+                result["check"].append({"fork": fork, "parent": parent, "step": k, "prompts_recorded": False, "counts_equal": same})
+                if condition(fork) == condition(parent) and not same:
+                    ok = False
+                continue
             c = check(pd, fd, k)
             exact = condition(fork) == condition(parent)
             fp, ff = feeds(pd, k), feeds(fd, k)
@@ -281,11 +311,24 @@ def main():
                 print("      another condition: what is equal is what its intervention left unchanged")
     result["check_ok"] = bool(ok)
 
+    for (out, parent), f in fam.items():
+        for fork, old in f["replaced"]:
+            print(f"   {fork}: a run that ended with rc {old['rc']} at step {old['last']} "
+                  f"({os.path.basename(old['job'].rstrip('/'))}) is left out; the fork was run again")
+            result.setdefault("replaced", []).append({"fork": fork, "rc": old["rc"], "last": old["last"], "job": old["job"]})
+
     print("\n== time: wall seconds")
     for (out, parent), f in fam.items():
         p = f["parent"]
         for fork, info in f["forks"].items():
             if not info["steps"] or not p["steps"]:
+                continue
+            if not ended_well(p) or not ended_well(info) or p["last"] < info["last"] or info.get("job", out) != out:
+                why = (f"the parent ended at step {p['last']} (rc {p['rc']})" if not ended_well(p) or p["last"] < info["last"]
+                       else f"the fork ended at step {info['last']} (rc {info['rc']})" if not ended_well(info)
+                       else "the fork ran in another job, on its own GPU")
+                print(f"   {fork}: {info['wall']:.0f} s for steps {info['first']}-{info['last']}; not compared with "
+                      f"{parent}'s time: {why}")
                 continue
             after = sum(s["t_end"] - s["t_start"] for k, s in p["steps"].items() if k >= info["first"])
             row = {"fork": fork, "parent": parent, "fork_wall": info["wall"], "parent_wall": p["wall"],
@@ -303,7 +346,8 @@ def main():
         print(f"   {metric}")
         for r in rows:
             cells = "; ".join(f"{c}: {' '.join(fmt(v, 0) for v in vs)}" for c, vs in r["by"].items())
-            print(f"      {r['job']} {r['parent']} (step {r['step']}): {cells}")
+            print(f"      {r['job']} {r['parent']} (step {r['step']}): {cells}"
+                  + (f"   [left out: {'; '.join(r['left_out'])}]" if r["left_out"] and metric == METRICS[0] else ""))
         conds = list(dict.fromkeys(c for r in rows for c in r["by"]))
         base = condition(rows[0]["parent"])
         for c in conds:

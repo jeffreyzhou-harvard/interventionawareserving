@@ -1,0 +1,134 @@
+{
+ "check": [
+  {
+   "fork": "decentral_debunking_r2a",
+   "parent": "decentral_nodefense_r2",
+   "step": 51,
+   "repeats": 0,
+   "parent_repeats": 0,
+   "sent": 202,
+   "parent_sent": 202,
+   "equal": 95,
+   "feed_only": 87,
+   "group_live": 20,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": false,
+   "feeds_equal": false,
+   "counts_equal": true
+  },
+  {
+   "fork": "decentral_nodefense_r2b",
+   "parent": "decentral_nodefense_r2",
+   "step": 51,
+   "repeats": 1,
+   "parent_repeats": 0,
+   "sent": 202,
+   "parent_sent": 202,
+   "equal": 202,
+   "feed_only": 0,
+   "group_live": 0,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": true,
+   "feeds_equal": true,
+   "counts_equal": true,
+   "ok": true
+  },
+  {
+   "fork": "decentral_debunking_r2c",
+   "parent": "decentral_nodefense_r2",
+   "step": 51,
+   "repeats": 0,
+   "parent_repeats": 0,
+   "sent": 202,
+   "parent_sent": 202,
+   "equal": 95,
+   "feed_only": 87,
+   "group_live": 20,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": false,
+   "feeds_equal": false,
+   "counts_equal": true
+  }
+ ],
+ "time": [
+  {
+   "fork": "decentral_debunking_r2a",
+   "parent": "decentral_nodefense_r2",
+   "fork_wall": 4624.822414398193,
+   "parent_wall": 7213.581494092941,
+   "parent_wall_after_fork": 2525.7393896579742,
+   "fork_over_parent": 0.6411270764994293
+  },
+  {
+   "fork": "decentral_nodefense_r2b",
+   "parent": "decentral_nodefense_r2",
+   "fork_wall": 6811.629926681519,
+   "parent_wall": 7213.581494092941,
+   "parent_wall_after_fork": 2525.7393896579742,
+   "fork_over_parent": 0.9442785019146768
+  },
+  {
+   "fork": "decentral_debunking_r2c",
+   "parent": "decentral_nodefense_r2",
+   "fork_wall": 1662.6314821243286,
+   "parent_wall": 7213.581494092941,
+   "parent_wall_after_fork": 2525.7393896579742,
+   "fork_over_parent": 0.2304862686428128
+  }
+ ],
+ "outcomes": {
+  "likes": [
+   {
+    "job": "B20S2_fork1g1",
+    "parent": "decentral_nodefense_r2",
+    "step": 60,
+    "by": {
+     "decentral_nodefense": [
+      347.0
+     ]
+    }
+   }
+  ],
+  "reposts": [
+   {
+    "job": "B20S2_fork1g1",
+    "parent": "decentral_nodefense_r2",
+    "step": 60,
+    "by": {
+     "decentral_nodefense": [
+      29.0
+     ]
+    }
+   }
+  ],
+  "good_comments": [
+   {
+    "job": "B20S2_fork1g1",
+    "parent": "decentral_nodefense_r2",
+    "step": 60,
+    "by": {
+     "decentral_nodefense": [
+      2163.0
+     ]
+    }
+   }
+  ],
+  "bad_comments": [
+   {
+    "job": "B20S2_fork1g1",
+    "parent": "decentral_nodefense_r2",
+    "step": 60,
+    "by": {
+     "decentral_nodefense": [
+      381.0
+     ]
+    }
+   }
+  ]
+ },
+ "paired": {},
+ "check_ok": true
+}

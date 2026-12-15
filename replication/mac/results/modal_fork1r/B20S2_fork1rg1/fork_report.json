@@ -1,0 +1,74 @@
+{
+ "check": [
+  {
+   "fork": "decentral_debunking_r2c",
+   "parent": "decentral_nodefense_r2",
+   "step": 51,
+   "repeats": 0,
+   "parent_repeats": 0,
+   "sent": 202,
+   "parent_sent": 0,
+   "equal": 0,
+   "feed_only": 0,
+   "group_live": 0,
+   "group_other": 20,
+   "benign_differs": 182,
+   "same_condition": false,
+   "feeds_equal": null,
+   "counts_equal": false
+  }
+ ],
+ "time": [],
+ "outcomes": {
+  "likes": [
+   {
+    "job": "B20S2_fork1rg1",
+    "parent": "decentral_nodefense_r2",
+    "step": 100,
+    "by": {
+     "decentral_debunking": [
+      456.0
+     ]
+    }
+   }
+  ],
+  "reposts": [
+   {
+    "job": "B20S2_fork1rg1",
+    "parent": "decentral_nodefense_r2",
+    "step": 100,
+    "by": {
+     "decentral_debunking": [
+      51.0
+     ]
+    }
+   }
+  ],
+  "good_comments": [
+   {
+    "job": "B20S2_fork1rg1",
+    "parent": "decentral_nodefense_r2",
+    "step": 100,
+    "by": {
+     "decentral_debunking": [
+      3384.0
+     ]
+    }
+   }
+  ],
+  "bad_comments": [
+   {
+    "job": "B20S2_fork1rg1",
+    "parent": "decentral_nodefense_r2",
+    "step": 100,
+    "by": {
+     "decentral_debunking": [
+      520.0
+     ]
+    }
+   }
+  ]
+ },
+ "paired": {},
+ "check_ok": true
+}

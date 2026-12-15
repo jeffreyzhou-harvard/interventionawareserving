@@ -1,0 +1,27 @@
+== check: action prompts at the first step after the fork
+   decentral_debunking_r2a <- decentral_nodefense_r2, step 51: feeds differ in 135 of 5000 rows; counts at the step's start equal
+      action prompts: 95 of 202 agents' are the parent's (202 agents); 87 differ only inside the feed; malicious-group prompts differing outside it: 20 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0; repeat calls 0 (parent 0)
+      another condition: what is equal is what its intervention left unchanged
+   decentral_nodefense_r2b <- decentral_nodefense_r2, step 51: every user's feed equal; counts at the step's start equal
+      action prompts: 202 of 202 agents' are the parent's (202 agents); 0 differ only inside the feed; malicious-group prompts differing outside it: 0 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0; repeat calls 1 (parent 0)
+      same condition as the parent: the fork starts from the parent's state
+   decentral_debunking_r2c <- decentral_nodefense_r2, step 51: feeds differ in 135 of 5000 rows; counts at the step's start equal
+      action prompts: 95 of 202 agents' are the parent's (202 agents); 87 differ only inside the feed; malicious-group prompts differing outside it: 20 in the live viewer counts, 0 elsewhere; benign prompts differing outside the feed: 0; repeat calls 0 (parent 0)
+      another condition: what is equal is what its intervention left unchanged
+
+== time: wall seconds
+   decentral_debunking_r2a: 4625 s for steps 51-79; parent decentral_nodefense_r2 7214 s in all, 2526 s for the same steps; fork / whole parent = 0.64
+   decentral_nodefense_r2b: 6812 s for steps 51-100; parent decentral_nodefense_r2 7214 s in all, 2526 s for the same steps; fork / whole parent = 0.94
+   decentral_debunking_r2c: 1663 s for steps 51-60; parent decentral_nodefense_r2 7214 s in all, 2526 s for the same steps; fork / whole parent = 0.23
+
+== outcomes at the last step (cumulative counts; runs of one family share everything up to the fork)
+   likes
+      B20S2_fork1g1 decentral_nodefense_r2 (step 60): decentral_nodefense: 347
+   reposts
+      B20S2_fork1g1 decentral_nodefense_r2 (step 60): decentral_nodefense: 29
+   good_comments
+      B20S2_fork1g1 decentral_nodefense_r2 (step 60): decentral_nodefense: 2163
+   bad_comments
+      B20S2_fork1g1 decentral_nodefense_r2 (step 60): decentral_nodefense: 381
+
+check passed

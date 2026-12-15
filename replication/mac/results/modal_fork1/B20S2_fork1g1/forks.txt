@@ -1,0 +1,3 @@
+decentral_debunking_r2a decentral_nodefense_r2
+decentral_nodefense_r2b decentral_nodefense_r2
+decentral_debunking_r2c decentral_nodefense_r2

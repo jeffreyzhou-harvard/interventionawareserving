@@ -139,7 +139,7 @@ centralized (Fig. 2), de-bunking lowest, then ban, then pre-bunking, against no 
 | `mac_s2.patch` | Michelle's setup S2 patch (2026-11-07), unchanged: the telemetry of `mac.patch` plus seeded draws, ordered apply, threads per port and fork save/restore, each off unless its variable is set. `MAC_PATCH=mac_s2.patch` in `job.sh` and `setup.sh`; setup `B20S2` in `modal_mac.py` |
 | `compare_2026-11-19.txt` | `compare_paper.py` on jobs 1-4 with the verdict and diagnostics (Fig. 2 against `decentral_nodefense`) |
 | `fork_predict.py`, `fork_predict_b20bc_2026-12-13.txt` | what forking de-bunking from a no-defense run would save in time and in runs, predicted from unforked runs' `steps.jsonl` |
-| `fork_report.py` | for a job with forks (`RUN_SPEC` items `cond:rep@parent`): each fork's first-step prompts against its parent's, wall times, outcomes and the paired estimate (tests in `tests/test_fork_report.py`) |
+| `fork_report.py` | for a job with forks (`RUN_SPEC` items `cond:rep@parent`): each fork's first-step prompts against its parent's, wall times, outcomes and the paired estimate. A run that died is left out and named; a fork run again in another job (`FORK_FROM`) replaces it. `modal_mac.py --fork-report` runs it on the volume's full records (tests in `tests/test_fork_report.py`) |
 | `cannon_fork.sh` | the fork test on Cannon: per family one no-defense run, a second no-defense continuation and two de-bunking continuations from its step-50 state |
 
 ## How we judge the replication (Michelle, 2026-11-05: fewer repeats, judged against the paper's own spread)
@@ -550,9 +550,46 @@ no call errors.
 - The paper's runs are independent. Forked runs are paired, so this is a result about the experiment's design and
   is reported apart from the replication.
 
-**Not measured yet.** The noise a forked pair keeps with the real model (the server is not deterministic: of 78
-identical prompts 44 got the same reply), the wall time of a fork beside its parent, and whether forked runs stay
-inside the paper's intervals. `cannon_fork.sh` measures all three: two families, each a no-defense parent, a second
-no-defense continuation and two de-bunking continuations from the parent's step-50 state, about 8-9 A100-h.
-`SMOKE=1` first runs one 12-step family forked at step 6. The snapshots stay in the job's `forks/` (state and DB; with the
-large files, not in git).
+**Measured with the real model** (Modal runs `fork1` and `fork1r`, 2026-12-14: setup `B20S2`, 100 steps, two
+families, each a no-defense parent forked at the end of step 50 into a second no-defense run and two de-bunking runs,
+two runs at a time on one A100 per family; [fork_report_fork1.txt](results/fork_report_fork1.txt), made on the
+volume's full records with `modal_mac.py --fork-report`; 13.7 A100-h in all).
+
+- **Three of the eight runs died of GPU memory, all in family 2.** The parent (at step 67) and both de-bunking forks
+  (at steps 79 and 60) ended with `torch.OutOfMemoryError` in the recommender's twhin-bert embedding, which shares
+  the GPU with vLLM (37 GB at `GPU_UTIL` 0.45). That GPU reached 79.1 of 80 GiB; family 1's reached 70.3 GiB and
+  all its runs finished. Earlier pairs of 100-step B20 runs peaked at 65.4 GiB or less; why this job went higher
+  is not established. One run's embedding took up to 24.7 GB late in a run. The two de-bunking forks were run
+  again from the parent's saved step-50 snapshot, one run per GPU (`FORK_FROM`, new in `job.sh`; peak 58 GiB), and
+  finished. Family 2's no-defense arm is its one no-defense fork, since the parent did not reach step 100.
+- **The restore is exact.** A no-defense fork starts from its parent's state: every user's feed and the counts at
+  step 51 are equal, and 206 of 207 (family 1) and 202 of 202 (family 2) agents' prompts are the parent's; the one
+  that differs does so in the live viewer counts. Of a de-bunking fork's prompts 78 of 207 and 95 of 202 are the
+  parent's; the others differ inside the feed (102, 87) or in the malicious group's live viewer counts (27, 20), and
+  no benign prompt differs outside the feed.
+- The same de-bunking fork of family 2, run in three containers, has feeds that differ from the parent's in 135,
+  164 and 180 of 5000 rows (family 1's two, in one container: 249 and 249). So step 51's feed is not the same in
+  every container. The cause is not checked.
+- **Time** (family 1; family 2's parent died): a fork's 50 steps took 8,203-8,424 s against the parent's 8,170 s
+  for the same steps and 13,933 s for its 100: 0.59-0.60 of a whole run. A de-bunking fork saves 40-41% of that run
+  (predicted 44%).
+- **Outcomes at step 100** (good comments): no defense 4335 and 4064 (family 1), 3728 (family 2); de-bunking 3881
+  and 3932, 3411 and 3384. De-bunking minus no defense, paired over the two families: good comments -312 (standard
+  error 118; per family -293, -330), likes -86 (17; -94, -78), bad comments -32 (10; -44, -20), reposts -3 (5).
+- **Noise a forked pair keeps.** Two runs of one condition from one snapshot end apart: good comments SD 192 without
+  defense (one pair, 4335 and 4064; 1 df) and 29 with de-bunking (two pairs; 2 df). The prediction was at most 68:
+  the no-defense pair is above it and the de-bunking pairs below, and 1 and 2 df settle neither. Independent B20
+  runs have SD 253 (no defense, n=6) and 370 (de-bunking, n=3) at step 100. At face value independent runs need
+  5.3x as many runs per arm as forked families for the same standard error on good comments (likes 6.6x, reposts
+  6.7x; predicted about 7x, range 1.3-18x). The bad-comments ratio (184x) rests on two high runs among the six
+  independent no-defense runs (668 and 1029 against 343-460) and is not a result.
+- **Against the paper** ([compare_fork1_2026-12-14.txt](compare_fork1_2026-12-14.txt): `compare_paper.py` on the
+  seven finished runs taken as independent, which they are not, so a sanity check only): all 25 levels are inside
+  the paper's intervals and de-bunking is below no defense at steps 75 and 100 (1.7 standard errors each).
+  De-bunking cuts the good comments added after step 50 by 17% (1752 against 2106); the paper's cut is 52%.
+
+**Not measured.** Two full families that both run through on one GPU each: with one pair of no-defense runs the
+noise estimate has 1 df. `cannon_fork.sh` runs the same test on Cannon (`SMOKE=1` first runs one 12-step family
+forked at step 6); given the memory result above it needs `GPU_UTIL` lowered or the twhin-bert batch
+(`MAC_TWHIN_BATCH`) cut before two 100-step runs share a GPU again. The snapshots stay in the job's `forks/`
+(state and DB; with the large files, not in git).

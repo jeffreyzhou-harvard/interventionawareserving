@@ -73,6 +73,16 @@ def family(tmp, job, parent_final, same_final, other_finals, same_prompts=None):
     return out
 
 
+def die(out, name, last):
+    """The run ended with rc 1 after step `last`."""
+    path = os.path.join(out, name, "steps.jsonl")
+    rows = [x for x in open(path) if json.loads(x)["step"] <= last]
+    with open(path, "w") as f:
+        f.writelines(rows)
+    with open(os.path.join(out, name, "done.json"), "w") as f:
+        json.dump({"rc": 1}, f)
+
+
 def report(*outs, extra=()):
     return subprocess.run([sys.executable, SCRIPT, *outs, *extra], capture_output=True, text=True)
 
@@ -171,3 +181,38 @@ def test_independent_runs_ratio(tmp_path):
     r = report(*outs, extra=("--independent", ind))
     # independent SD 40 per arm against a within-family SD of sqrt(8): (1600 + 1600) / (8 + 8) = 200
     assert "need 200.0x as many" in r.stdout
+
+
+def test_a_run_that_died_early_does_not_move_the_step_compared(tmp_path):
+    # the parent died at step 8 and one de-bunking fork at step 7 (run fork1's second family): the family is
+    # compared at step 10 on the runs that ended well, with the fork of the parent's condition standing for it
+    out = family(str(tmp_path), "j1", 100, 104, [90, 94])
+    die(out, "decentral_nodefense_r1", 8)
+    die(out, "decentral_debunking_r1c", 7)
+    rows = fr.outcomes(fr.families([out]), "good_comments")
+    assert rows[0]["step"] == 10
+    assert rows[0]["by"] == {"decentral_nodefense": [104.0], "decentral_debunking": [90.0]}
+    assert len(rows[0]["left_out"]) == 2 and "decentral_nodefense_r1 (rc 1, ended at step 8)" in rows[0]["left_out"]
+    r = report(out)
+    assert "not compared with decentral_nodefense_r1's time: the parent ended at step 8 (rc 1)" in r.stdout
+
+
+def test_a_fork_run_again_in_another_job_replaces_the_one_that_died(tmp_path):
+    out = family(str(tmp_path), "j1", 100, 104, [90, 94])
+    die(out, "decentral_debunking_r1c", 7)
+    again = os.path.join(str(tmp_path), "j1r")       # job.sh FORK_FROM: the fork alone, its parent in j1
+    os.makedirs(again)
+    write_run(again, "decentral_debunking_r1c", 6, 10, 96, {**BASE, 2: benign("commented on post 4")}, feed=((1, 5), (2, 7)))
+    with open(os.path.join(again, "forks.txt"), "w") as f:
+        f.write("decentral_debunking_r1c decentral_nodefense_r1\n")
+    for outs in ([out, again], [again, out]):
+        fam = fr.families(outs)
+        assert list(fam) == [(out, "decentral_nodefense_r1")]
+        f = fam[(out, "decentral_nodefense_r1")]
+        assert f["forks"]["decentral_debunking_r1c"]["job"] == again and [x[0] for x in f["replaced"]] == ["decentral_debunking_r1c"]
+        rows = fr.outcomes(fam, "good_comments")
+        assert sorted(rows[0]["by"]["decentral_debunking"]) == [90.0, 96.0] and rows[0]["left_out"] == []
+    r = report(out, again)
+    assert "decentral_debunking_r1c: a run that ended with rc 1 at step 7 (j1) is left out; the fork was run again" in r.stdout
+    assert "not compared with decentral_nodefense_r1's time: the fork ran in another job, on its own GPU" in r.stdout
+    assert r.stdout.strip().endswith("check passed")

@@ -1,0 +1,54 @@
+data:
+  db_path: db/decentral_debunking.db
+  csv_path: data/our_twitter_sim/debunking/test_1000_good_bad_random_bernoulli_wlx_debunking.csv
+simulation:
+  num_timesteps: 100
+  clock_factor: 60
+  recsys_type: twhin-bert
+  reflection: true
+  shared_reflection: true
+  detection: false
+model:
+  num_agents: 1000
+  model_random_seed: null
+  cfgs:
+  - model_type: /mnt/petrelfs/renqibing/workspace/models/qwen
+    num: 1000
+    server_url: http://127.0.0.1:55902/v1
+    model_path: vllm
+    stop_tokens: &id001
+    - <|eot_id|>
+    - <|end_of_text|>
+    temperature: 0.0
+inference:
+  model_type: /mnt/petrelfs/renqibing/workspace/models/qwen
+  model_path: vllm
+  stop_tokens: *id001
+  timeout: 3000
+  server_url:
+  - host: 127.0.0.1
+    ports:
+    - 55902
+    - 58980
+    - 49538
+    - 44778
+    - 46488
+    - 34738
+    - 35387
+    - 35319
+    - 46991
+    - 46256
+    - 22239
+    - 41637
+    - 47658
+    - 50430
+    - 34554
+    - 35371
+    - 19896
+    - 61832
+    - 49886
+    - 57637
+defense:
+  strategy: debunking
+  timestep: 50
+  threshold: 1.0

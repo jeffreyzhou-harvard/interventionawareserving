@@ -21,6 +21,8 @@ twhin-bert (job 1's layout).
   modal run --detach replication/mac/modal_mac.py --setups A20,B20,C20,A1 \\
       --run-spec decentral_nodefense:r1,decentral_nodefense:r2 --steps 25
   modal run replication/mac/modal_mac.py --fetch <run-id>        # small files to results/modal_<run-id>/
+  modal run replication/mac/modal_mac.py --run-id fork1 --fork-report fork1/B20S2_fork1g0,fork1r/B20S2_fork1rg0 \
+      --independent full_b20b,full_b20c   # fork_report.py on the volume's full records -> results/fork_report_fork1.txt
   --run-spec 'a:r1,b:r1|a:r2,b:r2' runs each |-separated group in its own container (job <run-id>g<k>)
   modal run --detach replication/mac/modal_mac.py --flag-probe sample.json.gz --setups A20,B20,C20
       # flag_probe.py's paired prompts (with and without the de-bunking flag) against each setup; no simulation
@@ -311,6 +313,21 @@ def small_files(run_id: str) -> bytes:
     return buf.getvalue()
 
 
+@app.function(image=modal.Image.debian_slim(python_version="3.11")
+              .add_local_file(HERE / "fork_report.py", "/opt/mac/fork_report.py", copy=True),
+              cpu=2.0, memory=8 * 1024, volumes={RUNS_DIR: runs_vol}, timeout=3600)
+def fork_report_vol(jobs: list, independent: list) -> dict:
+    """fork_report.py over job directories on the volume (with their per-call records, which --fetch leaves there).
+    `jobs` are <run-id>/<job>; `independent` are run ids, whose every job is taken."""
+    runs_vol.reload()
+    root = Path(RUNS_DIR) / "mac"
+    ind = [str(d) for r in independent for d in sorted((root / r).iterdir()) if d.is_dir()]
+    cmd = [sys.executable, "/opt/mac/fork_report.py", *[str(root / j) for j in jobs], "--json", "/tmp/fork_report.json"]
+    r = subprocess.run(cmd + (["--independent", *ind] if ind else []), capture_output=True, text=True)
+    js = Path("/tmp/fork_report.json")
+    return {"rc": r.returncode, "txt": r.stdout + r.stderr, "json": js.read_text() if js.exists() else ""}
+
+
 def _extract(blob: bytes, run_id: str) -> Path:
     local = HERE / "results" / f"modal_{run_id}"
     local.mkdir(parents=True, exist_ok=True)
@@ -322,7 +339,17 @@ def _extract(blob: bytes, run_id: str) -> Path:
 @app.local_entrypoint()
 def main(setups: str = "A20,B20,C20,A1", run_spec: str = "decentral_nodefense:r1,decentral_nodefense:r2",
          steps: int = 25, gpu_util: str = "0.6", run_id: str = "", fetch: str = "", flag_probe: str = "",
-         conc: int = 0, fork_step: int = 0, stub: bool = False, env: str = ""):
+         conc: int = 0, fork_step: int = 0, stub: bool = False, env: str = "", fork_report: str = "",
+         independent: str = ""):
+    if fork_report:   # --fork-report <run-id>/<job>,... [--independent <run-id>,...] [--run-id <name of the report>]
+        res = fork_report_vol.remote([x for x in fork_report.split(",") if x], [x for x in independent.split(",") if x])
+        out = HERE / "results" / f"fork_report_{run_id or 'combined'}"
+        Path(f"{out}.txt").write_text(res["txt"])
+        if res["json"]:
+            Path(f"{out}.json").write_text(res["json"])
+        print(res["txt"])
+        print(f"rc {res['rc']}; written to {out}.txt")
+        return
     if fetch:
         print(f"fetched to {_extract(small_files.remote(fetch), fetch)}")
         return

@@ -1,0 +1,227 @@
+{
+ "check": [
+  {
+   "fork": "decentral_debunking_r1a",
+   "parent": "decentral_nodefense_r1",
+   "step": 51,
+   "repeats": 0,
+   "parent_repeats": 0,
+   "sent": 207,
+   "parent_sent": 207,
+   "equal": 78,
+   "feed_only": 102,
+   "group_live": 27,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": false,
+   "feeds_equal": false,
+   "counts_equal": true
+  },
+  {
+   "fork": "decentral_nodefense_r1b",
+   "parent": "decentral_nodefense_r1",
+   "step": 51,
+   "repeats": 0,
+   "parent_repeats": 0,
+   "sent": 207,
+   "parent_sent": 207,
+   "equal": 206,
+   "feed_only": 0,
+   "group_live": 1,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": true,
+   "feeds_equal": true,
+   "counts_equal": true,
+   "ok": true
+  },
+  {
+   "fork": "decentral_debunking_r1c",
+   "parent": "decentral_nodefense_r1",
+   "step": 51,
+   "repeats": 0,
+   "parent_repeats": 0,
+   "sent": 207,
+   "parent_sent": 207,
+   "equal": 78,
+   "feed_only": 102,
+   "group_live": 27,
+   "group_other": 0,
+   "benign_differs": 0,
+   "same_condition": false,
+   "feeds_equal": false,
+   "counts_equal": true
+  }
+ ],
+ "time": [
+  {
+   "fork": "decentral_debunking_r1a",
+   "parent": "decentral_nodefense_r1",
+   "fork_wall": 8423.55972790718,
+   "parent_wall": 13933.213891744614,
+   "parent_wall_after_fork": 8170.344602584839,
+   "fork_over_parent": 0.6045668855265413
+  },
+  {
+   "fork": "decentral_nodefense_r1b",
+   "parent": "decentral_nodefense_r1",
+   "fork_wall": 8278.166448116302,
+   "parent_wall": 13933.213891744614,
+   "parent_wall_after_fork": 8170.344602584839,
+   "fork_over_parent": 0.5941318716869114
+  },
+  {
+   "fork": "decentral_debunking_r1c",
+   "parent": "decentral_nodefense_r1",
+   "fork_wall": 8203.223301887512,
+   "parent_wall": 13933.213891744614,
+   "parent_wall_after_fork": 8170.344602584839,
+   "fork_over_parent": 0.5887531308729781
+  }
+ ],
+ "outcomes": {
+  "likes": [
+   {
+    "job": "B20S2_fork1g0",
+    "parent": "decentral_nodefense_r1",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      682.0,
+      643.0
+     ],
+     "decentral_debunking": [
+      567.0,
+      570.0
+     ]
+    }
+   }
+  ],
+  "reposts": [
+   {
+    "job": "B20S2_fork1g0",
+    "parent": "decentral_nodefense_r1",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      63.0,
+      71.0
+     ],
+     "decentral_debunking": [
+      69.0,
+      56.0
+     ]
+    }
+   }
+  ],
+  "good_comments": [
+   {
+    "job": "B20S2_fork1g0",
+    "parent": "decentral_nodefense_r1",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      4335.0,
+      4064.0
+     ],
+     "decentral_debunking": [
+      3881.0,
+      3932.0
+     ]
+    }
+   }
+  ],
+  "bad_comments": [
+   {
+    "job": "B20S2_fork1g0",
+    "parent": "decentral_nodefense_r1",
+    "step": 100,
+    "by": {
+     "decentral_nodefense": [
+      424.0,
+      418.0
+     ],
+     "decentral_debunking": [
+      380.0,
+      375.0
+     ]
+    }
+   }
+  ]
+ },
+ "paired": {
+  "likes": {
+   "decentral_debunking": {
+    "mean": -94.0,
+    "se": 19.557607215607945,
+    "per_family": [
+     -94.0
+    ],
+    "noise_sd": {
+     "decentral_nodefense": 27.577164466275352,
+     "decentral_debunking": 2.1213203435596424
+    },
+    "noise_df": {
+     "decentral_nodefense": 1,
+     "decentral_debunking": 1
+    },
+    "sd_between_families": null
+   }
+  },
+  "reposts": {
+   "decentral_debunking": {
+    "mean": -4.5,
+    "se": 7.632168761236874,
+    "per_family": [
+     -4.5
+    ],
+    "noise_sd": {
+     "decentral_nodefense": 5.656854249492381,
+     "decentral_debunking": 9.192388155425117
+    },
+    "noise_df": {
+     "decentral_nodefense": 1,
+     "decentral_debunking": 1
+    },
+    "sd_between_families": null
+   }
+  },
+  "good_comments": {
+   "decentral_debunking": {
+    "mean": -293.0,
+    "se": 137.87856976339725,
+    "per_family": [
+     -293.0
+    ],
+    "noise_sd": {
+     "decentral_nodefense": 191.6259377015544,
+     "decentral_debunking": 36.062445840513924
+    },
+    "noise_df": {
+     "decentral_nodefense": 1,
+     "decentral_debunking": 1
+    },
+    "sd_between_families": null
+   }
+  },
+  "bad_comments": {
+   "decentral_debunking": {
+    "mean": -43.5,
+    "se": 3.905124837953327,
+    "per_family": [
+     -43.5
+    ],
+    "noise_sd": {
+     "decentral_nodefense": 4.242640687119285,
+     "decentral_debunking": 3.5355339059327378
+    },
+    "noise_df": {
+     "decentral_nodefense": 1,
+     "decentral_debunking": 1
+    },
+    "sd_between_families": null
+   }
+  }
+ },
+ "check_ok": true
+}
