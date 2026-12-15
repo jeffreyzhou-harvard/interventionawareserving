@@ -493,7 +493,12 @@ def main():
     app.router.add_post("/mw/expect", proxy.expect_step)
     app.router.add_post("/mw/schedule", proxy.schedule)
     app.router.add_route("*", "/{tail:.*}", proxy.passthrough)
-    web.run_app(app, host="127.0.0.1", port=args.port, print=None)
+    # MW_PROXY_BACKLOG: the listen queue (aiohttp's default 128 when unset). At a step's start every agent of every
+    # live branch connects at once (about 2,000 connections for 63 branches); in a gVisor sandbox (Modal) connections
+    # past the queue are reset, the client's call fails ("Connection error.") and the agent skips its action.
+    backlog = int(os.environ.get("MW_PROXY_BACKLOG", "128"))
+    print(f"proxy: port {args.port}, listen backlog {backlog}", flush=True)   # to proxy.log
+    web.run_app(app, host="127.0.0.1", port=args.port, print=None, backlog=backlog)
 
 
 if __name__ == "__main__":

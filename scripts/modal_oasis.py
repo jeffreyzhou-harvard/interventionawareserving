@@ -22,6 +22,33 @@ rumour-spread check (her next step 1, 2026-11-06).
         # branches grouped by seed distance (docs/branch_grouping.md): follow_graph.py plan prints
         # --branches and --arms; group_reuse.py reports cross-branch reuse per grouping
     IASERVE_OASIS_IMAGE=lmsysorg/sglang:v0.5.23 modal run scripts/modal_oasis.py --smoke  # a newer SGLang: smoke first
+    modal volume put iaserve-runs <dir with profiles_250.csv and snap/> w250_inputs      # once: the w250 world
+    modal run --detach scripts/modal_oasis.py --run-id abl1 --w250-plans abl_a_s0,abl_a_s1,abl_b_s1,abl_b_s2
+        # the w250 plan files as they are (plans/w250/<name>.json, e.g. the ablation configurations of
+        # docs/adaptive_scheduler.md section 9), one A100 container per plan, each forking from the
+        # warm-up snapshot of the Cannon runs; --w250-smoke cuts every plan to 3 branches and 2 steps.
+        # Modal's "A100-80GB" is two models (A100-SXM4-80GB as on Cannon, and A100 80GB PCIe): abl1 got two of
+        # each. --w250-gpu-model "NVIDIA A100-SXM4-80GB" keeps a container only if it has that model and tries
+        # again otherwise, so every configuration of a comparison runs on the same GPU model. SXM4 containers
+        # come with a 400 W or a 500 W power limit; --w250-gpu-power 400 requires that as well.
+        # --w250-proxy-backlog 4096 sets proxy.py's listen queue (MW_PROXY_BACKLOG). abl1 ran without it and its
+        # three concurrent runs lost 26, 105 and 149 of about 20,700 calls: at a step's start all branches' agents
+        # connect at once, Modal's sandbox resets connections past the default queue of 128, the client's call
+        # fails and the agent skips its action (--w250-client-errors lists them). A CPU test of proxy.py under
+        # such bursts had resets in 3 of 3 trials with the default and none in 3 of 3 with 4096.
+        # "a+b" in --w250-plans runs plan a and then plan b in ONE container (one machine for both sides of a
+        # comparison; containers differ: the same sequential plan prefilled 1.5x faster in one than in another).
+        # --w250-vs-seq "s0=<baseline plan>:<optimized plan>,..." is bench/oasis_steptime/fullsys_vs_seq.py on the
+        # volume: per pair, answer agreement, memo counts, tokens and run-phase wall times, and the totals.
+        # --w250-seed-test <run-id>/<plan> runs bench/oasis_steptime/seed_test.py (request seeds on a normal server,
+        # Michelle 2026-12-14) on one GPU with prompts from that finished all-optimizations run's call records;
+        # --w250-seed-stub runs it on a CPU container against stub_server.py first. Outputs: w250/<run-id>/seed_test/.
+        # --w250-normal-server runs the same plans on a normal server: --enable-deterministic-inference is left out
+        # and nothing else changes (MW_SGL_NO_OUTPUT_INSERT stays, as in every w250 run). Answers are then not
+        # repeatable, so only times are compared, and only among normal-server runs. Use its own --run-id.
+        # result.json's ok is False when the model server died (server_died), whatever orchestrate.py returned:
+        # abl_a_s2 (agent ordering, no memo) in the stopped run abl2 put 690 requests in one decode batch at
+        # step 7, the server ran out of GPU memory, and the 63 simulations still "finished" in 9 minutes.
 
 One container does, in order:
   1. personas  gen_profiles.py (OASIS's generator recipe; bge-m3 retrieval on the CPU, lexical
@@ -781,7 +808,490 @@ def run_pilot(spec: Dict[str, Any]) -> bytes:
     return _tar_bytes(run_dir)
 
 
+# The w250 plans on Modal: what w250_full_job.sh does for one shard on Cannon, in one container per plan.
+# A plan runs 63 simulation clients at once and its server keeps 1.5x the GPU's KV pool in host memory
+# (--hicache-ratio 1.5: about 100 GB on an A100 80 GB), so the container asks for Cannon's 16 cores per shard and
+# IASERVE_W250_MEM_GB="request,limit" of RAM.
+_W250_MEM = tuple(int(x) * 1024 for x in os.environ.get("IASERVE_W250_MEM_GB", "200,256").split(","))
+_W250_CPU = float(os.environ.get("IASERVE_W250_CPU", "16"))
+W250_INPUTS = f"{RUNS_DIR}/w250_inputs"      # profiles_250.csv and snap/ (the Cannon runs' warm-up snapshot)
+W250_SYNC_S = 300
+W250_GPU_DICT = "iaserve-w250-gpu"          # container -> launcher: the GPU model each attempt was given
+
+
+def _cpu_model() -> str:
+    try:
+        names = [x.split(":", 1)[1].strip() for x in open("/proc/cpuinfo") if x.startswith("model name")]
+        return f"{names[0]} ({len(names)} threads on the host, {len(os.sched_getaffinity(0))} usable)" if names else ""
+    except Exception as e:  # noqa: BLE001
+        return f"unknown: {e!r}"
+
+
+@app.function(gpu=GPU, cpu=_W250_CPU, memory=(_W250_MEM[0], _W250_MEM[-1]), timeout=24 * 3600,
+              volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol}, secrets=secrets)
+def run_w250_plan(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """orchestrate.py on plans/w250/<plan>.json, forking from the snapshot in W250_INPUTS. The run directory is
+    on the container's disk; its small files go to the volume at w250/<run_id>/<plan>/ every W250_SYNC_S seconds
+    and everything (per-call records compressed) at the end."""
+    import threading
+
+    if "+" in spec["plan"]:   # "a+b": the plans one after another in this container
+        return _w250_chain(spec)
+    name = spec["plan"]
+    env_info = _environment_info(spec)
+    env_info["cpu"] = _cpu_model()
+    try:    # A100-SXM4-80GB containers come with a 400 W or a 500 W limit; the uuid names the physical card
+        q = subprocess.run(["nvidia-smi", "--query-gpu=power.limit,uuid", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=30).stdout.strip().splitlines()[0].split(",")
+        env_info["gpu_power_limit_w"], env_info["gpu_uuid"] = float(q[0]), q[1].strip()
+    except Exception:  # noqa: BLE001
+        env_info["gpu_power_limit_w"] = env_info["gpu_uuid"] = None
+    need = spec.get("require_gpu")
+    if need:    # before anything is written: a container with another GPU model (or power limit) is given back
+        got = env_info.get("gpu")
+        if " @ " in need:   # "<model> @ <watts> W": the power limit as well
+            got = f"{got} @ {int(env_info.get('gpu_power_limit_w') or 0)} W"
+        modal.Dict.from_name(W250_GPU_DICT, create_if_missing=True)[spec["gpu_tag"]] = got or "none"
+        if got != need:
+            hold = int(spec.get("hold_s", 240))
+            print(f"[w250] {name}: this container has {got!r}, the run needs {need!r}; holding it {hold} s so the "
+                  f"next attempt is placed elsewhere", flush=True)
+            time.sleep(hold)
+            try:
+                from modal import experimental as modal_experimental
+                modal_experimental.stop_fetching_inputs()
+            except Exception as e:  # noqa: BLE001
+                print(f"[w250] stop_fetching_inputs: {e!r}", flush=True)
+            return {"plan": name, "wrong_gpu": got, "ok": False, "rc": None, "orchestrate_s": 0.0, "gpu": got, "phases": []}
+    env_info["gpu_required"] = need
+    env_info["host_bench"] = _host_bench()
+    print(f"[w250] {name}: host bench {json.dumps(env_info['host_bench'])}", flush=True)
+    dest = Path(RUNS_DIR) / "w250" / spec["run_id"] / name
+    runs_vol.reload()
+    if (dest / "result.json").exists():
+        raise RuntimeError(f"{dest} already holds a finished run; use another --run-id")
+    if dest.exists():   # what a cancelled attempt left
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    inputs = Path(W250_INPUTS)
+    for f in ("profiles_250.csv", "snap/state.pkl", "snap/sim.db", "snap/snapshot.json"):
+        if not (inputs / f).exists():
+            raise RuntimeError(f"{inputs / f} is missing: upload the w250 inputs first (see the top of this file)")
+    print(json.dumps({k: v for k, v in env_info.items() if k != "nvidia_smi"}, indent=2), flush=True)
+    plan = json.loads((Path(HARNESS) / "plans" / "w250" / f"{name}.json").read_text())
+    plan.update(server_python=sys.executable, proxy_python=sys.executable, client_python=CLIENT_PY)
+    if spec.get("normal_server"):   # the same flags apart from the toggle (docs/cross_branch_pilot_telemetry.md X1.6)
+        for srv in [plan["server"]] + [b["server"] for b in plan["blocks"] if b.get("server")]:
+            if srv.get("enable-deterministic-inference"):
+                srv["enable-deterministic-inference"] = False    # orchestrate.py leaves a False flag out
+        if any(s.get("enable-deterministic-inference") for s in [plan["server"]] + [b.get("server") or {} for b in plan["blocks"]]):
+            raise RuntimeError("normal_server: the plan still asks for deterministic inference")
+        plan["name"] = plan.get("name", name) + "_normal"
+    if spec.get("smoke"):   # the same configuration on 3 branches for 2 steps
+        plan["branches"] = dict(list(plan["branches"].items())[:3])
+        plan["steps"] = 2
+        for b in plan["blocks"]:
+            for it in b["items"]:
+                if "branches" in it:
+                    it["branches"] = [x for x in it["branches"] if x in plan["branches"]]
+        plan["name"] = plan.get("name", name) + "_smoke"
+    plan["server"] = _adapt_flags(plan["server"], also=["export-metrics-to-file", "export-metrics-to-file-dir"])
+    for b in plan["blocks"]:
+        if b.get("server"):
+            b["server"] = _adapt_flags(b["server"])
+    out = Path("/tmp/w250") / name
+    snap = out / "worlds" / "w250" / "snap"
+    if not (snap / "state.pkl").exists():
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(inputs / "snap", snap)
+    plan_path = out.parent / f"{name}.plan.json"     # orchestrate.py writes its own copy into the run directory
+    plan_path.write_text(json.dumps(plan, indent=1))
+    (out / "env.json").write_text(json.dumps(env_info, indent=2))
+    (out / "spec.json").write_text(json.dumps(spec, indent=2))
+    local = Path("/tmp") / f"mw_{name}"
+    local.mkdir(parents=True, exist_ok=True)
+
+    def sync(final: bool = False) -> None:
+        # small files only until the end: phases, logs, plan, env (the per-call records are large)
+        big = shutil.ignore_patterns("calls", "contexts", "platform_actions", "server_requests", "*.db", "*.pkl", "sims",
+                                     "node_telemetry") if not final else None
+        shutil.copytree(out, dest, ignore=big, dirs_exist_ok=True)
+        runs_vol.commit()
+
+    stop = threading.Event()
+
+    def periodic() -> None:
+        while not stop.wait(W250_SYNC_S):
+            try:
+                sync()
+            except Exception as e:  # noqa: BLE001
+                print(f"[w250] sync failed: {e!r}", flush=True)
+
+    threading.Thread(target=periodic, daemon=True).start()
+    t0 = time.time()
+    try:
+        rc = _stream([sys.executable, "-c", ORCHESTRATE_WRAP, HARNESS, "--plan", str(plan_path), "--out", str(out)],
+                     out / "orchestrate.log", cwd=HARNESS, tag=name,
+                     env={"MW_LOCAL_DIR": str(local), "PROFILES_DIR": str(inputs), "MW_SGL_NO_OUTPUT_INSERT": "1",
+                          # proxy.py's listen queue (its default when 0); see --w250-proxy-backlog in the header
+                          **({"MW_PROXY_BACKLOG": str(spec["proxy_backlog"])} if spec.get("proxy_backlog") else {})})
+    finally:
+        stop.set()
+    wall = round(time.time() - t0, 1)
+    phases = [json.loads(x) for x in (out / "phases.jsonl").read_text().splitlines() if x.strip()] \
+        if (out / "phases.jsonl").exists() else []
+    for ph in phases:
+        print(f"=== phase {ph.get('block')}/{ph.get('name')}: ok={ph.get('ok')} skipped={ph.get('skipped')} "
+              f"error={ph.get('error')} exit={ph.get('exit_codes')}", flush=True)
+    for p in sorted(out.glob("*/sglang.log")):
+        print(f"--- {p} tail ---\n" + "\n".join(p.read_text(errors="replace").splitlines()[-15:]), flush=True)
+    health = _w250_health(out)     # before the records are compressed
+    _gzip_records(out)
+    res = {"plan": name, "rc": rc, "orchestrate_s": wall, "gpu": env_info.get("gpu"), "cpu": env_info.get("cpu"), "phases": phases,
+           "proxy_backlog": spec.get("proxy_backlog") or None, "normal_server": bool(spec.get("normal_server")),
+           "gpu_power_limit_w": env_info.get("gpu_power_limit_w"), "gpu_uuid": env_info.get("gpu_uuid"), "host_bench": env_info.get("host_bench"), **health,
+           # more failed calls than a burst of resets explains (abl1's worst run had 149) means no server
+           "ok": rc == 0 and bool(phases) and not health["server_died"] and health["failed_client_calls"] <= 500
+           and not any(ph.get("ok") is False or ph.get("skipped") == "block_failed" for ph in phases)}
+    (out / "result.json").write_text(json.dumps(res, indent=1))
+    sync(final=True)
+    return res
+
+
+@app.function(cpu=4.0, memory=(32 * 1024, 96 * 1024), timeout=4 * 3600, volumes={RUNS_DIR: runs_vol})
+def vs_seq_w250(run_id: str, pairs: List[List[str]]) -> Dict[str, Any]:
+    """bench/oasis_steptime/fullsys_vs_seq.py for runs on the volume. pairs = [[label, baseline, optimized], ...],
+    each "<plan>" of this run or "<run-id>/<plan>" (her script's B/s<i> and F/s<i>); the baseline's records are in
+    its lru block, the optimized run's in sys. Per pair: answer identity by (branch, step, agent, call), memo
+    counts, prompt/cached/output tokens of the calls that reached the server, and the wall time of the run phases.
+    Reads the .gz records one pair at a time."""
+    import glob
+    import hashlib
+    from collections import Counter
+
+    sys.path.insert(0, HARNESS)
+    from fixtest_check import answer, jsonl
+
+    def load(bdir: Path) -> Dict[Any, Any]:
+        d: Dict[Any, Any] = {}
+        for f in glob.glob(f"{bdir}/calls/*.jsonl*"):
+            for r in jsonl(f):
+                if r.get("kind") != "call" or r.get("status") != 200 or r.get("arm") in ("warmup", "probe"):
+                    continue
+                u = r.get("usage") or {}
+                d[(r["branch"], r["step"], r["agent"], r["call"])] = (
+                    hashlib.sha1(answer(r).encode()).digest(), r.get("memo"), u.get("prompt_tokens") or 0,
+                    (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0, u.get("completion_tokens") or 0)
+        return d
+
+    def wall(run: Path) -> float:
+        return sum(r["m_end"] - r["m_start"] for r in jsonl(str(run / "phases.jsonl"))
+                   if r.get("do") in ("rounds", "adaptive") and r.get("m_end"))
+
+    runs_vol.reload()
+    tot: Counter = Counter()
+    out: Dict[str, Any] = {}
+    for label, base, opt in pairs:
+        B, F = _w250_dir(run_id, base), _w250_dir(run_id, opt)
+        ref, new = load(B / "lru"), load(F / "sys")
+        same = sum(1 for k, v in new.items() if k in ref and v[0] == ref[k][0])
+        diff = Counter(k[1] for k, v in new.items() if k in ref and v[0] != ref[k][0])
+        srv = [v for v in new.values() if v[1] != "wait"]
+        o = dict(baseline=base, optimized=opt, ref_calls=len(ref), new_calls=len(new), identical=same,
+                 new_not_in_ref=sum(k not in ref for k in new), ref_not_in_new=sum(k not in new for k in ref),
+                 differ_by_step=dict(sorted(diff.items())), memo={str(k): v for k, v in Counter(v[1] for v in new.values()).items()},
+                 p_base=sum(v[2] for v in ref.values()), c_base=sum(v[3] for v in ref.values()), d_base=sum(v[4] for v in ref.values()),
+                 p_sys=sum(v[2] for v in srv), c_sys=sum(v[3] for v in srv), d_sys=sum(v[4] for v in srv),
+                 wall_base_s=round(wall(B)), wall_sys_s=round(wall(F)))
+        out[label] = o
+        print(label, json.dumps(o), flush=True)
+        for k, v in o.items():
+            if isinstance(v, int):
+                tot[k] += v
+        del ref, new
+    res = {"pairs": out, "total": dict(tot)}
+    dst = Path(RUNS_DIR) / "w250" / run_id / ("vs_seq_" + "_".join(x[0] for x in pairs) + ".json")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(json.dumps(res, indent=1))
+    runs_vol.commit()
+    return res
+
+
+def _seed_test(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """bench/oasis_steptime/seed_test.py (Michelle, 2026-12-14): does a request seed pick the sample on a normal
+    server with the mw-seeded-sampling hook? Prompts come from the call records of a finished all-optimizations
+    run on the volume (spec["calls_from"] = "<run-id>/<plan>"; the plan of fullsys_s0, e.g. abl3/abl_b_s2), as
+    seed_test_job.sh takes them from job 64557587's shard 0 on Cannon. Outputs: w250/<run_id>/seed_test/ on the
+    volume (prompts.json, one folder per config, meta.json, report.json, setup/)."""
+    import gzip
+
+    dest = Path(RUNS_DIR) / "w250" / spec["run_id"] / "seed_test"
+    runs_vol.reload()
+    if (dest / "result.json").exists():
+        raise RuntimeError(f"{dest} already holds a finished seed test; use another --run-id")
+    src = _w250_dir(spec["run_id"], spec["calls_from"]) / "sys" / "calls"
+    files = sorted(src.glob("allsys.r0.*.jsonl*"))
+    if not files:
+        raise RuntimeError(f"no allsys.r0.*.jsonl(.gz) in {src}")
+    work = Path("/tmp/seed_test")
+    calls, out = work / "calls", work / "out"
+    shutil.rmtree(work, ignore_errors=True)
+    calls.mkdir(parents=True)
+    (out / "setup").mkdir(parents=True)
+    for f in files:    # seed_test.py extract reads plain .jsonl
+        if f.suffix == ".gz":
+            with gzip.open(f, "rb") as a, open(calls / f.name[:-3], "wb") as b:
+                shutil.copyfileobj(a, b, 1 << 24)
+        else:
+            shutil.copy(f, calls / f.name)
+    env_info = _environment_info(spec)
+    (out / "env.json").write_text(json.dumps(env_info, indent=2))
+    (out / "spec.json").write_text(json.dumps(spec, indent=2))
+    for f in ("seed_test.py", "seed_test_job.sh"):
+        shutil.copy(Path(HARNESS) / f, out / "setup" / f)
+    shutil.copytree(Path(HARNESS) / "sglang_hooks", out / "setup" / "sglang_hooks",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    smi = subprocess.run(["bash", "-c", "nvidia-smi -L; nvidia-smi --query-gpu=name,driver_version,memory.total,"
+                          "power.limit --format=csv; lscpu | head -20"], capture_output=True, text=True)
+    (out / "setup" / "setup.txt").write_text(
+        f"GIT_REV={spec.get('git_rev')} (plus the working tree's uncommitted changes) CALLS={src}/allsys.r0.*.jsonl.gz "
+        f"({len(files)} files)\nimage {spec.get('base_image')}\n{smi.stdout}{smi.stderr}")
+    py = [sys.executable, str(Path(HARNESS) / "seed_test.py")]
+    rc = _stream(py + ["extract", "--calls", str(calls / "allsys.r0.*.jsonl"), "--out", str(out / "prompts.json")],
+                 out / "extract.log", cwd=HARNESS, tag="seed-extract")
+    wall = 0.0
+    if rc == 0:
+        shutil.rmtree(calls)
+        t0 = time.time()
+        rc = _stream(py + ["run", "--prompts", str(out / "prompts.json"), "--out", str(out), "--configs", spec["configs"]]
+                     + (["--stub"] if spec.get("stub") else []), out / "run.log", cwd=HARNESS, tag="seed-test",
+                     env={"GIT_REV": spec.get("git_rev") or ""})
+        wall = round(time.time() - t0, 1)
+    report = json.loads((out / "report.json").read_text()) if (out / "report.json").exists() else None
+    res = {"rc": rc, "ok": rc == 0 and report is not None, "run_s": wall, "gpu": env_info.get("gpu"), "stub": bool(spec.get("stub")),
+           "calls_from": spec["calls_from"], "configs": spec["configs"], "report": report}
+    (out / "result.json").write_text(json.dumps(res, indent=1))
+    shutil.copytree(out, dest, dirs_exist_ok=True)
+    runs_vol.commit()
+    return res
+
+
+@app.function(gpu=GPU, cpu=8.0, memory=48 * 1024, timeout=4 * 3600, volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol},
+              secrets=secrets)
+def run_seed_test(spec: Dict[str, Any]) -> Dict[str, Any]:
+    return _seed_test(spec)
+
+
+@app.function(cpu=4.0, memory=48 * 1024, timeout=3600, volumes={RUNS_DIR: runs_vol})
+def run_seed_test_stub(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """The same on a CPU container against stub_server.py: tests the staging and the script, not sampling."""
+    return _seed_test({**spec, "stub": True})
+
+
+HOST_BENCH = r"""
+import json, subprocess, time
+import numpy as np
+import torch
+r = {}
+a = np.ones(1 << 30, dtype=np.uint8); b = np.empty_like(a); np.copyto(b, a)
+t = time.perf_counter()
+for _ in range(3):
+    np.copyto(b, a)
+r["host_memcpy_gib_s"] = round(3 / (time.perf_counter() - t), 2)
+del a, b
+t = time.perf_counter(); x = 0
+for i in range(5_000_000):
+    x += i * i
+r["python_loop_s"] = round(time.perf_counter() - t, 3)
+d = torch.device("cuda")
+m = torch.randn(8192, 8192, device=d, dtype=torch.bfloat16)
+for _ in range(5):
+    y = m @ m
+torch.cuda.synchronize()
+t = time.perf_counter(); n = 0; smi = None
+while time.perf_counter() - t < 10:
+    for _ in range(20):
+        y = m @ m
+    torch.cuda.synchronize(); n += 20
+    if smi is None and time.perf_counter() - t > 6:   # under load
+        smi = subprocess.run(["nvidia-smi", "--query-gpu=power.draw,power.limit,clocks.gr,temperature.gpu,utilization.gpu",
+                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=20).stdout.strip()
+r["gpu_matmul_8192_bf16_per_s"] = round(n / (time.perf_counter() - t), 1)
+r["gpu_under_load_power_w__limit_w__clock_mhz__temp_c__util"] = smi
+del m, y
+g = torch.ones(1 << 30, dtype=torch.uint8, device=d)
+h = torch.zeros(1 << 30, dtype=torch.uint8)
+hp = torch.zeros(1 << 30, dtype=torch.uint8).pin_memory()
+for name, dst, src in (("gpu_to_host_pageable", h, g), ("gpu_to_host_pinned", hp, g), ("host_pinned_to_gpu", g, hp),
+                       ("host_pageable_to_gpu", g, h)):
+    dst.copy_(src); torch.cuda.synchronize()
+    t = time.perf_counter()
+    for _ in range(3):
+        dst.copy_(src)
+    torch.cuda.synchronize()
+    r[name + "_gib_s"] = round(3 / (time.perf_counter() - t), 2)
+print("HOSTBENCH " + json.dumps(r))
+"""
+
+
+def _host_bench() -> Dict[str, Any]:
+    """About 30 s, in its own process (its CUDA context is gone before the server starts): host memory copy speed, a
+    Python loop, GPU matmul rate with the power drawn under load, and GPU<->host copy speed. Containers with the
+    same card differ (2026-12-14: full prefill chunks at 7.1k to 11.0k tokens/s for one sequential plan on two
+    containers), so every result carries these numbers. Never fails the run."""
+    try:
+        t0 = time.time()
+        out = subprocess.run([sys.executable, "-c", HOST_BENCH], capture_output=True, text=True, timeout=300)
+        line = [x for x in out.stdout.splitlines() if x.startswith("HOSTBENCH ")]
+        if not line:
+            return {"error": (out.stderr or out.stdout)[-500:]}
+        return {**json.loads(line[-1][len("HOSTBENCH "):]), "bench_s": round(time.time() - t0, 1)}
+    except Exception as e:  # noqa: BLE001
+        return {"error": repr(e)}
+
+
+def _w250_chain(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """spec["plan"] = "a+b+...": run_w250_plan for each plan in order in this one container, so a comparison between
+    them is on one machine (2026-12-14: the sequential baseline's prefill speed differed 1.5x between two containers
+    running the same plan, norm_smoke1 and norm1). The GPU model is checked for the first plan that runs. When the
+    call is restarted (preemption), plans that already have a result.json are kept and the rest run in the new
+    container: same_gpu in the result is then False."""
+    done: List[Dict[str, Any]] = []
+    ran = False
+    for name in spec["plan"].split("+"):
+        dest = Path(RUNS_DIR) / "w250" / spec["run_id"] / name
+        runs_vol.reload()
+        if (dest / "result.json").exists():
+            r = json.loads((dest / "result.json").read_text())
+            r["kept_from_earlier_attempt"] = True
+        else:
+            one = {**spec, "plan": name}
+            if ran:
+                one.pop("require_gpu", None)
+            r = run_w250_plan.local(one)
+            if r.get("wrong_gpu"):
+                return {**r, "plan": spec["plan"], "chain": done}
+            ran = True
+            shutil.rmtree(Path("/tmp/w250") / name, ignore_errors=True)    # everything is on the volume by now
+            shutil.rmtree(Path("/tmp") / f"mw_{name}", ignore_errors=True)
+        done.append(r)
+    return {"plan": spec["plan"], "chain": done, "ok": all(r.get("ok") for r in done),
+            "rc": max((r.get("rc") or 0) for r in done), "orchestrate_s": round(sum(r.get("orchestrate_s") or 0 for r in done), 1),
+            "gpu": done[0].get("gpu"), "gpu_power_limit_w": done[0].get("gpu_power_limit_w"),
+            "same_gpu": len({r.get("gpu_uuid") for r in done}) == 1, "normal_server": done[0].get("normal_server"),
+            "server_died": [x for r in done for x in (r.get("server_died") or [])],
+            "failed_client_calls": sum(r.get("failed_client_calls") or 0 for r in done),
+            "phases": [ph for r in done for ph in r.get("phases", [])]}
+
+
+def _w250_health(out: Path) -> Dict[str, Any]:
+    """Signs that a run's answers are incomplete although orchestrate.py ended with 0: the model server raised (the
+    simulations then run through their steps with every call failing), or clients' calls failed. A healthy
+    server log has no traceback; "SIGQUIT received" is in every log, from the shutdown at the end."""
+    died = []
+    for p in sorted(out.glob("*/sglang.log")):
+        txt = p.read_text(errors="replace")
+        why = [w for w in ("OutOfMemoryError", "Traceback (most recent call last)") if w in txt]
+        if why:
+            died.append(f"{p.parent.name}: {', '.join(why)}")
+    failed = 0
+    for p in out.glob("*/clients/*.log"):
+        with open(p, errors="replace") as f:
+            failed += sum(1 for line in f if " - social.agent - ERROR - Agent " in line)
+    return {"server_died": died, "failed_client_calls": failed}
+
+
+def _w250_dir(run_id: str, plan: str) -> Path:
+    """A plan's directory on the volume: "<plan>" of this run, or "<run-id>/<plan>" of another run."""
+    return Path(RUNS_DIR) / "w250" / (plan if "/" in plan else f"{run_id}/{plan}")
+
+
+@app.function(cpu=4.0, memory=(32 * 1024, 96 * 1024), timeout=3 * 3600, volumes={RUNS_DIR: runs_vol})
+def check_w250(run_id: str, plans: List[str], ref: str, ref_block: str, ref_item: str) -> Dict[str, Any]:
+    """fixtest_check.py for each plan of a w250 run against a reference plan (of the same run, or "<run-id>/<plan>"
+    of another), on the volume: identical answers, memo counts, host-tier hits and the LLM-step span. Writes
+    <plan>/vs_<ref>.json."""
+    runs_vol.reload()
+    out: Dict[str, Any] = {}
+    for name in plans:
+        dst = _w250_dir(run_id, name) / f"vs_{ref.replace('/', '_')}.json"
+        r = subprocess.run([sys.executable, f"{HARNESS}/fixtest_check.py", "--run", str(_w250_dir(run_id, name)),
+                            "--ref", str(_w250_dir(run_id, ref)),
+                            "--ref-block", ref_block, "--ref-item", ref_item, "--out", str(dst)],
+                           capture_output=True, text=True)
+        print(f"=== {name} vs {ref}:{ref_block}/{ref_item} (exit {r.returncode})\n{r.stdout}{r.stderr[-2000:]}", flush=True)
+        out[name] = json.loads(dst.read_text()) if dst.exists() else {"error": r.stderr[-2000:]}
+    runs_vol.commit()
+    return out
+
+
+@app.function(cpu=4.0, memory=(32 * 1024, 96 * 1024), timeout=3 * 3600, volumes={RUNS_DIR: runs_vol})
+def diverge_w250(run_id: str, runs: List[str]) -> str:
+    """w250_diverge.py over plans (items "name=plan:block/item"; plan is of this run, or "<run-id>/<plan>"): which
+    run's answers moved first, and what the server log says about those requests. Writes diverge_<names>.json
+    next to this run's plans."""
+    runs_vol.reload()
+    root = Path(RUNS_DIR) / "w250" / run_id
+    args, names = [], []
+    for item in runs:
+        name, rest = item.split("=", 1)
+        plan, _, where = rest.partition(":")
+        args += ["--run", f"{name}={_w250_dir(run_id, plan)}:{where}"]
+        names.append(name)
+    dst = root / f"diverge_{'_'.join(names)}.json"
+    r = subprocess.run([sys.executable, f"{HARNESS}/w250_diverge.py", *args, "--out", str(dst)], capture_output=True, text=True)
+    runs_vol.commit()
+    return r.stdout.replace(str(Path(RUNS_DIR) / "w250") + "/", "") + (("\n" + r.stderr[-3000:]) if r.returncode else "")
+
+
+@app.function(cpu=2.0, memory=4 * 1024, timeout=3600, volumes={RUNS_DIR: runs_vol})
+def client_errors_w250(run_id: str, plans: List[str]) -> Dict[str, Any]:
+    """The simulation clients' failed model calls (OASIS logs "Agent N error: ..." and the agent skips its action),
+    per plan: [client log, time, agent, message]. A skipped action is a call the other runs made and this one did not."""
+    import re
+
+    runs_vol.reload()
+    pat = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ - social\.agent - ERROR - Agent (\d+) error: (.*)")
+    out: Dict[str, Any] = {}
+    for name in plans:
+        rows = []
+        for f in sorted(_w250_dir(run_id, name).glob("*/clients/*.log")):
+            with open(f, errors="replace") as fh:
+                for line in fh:
+                    m = pat.match(line)
+                    if m:
+                        rows.append([f.name, m.group(1), int(m.group(2)), m.group(3)[:120]])
+        out[name] = rows
+    return out
+
+
 # ----------------------------------------------------------------------------- local entrypoint
+def _spawn_w250(spec: Dict[str, Any], gpu_model: str, tries: int, hold_s: int) -> Any:
+    """Spawn run_w250_plan. With a GPU model, each attempt reports the model it was given (W250_GPU_DICT); a
+    container with another model holds its GPU for hold_s seconds, so the next attempt cannot be given the same
+    one, and then returns. None when no attempt got the model."""
+    if not gpu_model:
+        return run_w250_plan.spawn(spec)
+    d = modal.Dict.from_name(W250_GPU_DICT, create_if_missing=True)
+    for attempt in range(tries):
+        tag = f"{spec['run_id']}/{spec['plan']}/{time.time():.0f}/{attempt}"
+        call = run_w250_plan.spawn({**spec, "require_gpu": gpu_model, "gpu_tag": tag, "hold_s": hold_s})
+        got, t0 = None, time.time()
+        while got is None and time.time() - t0 < 1500:
+            try:
+                got = d.get(tag)
+            except Exception as e:  # noqa: BLE001
+                print(f"... {spec['plan']}: {type(e).__name__} reading the GPU model; retrying", flush=True)
+            if got is None:
+                time.sleep(10)
+        print(f"  {spec['plan']} attempt {attempt + 1}: {call.object_id} has {got}", flush=True)
+        if got == gpu_model:
+            return call
+        if got is None:     # no container in 25 min
+            call.cancel(terminate_containers=True)
+    return None
+
+
 def _await(call: Any, what: str) -> Optional[bytes]:
     """Poll a spawned call until it returns; transient client errors are logged, never raised
     (raising from the local entrypoint cancels the remote input)."""
@@ -856,7 +1366,125 @@ def main(
     arms: str = "",
     follow_graph: str = "none",
     follow_feed: str = "",
+    w250_plans: str = "",
+    w250_smoke: bool = False,
+    w250_gpu_model: str = "",
+    w250_gpu_power: int = 0,
+    w250_gpu_tries: int = 8,
+    w250_gpu_hold_s: int = 240,
+    w250_check: str = "",
+    w250_ref: str = "abl_a_s0:lru/iso_int",
+    w250_diverge: str = "",
+    w250_client_errors: str = "",
+    w250_proxy_backlog: int = 0,
+    w250_normal_server: bool = False,
+    w250_vs_seq: str = "",
+    w250_seed_test: str = "",
+    w250_seed_configs: str = "det,seeded,pytorch,stock",
+    w250_seed_stub: bool = False,
 ) -> None:
+    if w250_vs_seq:   # --w250-vs-seq "s0=<baseline>:<optimized>,s1=..." --run-id <id>: fullsys_vs_seq.py per pair
+        pairs = [[x.split("=", 1)[0].strip(), *[y.strip() for y in x.split("=", 1)[1].split(":")]]
+                 for x in w250_vs_seq.split(",") if x.strip()]
+        res = vs_seq_w250.remote(run_id, pairs)
+        out_dir = REPO / "runs" / "modal" / "w250" / run_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / ("vs_seq_" + "_".join(x[0] for x in pairs) + ".json")).write_text(json.dumps(res, indent=1))
+        for label, o in res["pairs"].items():
+            print(f"{label}: {o['optimized']} vs {o['baseline']}: wall {o['wall_sys_s']} s vs {o['wall_base_s']} s = "
+                  f"{o['wall_base_s'] / max(o['wall_sys_s'], 1):.3f}x; {o['identical']} of {o['new_calls']} answers identical "
+                  f"({o['new_not_in_ref']} not in the baseline, {o['ref_not_in_new']} baseline calls missing); "
+                  f"differ by step {o['differ_by_step']}; memo {o['memo']}", flush=True)
+        t = res["total"]
+        if t.get("wall_sys_s"):
+            print(f"TOTAL: wall {t['wall_sys_s']} s vs {t['wall_base_s']} s = {t['wall_base_s'] / t['wall_sys_s']:.3f}x; "
+                  f"{t.get('identical')} of {t.get('new_calls')} answers identical", flush=True)
+        return
+    if w250_seed_test:   # --w250-seed-test <run-id>/<plan> --run-id <id> [--w250-seed-stub]: seed_test.py on one GPU
+        git_rev = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        sspec = {"run_id": run_id or time.strftime("seed_%Y%m%d_%H%M%S"), "calls_from": w250_seed_test,
+                 "configs": w250_seed_configs, "git_rev": git_rev, "gpu": GPU, "base_image": BASE_IMAGE}
+        fn = run_seed_test_stub if w250_seed_stub else run_seed_test
+        res = _await(fn.spawn(sspec), f"seed test {sspec['run_id']}{' (stub)' if w250_seed_stub else ''}")
+        if res is None:
+            return
+        out_dir = REPO / "runs" / "modal" / "w250" / sspec["run_id"]
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "seed_test_result.json").write_text(json.dumps(res, indent=1))
+        print(f"=== seed test: ok={res['ok']} rc={res['rc']} run {res['run_s']} s on {res['gpu']}; outputs on the volume at "
+              f"w250/{sspec['run_id']}/seed_test/, report in {out_dir / 'seed_test_result.json'}", flush=True)
+        print(json.dumps(res.get("report"), indent=1), flush=True)
+        return
+    if w250_client_errors:   # --w250-client-errors <plans> --run-id <id>: failed model calls in the clients' logs
+        res = client_errors_w250.remote(run_id, [x.strip() for x in w250_client_errors.split(",") if x.strip()])
+        out_dir = REPO / "runs" / "modal" / "w250" / run_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "client_errors.json").write_text(json.dumps(res, indent=1))
+        for name, rows in res.items():
+            times = sorted({r[1] for r in rows})
+            print(f"{name}: {len(rows)} failed calls in {len({r[0] for r in rows})} client logs, at {len(times)} distinct "
+                  f"seconds; messages {dict(__import__('collections').Counter(r[3] for r in rows))}", flush=True)
+            bursts: List[List[Any]] = []
+            for t in times:   # group seconds less than 60 s apart
+                ts = time.mktime(time.strptime(t, "%Y-%m-%d %H:%M:%S"))
+                n = sum(1 for r in rows if r[1] == t)
+                if bursts and ts - bursts[-1][1] < 60:
+                    bursts[-1][1], bursts[-1][2] = ts, bursts[-1][2] + n
+                else:
+                    bursts.append([t, ts, n])
+            print("   bursts (first second UTC, calls): " + ", ".join(f"{b[0][11:]} x{b[2]}" for b in bursts), flush=True)
+        return
+    if w250_diverge:   # --w250-diverge "seq=abl_a_s0:lru/iso_int,stock=abl_a_s1:sys/allsys,..." --run-id <id>
+        print(diverge_w250.remote(run_id, [x.strip() for x in w250_diverge.split(",") if x.strip()]), flush=True)
+        return
+    if w250_check:   # --w250-check <plans> --w250-ref <plan>:<block>/<item> --run-id <id>: compare finished plans' answers
+        ref, _, where = w250_ref.partition(":")
+        blk, _, item = (where or "lru/iso_int").partition("/")
+        res = check_w250.remote(run_id, [x.strip() for x in w250_check.split(",") if x.strip()], ref, blk, item)
+        for name, r in res.items():
+            for b, arms in (r.get("blocks") or {}).items():
+                for arm, x in arms.items():
+                    print(f"{name} {b}/{arm}: {x['identical']} of {x['calls']} answers identical to {w250_ref} "
+                          f"({x['not_in_ref']} not in it); differ by step {x['differ_by_step']}; memo {x['memo']}; "
+                          f"host-tier hits {x['host_hit_calls']}; LLM-step span {x['llm_span_s']} s", flush=True)
+                    fd = x.get("first_diff_by_branch") or {}
+                    print(f"   {len(fd)} of {x.get('branches')} branches have a differing answer; first step and answers "
+                          f"differing at it, per branch: {fd}", flush=True)
+            if r.get("error"):
+                print(f"{name}: {r['error']}", flush=True)
+        return
+    if w250_plans:   # plans/w250/<name>.json as they are, one container each (run_w250_plan)
+        run_id = run_id or time.strftime("w250_%Y%m%d_%H%M%S")
+        names = [x.strip() for x in w250_plans.split(",") if x.strip()]
+        missing = [m for n in names for m in n.split("+") if not (HARNESS_LOCAL / "plans" / "w250" / f"{m}.json").exists()]
+        if missing:
+            raise SystemExit(f"no such plan(s) in bench/oasis_steptime/plans/w250: {missing}")
+        git_rev = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        print(f"run id {run_id}: {len(names)} w250 plan(s){' (smoke: 3 branches, 2 steps)' if w250_smoke else ''}; "
+              f"outputs on the volume at w250/{run_id}/<plan>/", flush=True)
+        calls = {n: _spawn_w250({"run_id": run_id, "plan": n, "smoke": w250_smoke, "gpu": GPU, "base_image": BASE_IMAGE,
+                                 "git_rev": git_rev, "proxy_backlog": w250_proxy_backlog,
+                                 "normal_server": w250_normal_server},
+                                f"{w250_gpu_model} @ {w250_gpu_power} W" if w250_gpu_model and w250_gpu_power else w250_gpu_model,
+                                w250_gpu_tries, w250_gpu_hold_s) for n in names}
+        for n, c in calls.items():
+            print(f"  {n} -> {c.object_id if c is not None else f'NOT STARTED: no {w250_gpu_model} in {w250_gpu_tries} attempts'}", flush=True)
+        calls = {n: c for n, c in calls.items() if c is not None}
+        for n, c in calls.items():
+            res = _await(c, f"w250 {n}")
+            if res is not None:
+                spans = [(ph.get("name") or ph.get("item"), ph.get("ok"), ph.get("skipped")) for ph in res["phases"]]
+                print(f"=== {n}: ok={res['ok']} rc={res['rc']} orchestrate {res['orchestrate_s']} s on {res['gpu']} "
+                      f"({res.get('gpu_power_limit_w')} W limit{', normal server' if res.get('normal_server') else ''}); "
+                      f"server died {res.get('server_died')}; failed client calls {res.get('failed_client_calls')}; "
+                      f"phases {spans}", flush=True)
+                for r in res.get("chain") or []:
+                    print(f"    {r.get('plan')}: ok={r.get('ok')} orchestrate {r.get('orchestrate_s')} s; GPU {r.get('gpu_uuid')}; "
+                          f"failed client calls {r.get('failed_client_calls')}; kept from an earlier attempt "
+                          f"{bool(r.get('kept_from_earlier_attempt'))}", flush=True)
+                if res.get("chain") is not None:
+                    print(f"    all on one GPU: {res.get('same_gpu')}", flush=True)
+        return
     run_id = run_id or time.strftime("rumour_%Y%m%d_%H%M%S")
     spec = {
         "run_id": run_id, "agents": agents, "steps": steps, "warmup_steps": warmup_steps,

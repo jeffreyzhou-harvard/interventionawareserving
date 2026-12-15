@@ -11,13 +11,19 @@ memo counts, and the LLM-step span (first LLM step start to last end over all br
 """
 import argparse
 import glob
+import gzip
 import json
 import os
 from collections import Counter, defaultdict
 
 
+def files(d, pattern):
+    """<d>/<pattern> and its .gz (job.sh and modal_oasis.py compress the per-call records at the end of a run)."""
+    return sorted(glob.glob(os.path.join(d, pattern)) + glob.glob(os.path.join(d, pattern + ".gz")))
+
+
 def jsonl(path):
-    with open(path) as f:
+    with (gzip.open(path, "rt") if path.endswith(".gz") else open(path)) as f:
         for line in f:
             line = line.strip()
             if line:
@@ -39,7 +45,7 @@ def answer(r):
 
 def calls(block_dir, arm=None):
     out = {}
-    for f in glob.glob(os.path.join(block_dir, "calls", "*.jsonl")):
+    for f in files(os.path.join(block_dir, "calls"), "*.jsonl"):
         for r in jsonl(f):
             if r.get("kind") != "call" or (arm and r.get("arm") != arm) or r.get("status") != 200:
                 continue
@@ -49,7 +55,7 @@ def calls(block_dir, arm=None):
 
 def host_hits(block_dir):
     h = defaultdict(lambda: [0, 0])  # arm -> [calls with host hit, host tokens]
-    for f in glob.glob(os.path.join(block_dir, "server_requests", "*.log")):
+    for f in files(os.path.join(block_dir, "server_requests"), "*.log"):
         for d in jsonl(f):
             rid = d.get("id") or ""
             if isinstance(d.get("request_parameters"), dict):
@@ -64,7 +70,7 @@ def host_hits(block_dir):
 
 def spans(block_dir):
     st = defaultdict(list)
-    for f in glob.glob(os.path.join(block_dir, "steps", "*.jsonl")):
+    for f in files(os.path.join(block_dir, "steps"), "*.jsonl"):
         for r in jsonl(f):
             if r.get("n_llm", 0) > 0:
                 st[r["arm"]].append((r["m_start"], r["m_end"]))
@@ -102,6 +108,11 @@ def main():
                     diff_keys.append(k)
             res[arm] = {"calls": len(recs), "identical": same, "not_in_ref": missing,
                         "differ_by_step": dict(sorted(diff_steps.items())), "first_diffs": sorted(diff_keys)[:20],
+                        # per branch: the first step with a differing answer, and how many answers differ at that step
+                        "first_diff_by_branch": {b: [st, sum(1 for k in diff_keys if k[0] == b and k[1] == st)]
+                                                 for b, st in sorted({b: min(k[1] for k in diff_keys if k[0] == b)
+                                                                      for b in {k[0] for k in diff_keys}}.items())},
+                        "branches": len({k[0] for k in recs}),
                         "memo": dict(Counter(r.get("memo") for r in recs.values())),
                         "host_hit_calls": hh.get(arm, [0, 0])[0], "host_tokens": hh.get(arm, [0, 0])[1],
                         "llm_span_s": round(sp[arm], 1) if arm in sp else None}
