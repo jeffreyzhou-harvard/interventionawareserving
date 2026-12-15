@@ -250,6 +250,8 @@ class Runner:
                 env["MW_SGL_EVICT"] = "schedule" if v is True else str(v)
             elif k == "mw-load-wait-forward":  # HiCache load-back waits for the forward stream (review 2026-11-27)
                 env["MW_SGL_LOAD_WAIT_FORWARD"] = "1"
+            elif k == "mw-seeded-sampling":  # request seeds without deterministic mode (sitecustomize.py)
+                env["MW_SGL_SEEDED_SAMPLING"] = "1"
             elif k.startswith("mw-ev-"):
                 env["MW_EV_" + k[len("mw-ev-"):].replace("-", "_").upper()] = str(v)
             elif k.startswith("mw-pf-"):
