@@ -1,0 +1,83 @@
+{
+ "name": "fig5_reuse",
+ "caption": "Prefix-cache reuse, as a share of all prompt tokens per step. Achieved: tokens SGLang served from cache (GPU or host tier) with the cache flushed before each branch. Within branch: longest common prefix with the same agent's previous prompt in the same branch. Cross-branch: longest common prefix with the same agent's prompt at the same step in the control branch, or in the most similar of the other 250 branches. Branches start identical and drift apart, but even at step 16 about 47% of prompt tokens are a prefix some other branch already computed; running branches one at a time discards all of it.",
+ "numbers": {
+  "achieved_pct": 30.2,
+  "host_tier_pct": 1.47,
+  "within_branch_ref_pct": 37.3,
+  "cross_branch_best_pct": 68.2,
+  "cross_branch_ctrl_pct": 57.0,
+  "by_step": {
+   "7": {
+    "achieved": 1.1,
+    "host": 0.0,
+    "within": 0.0,
+    "other": 99.6,
+    "ctrl": 99.2
+   },
+   "8": {
+    "achieved": 17.3,
+    "host": 0.0,
+    "within": 16.3,
+    "other": 97.2,
+    "ctrl": 95.1
+   },
+   "9": {
+    "achieved": 31.6,
+    "host": 0.0,
+    "within": 31.1,
+    "other": 91.7,
+    "ctrl": 77.6
+   },
+   "10": {
+    "achieved": 34.4,
+    "host": 0.0,
+    "within": 34.0,
+    "other": 84.4,
+    "ctrl": 72.5
+   },
+   "11": {
+    "achieved": 30.2,
+    "host": 2.4,
+    "within": 29.6,
+    "other": 83.0,
+    "ctrl": 67.0
+   },
+   "12": {
+    "achieved": 45.7,
+    "host": 6.2,
+    "within": 47.8,
+    "other": 71.8,
+    "ctrl": 52.7
+   },
+   "13": {
+    "achieved": 38.7,
+    "host": 1.4,
+    "within": 41.9,
+    "other": 60.0,
+    "ctrl": 46.8
+   },
+   "14": {
+    "achieved": 41.6,
+    "host": 1.2,
+    "within": 48.4,
+    "other": 53.2,
+    "ctrl": 41.7
+   },
+   "15": {
+    "achieved": 28.5,
+    "host": 1.3,
+    "within": 47.7,
+    "other": 51.6,
+    "ctrl": 38.9
+   },
+   "16": {
+    "achieved": 25.3,
+    "host": 1.6,
+    "within": 45.6,
+    "other": 47.3,
+    "ctrl": 37.5
+   }
+  }
+ }
+}
