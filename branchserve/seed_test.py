@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Does a request seed give the same sample on a normal (non-deterministic) SGLang server?
 
-Michelle, 2026-12-14: "Can we make the same seed work on SGLang without deterministic mode?" SGLang 0.5.10 uses
-request seeds only under --enable-deterministic-inference, which also turns on batch-invariant kernels (the
-1.5-1.7x slowdown). sglang_hooks/sitecustomize.py MW_SGL_SEEDED_SAMPLING=1 (plan flag mw-seeded-sampling) builds the
-seeds on a normal server; with --sampling-backend pytorch the top-k/top-p sampler then uses them.
+SGLang 0.5.10 uses request seeds only under --enable-deterministic-inference, which also turns on batch-invariant
+kernels (a 1.5-1.7x slowdown). sglang_hooks/sitecustomize.py MW_SGL_SEEDED_SAMPLING=1 (plan flag mw-seeded-sampling)
+builds the seeds on a normal server; with --sampling-backend pytorch the top-k/top-p sampler then uses them.
 
-Prompts are real calls from the full optimized run (job 64557587, shard 0; request bodies as recorded: messages,
+Prompts are real calls from the full BranchServe run (job 64557587, shard 0; request bodies as recorded: messages,
 tools, temperature 0.7, top-5 logprobs, max_tokens 1024, the crn seed). `extract` picks them (rules below); `run`
 starts one server per config, one after another, on the same GPU, and per config:
   batch    flush, the 64 test prompts at once
@@ -18,7 +17,7 @@ starts one server per config, one after another, on the same GPU, and per config
            wall time, prompt/cached/output tokens
 Configs (all: triton, chunked prefill 4096, cuda-graph-max-bs 64, lpm, mem-fraction 0.85, MW_SGL_NO_OUTPUT_INSERT=1,
 the full runs' settings without HiCache):
-  det           --enable-deterministic-inference (reference: what the runs so far used)
+  det           --enable-deterministic-inference (reference: what the full runs used)
   seeded        normal + --sampling-backend pytorch + mw-seeded-sampling (the candidate)
   pytorch       normal + --sampling-backend pytorch, no seeds (prices the sampler alone)
   stock         normal, default flashinfer sampler (seed ignored)
@@ -30,9 +29,9 @@ Selection rules (extract): records of shard 0 with kind call, status 200, memo l
 bodies). test = 64 bodies at step 12 with the lowest memo/sha keys; filler = 64 at step 9 the same way; timing =
 the first 256 at step 14 by recorded arrival (m_in).
 
-  python seed_test.py extract --calls '<run>/s0/sys/calls/allsys.r0.*.jsonl' --out prompts.json
-  python seed_test.py run --prompts prompts.json --out <dir> [--configs det,seeded,pytorch,stock] [--stub]
-  python seed_test.py report --out <dir>
+  python branchserve/seed_test.py extract --calls '<run>/s0/sys/calls/allsys.r0.*.jsonl' --out prompts.json
+  python branchserve/seed_test.py run --prompts prompts.json --out <dir> [--configs det,seeded,pytorch,stock] [--stub]
+  python branchserve/seed_test.py report --out <dir>
 """
 import argparse
 import glob

@@ -1,39 +1,29 @@
 #!/usr/bin/env python3
 """Adaptive branch scheduler: capacity-aware group sizing for a forked multi-agent simulation.
 
-Problem. A worker (one SGLang server on one GPU) must run B counterfactual branches of the same simulation from a
-shared fork point for S steps. Within a step every branch issues one LLM call per active agent; the same agents act
-at the same step in every branch (seeded activation). An agent's prompt is [system | profile | memory | feed]: the
-part built before the fork (the "trunk") is identical across branches, the rest diverges as branches drift apart.
-Running branches concurrently lets the prefix cache serve the trunk once for the whole group; running them one at
-a time (the baseline) recomputes it per branch. But a group's KV working set grows with group size and with the
-step (prompts grow with memory), so a group that fits early overflows late and the cache thrashes.
+B branches of one simulation run S steps from a shared fork. Running branches together lets the prefix cache
+serve the part of each prompt built before the fork (the "trunk") once per group; but a group's KV working set
+grows with group size and with the step, so a group that fits early can overflow later.
 
-Model. For step s let W_s be one branch's prompt tokens at that step (sum over its calls) and T_s the part shared
-with every other branch (the trunk; per call, the longest common prefix with the same agent's prompt in another
-branch). A group of K branches running step s together needs about
+Model. For step s let W_s be one branch's prompt tokens (sum over its calls) and T_s the part shared with the
+other branches (per call, the longest common prefix with the same agent's prompt in another branch). A group of
+K branches needs about
         M_s(K) = T_s + K * (W_s - T_s)                                     (tokens of KV)
-to keep every prefix it will reuse resident. With capacity C (the GPU KV pool times a fill target, plus optionally
-the host tier, which a load-back serves far faster than recomputing), the largest group that fits is
+With capacity C (GPU KV pool times a fill target, plus optionally the host tier), the largest group that fits is
         K*_s = max(1, floor((C - T_s) / (W_s - T_s)))          (K*_s = B when W_s - T_s <= 0).
 
-Policy. Groups only split, never merge (merging would need parked branches to catch up): the planned size is the
-running minimum k_s = min(K_max, K*_{s0}, ..., K*_s). The schedule is a split tree. The root runs all B branches
-together from the fork; when k_s drops below the current group size the group is cut, at that step boundary, into
-ceil(size / k_s) near-equal children. Children of one parent run one after another; their members are checkpointed
-at the boundary (run_sim --checkpoint-dir) and resume from it (--mode continue). Order:
-  dfs  run a child's whole subtree before starting its sibling: the running branches keep their own KV (their
-       within-branch reuse) until they finish; a parked sibling resumes with its private prefixes evicted.
-  bfs  run every child for one step-segment before any child goes deeper: keeps the step's trunk warm across
-       siblings but evicts every branch's private prefixes between its segments.
-The trace-driven simulator (kv_sim.py) compares the two, and fixed-K and sequential baselines, on recorded prompts.
+Policy. Groups only split, never merge: the planned size is the running minimum k_s = min(K_max, K*_{s0}, ...,
+K*_s). The root runs all B branches from the fork; when k_s drops below the group size the group is cut at that
+step boundary into ceil(size / k_s) near-equal children, which run one after another. Order:
+  dfs  run a child's whole subtree before its sibling (running branches keep their own KV until they finish).
+  bfs  run every child for one segment before any goes deeper (keeps the step's trunk warm across siblings).
+kv_sim.py compares these with fixed-K and sequential baselines on recorded prompts.
 
-Profiles. W_s and T_s come from a profile: per-step means measured on an earlier run of the same workload
-(`profile_from_calls`, from analyze_w250_full.py's calls.csv), optionally scaled online by the ratio of observed to
-predicted KV use (`replan`).
+Profiles. W_s and T_s are per-step means from an earlier run of the same workload (`profile_from_calls`, from
+analyze_w250_full.py's calls.csv), optionally rescaled online (`replan`).
 
-    python adaptive_sched.py profile --calls calls.csv --out profile.json
-    python adaptive_sched.py plan --profile profile.json --branches 63 --pool 431283 --host-ratio 1.5
+    python branchserve/adaptive_sched.py profile --calls calls.csv --out profile.json
+    python branchserve/adaptive_sched.py plan --profile profile.json --branches 63 --pool 431283 --host-ratio 1.5
 """
 import argparse
 import csv

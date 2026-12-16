@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Classify every prompt token of a w250 run by what happened to it (32-token blocks, per GPU shard).
+"""Classify every prompt token of a w250 run by what happened to it (32-token blocks, per GPU shard). The seq output
+(waste_seq.json) is the data for the token-split figure (Fig. 2).
 
 Categories per block occurrence:
   hit       served from the server's prefix cache (SGLang cached_tokens, rounded down to whole blocks)
@@ -8,15 +9,16 @@ Categories per block occurrence:
   new       first time the block appears on this GPU: even a perfect shared cache must compute it once
   memo      (optimized run only) the call was answered by the proxy memo, so it never reached the server
 
+Modes:
   seq      the sequential baseline (job 63508559), from kv_sim.py's chains.pkl and analysis_full/calls.csv.
-           Same logic as the first version of this analysis (2026-12-01), which the explainer page's Figure M2b uses.
-  fullsys  the optimized run (job 64557587): chains from s*/sys/server_requests/*.log (prompt token ids and the
+  fullsys  the BranchServe run (job 64557587): chains from s*/sys/server_requests/*.log (prompt token ids and the
            server's cached_tokens), memo labels and dispatch times from the proxy records s*/sys/calls/*.jsonl.
-           Calls are taken in the order the proxy sent them upstream (m_up_send). A memo 'hit'/'wait' call is
-           counted as memo; its blocks (the leader's) still count as this branch's history.
+           Calls are taken in the order the proxy sent them upstream (m_up_send). A memo hit/wait call counts as
+           memo; its blocks (the leader's) still count as this branch's history.
 
-    python waste_classify.py seq --analysis <w250_full_seq>/analysis_full --out waste_seq.json
-    python waste_classify.py fullsys --run <w250_fullsys> --out waste_fullsys.json
+Usage:
+    python3 branchserve/waste_classify.py seq --analysis <w250_full_seq>/analysis_full --out waste_seq.json
+    python3 branchserve/waste_classify.py fullsys --run <w250_fullsys> --out waste_fullsys.json
 """
 import argparse
 import collections

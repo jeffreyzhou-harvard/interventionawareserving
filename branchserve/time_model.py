@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Fit the step-time model the scheduler evaluation uses, from the sequential w250 run (analyze_w250_full.py outputs).
+"""Fit the step-time model the scheduler evaluation uses (§5.5, Appendix C), from the sequential w250 run
+(job 63508559; analyze_w250_full.py outputs).
 
 One LLM step of one branch issues ~33 calls together; its wall time is fitted as
     dur = a + b * computed_tokens + c * cached_tokens + d * max_completion_tokens
 (computed = prompt tokens the server prefilled; cached = prompt tokens served from the prefix cache, which still cost
 attention reads; max completion = the step's longest generation, its decode tail). Non-negative least squares (see fit); leave-one-shard-out validation.
-    python time_model.py --calls calls.csv --steps steps.csv --out time_model.json
+    python branchserve/time_model.py --calls calls.csv --steps steps.csv --out time_model.json
 """
 import argparse
 import csv
@@ -36,8 +37,8 @@ def load(calls, steps):
 
 
 def fit(rows):
-    """Non-negative least squares: an unconstrained fit gives a negative intercept, which would credit schedules
-    with fewer group-steps (the concurrent ones) with time they never save. a >= 0 biases against concurrency."""
+    """Non-negative least squares. An unconstrained fit gives a negative intercept, which would credit schedules
+    with fewer group-steps (the concurrent ones) with time they never save; a >= 0 biases against concurrency."""
     from scipy.optimize import nnls
     X = np.array([[1, r[1], r[2], r[3]] for r in rows], float)
     y = np.array([r[4] for r in rows])

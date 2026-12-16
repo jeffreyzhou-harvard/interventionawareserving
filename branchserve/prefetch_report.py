@@ -1,24 +1,15 @@
 """Summary of the schedule-aware KV prefetcher's telemetry (sglang_hooks/mw_prefetch.py), per block.
 
-Reads <pilot>/<block>/policy_hook/prefetch_*.jsonl and prints, and writes to
-<pilot>/prefetch_summary.json, for each block:
-  enabled / mode        the "config" line (or why the prefetcher disabled itself)
-  ops                   copies started, by source (queue lookahead, next-step hints), tokens and GB
-                        moved, copy time (CUDA events) p50 / p90 and the implied GB/s
-  admissions            requests admitted; how many had a pin, how many of those pins had
-                        finished copying by admission (hidden), and the host tokens the stock
-                        path still loaded at admission ("sync_load_tokens", the exposed copies),
-                        for pinned and unpinned requests separately
-  waits / valve / errors  extend batches that waited on a copy in flight; pressure releases;
-                        hook errors (any error means the patch misbehaved: check sglang.log)
-The number to compare across blocks is the exposed-copy share: sync_load_tokens over all host
-tokens brought back (sync + prefetched). Stock HiCache is 1.0 by construction.
+Reads <pilot>/<block>/policy_hook/prefetch_*.jsonl; prints and writes <pilot>/prefetch_summary.json
+with, per block: the config, copies started (by source, tokens, GB, copy time p50/p90, GB/s),
+admissions (pinned, pin finished in time, host tokens the stock path still loaded at admission),
+GPU-side waits, pressure releases and hook errors. The number to compare across blocks is the
+exposed-copy share: sync-loaded host tokens over all host tokens brought back. Stock HiCache is 1.0.
 
---same-work A B: the accuracy check. Prefetching only moves bytes, so every call of block B must
-match block A's call with the same (sim, agent, step, call index): identical prompt and identical
-reply. Prints the fraction identical and the first differing calls.
+--same-work A B: every call of block B must have the same prompt and reply as block A's call with
+the same (sim, agent, step, call index), since prefetching only moves bytes.
 
-Usage: python prefetch_report.py <pilot dir> [--kv-bytes-per-token N] [--same-work hic hicpf]
+Usage: python branchserve/prefetch_report.py <pilot dir> [--kv-bytes-per-token N] [--same-work hic hicpf]
 """
 import argparse
 import glob

@@ -1,5 +1,5 @@
 """MW_SGL_LOAD_WAIT_FORWARD (sglang_hooks/sitecustomize.py): stock HiCache load-backs must wait for the forward
-stream (review 2026-11-27, section 3). Runs the hook in a subprocess against fake SGLang modules."""
+stream. Runs the hook in a subprocess against fake SGLang modules."""
 import json
 import os
 import subprocess

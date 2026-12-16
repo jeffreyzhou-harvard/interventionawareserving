@@ -1,48 +1,43 @@
-"""Generates one set of distinct personas with OASIS's own Twitter generator recipe
-(generator/twitter/gen.py, rag.py, ba.py at OASIS ca8caa5) and cuts every world size from it, so
-persona content does not change with world size (Michelle, 2026-11-01).
+"""Generate one set of distinct personas with OASIS's Twitter generator recipe (generator/twitter/
+gen.py, rag.py, ba.py at OASIS ca8caa5) and cut every world size from it, so persona content does
+not change with world size.
 
-What is OASIS's and what had to be filled in:
-  demographics  gen.py: age bands, MBTI, gender and profession with its probabilities; two topics
-                per persona from the pairs of its first 8 topics (Education never drawn). gen.py
+What comes from OASIS and what had to be filled in:
+  demographics  gen.py: age bands, MBTI, gender and profession with their probabilities; two topics
+                per persona from the pairs of its first 8 topics (Education is never drawn). gen.py
                 passes MBTI and gender to generate_user_profile in swapped order, so its prompts
                 say "gender: INTJ"; fixed here (--keep-oasis-swap reproduces it).
   prompt        rag.py: prompt_tem verbatim, sent as "RAG: {examples}\\n\\nPrompt: {prompt}" in
                 one user message; temperature 0.7 (ChatOpenAI's default); output parsed as the
                 JSON object {realname, username, bio, persona}; 5 retries on failure.
-  examples      rag.py retrieves examples from ./complete_user_char.csv through a prebuilt Chroma
-                store of BAAI/bge-m3 embeddings. Neither file ships with OASIS, so the corpus here
-                is the distinct real profiles bundled with OASIS (anonymous_topic_200_1h and
-                group_polarization), one CSVLoader-style document per profile (name, username,
-                description, user_char), chunked at 1000 characters with 200 overlap. Retrieval:
-                cosine on normalised embeddings, k = 4 (rag.py's as_retriever(top_k=3) is not a
-                retriever option, so langchain's default of 4 applies). The query is the prompt.
+  examples      rag.py retrieves from ./complete_user_char.csv through a prebuilt Chroma store of
+                BAAI/bge-m3 embeddings. Neither ships with OASIS, so the corpus here is the
+                distinct real profiles bundled with OASIS (anonymous_topic_200_1h and
+                group_polarization), one CSVLoader-style document per profile, chunked at 1000
+                characters with 200 overlap. Retrieval: cosine on normalised embeddings, k = 4
+                (langchain's default; rag.py's top_k=3 is not a retriever option). The query is
+                the prompt.
   follow graph  ba.py: uniform random follower -> followee edges without self-follows, 7000 edges
-                on 997 agents (mean out-degree about 7). Drawn per world size at the same mean
-                degree, so a 30-agent world is not a sparse slice of the big one.
-                network.py's topic-based following needs new_stars.csv, which does not ship.
-  posts         previous_tweets empty, as network.py writes them: worlds start with no posts and
-                the warm-up creates them.
-Real names (Michelle, 2026-11-01; --names list, the default): assigned outside the model, because
-Qwen3-4B reused a few names (job 56891403: 185 distinct real names in 4131 replies). Each persona
-gets a distinct full name drawn from data/names.json (build_names.py: SSA first names by 5-year
-birth cohort and sex, from the persona's age and NAME_YEAR; "other" draws from that cohort's unisex
-names; Census 2010 surnames by frequency). The name is added to the prompt's Input block with one
-sentence asking the model to keep it; retrieval still uses OASIS's prompt without it. A reply whose
-realname differs from the assigned one is rejected (name_mismatch). --names model is OASIS's way.
-Duplicates (same username or same real name, case-insensitive, or same persona text) are
-regenerated with a new seed, and so are placeholder usernames (Michelle, 2026-11-01): "user" alone,
-with digits, or with a separator and anything after it (user123, user_61, user_casey). Job 56896703
-kept 35 of them and lost 400 replies to user123 collisions.
+                on 997 agents. Drawn per world size at the same mean degree, so a small world is
+                not a sparse slice of a big one. network.py's topic-based following needs
+                new_stars.csv, which does not ship.
+  posts         previous_tweets empty, as network.py writes them; the warm-up creates the posts.
 
-Every call is stored with its full request and response: top-5 logprobs per token and the
-reasoning trace (`reasoning`, null per call for a non-thinking model, recorded in meta.json).
+Real names (--names list, the default) are assigned outside the model, because Qwen3-4B reuses
+names. Each persona gets a distinct full name from data/names.json (build_names.py), by birth
+cohort and gender. The name is added to the prompt's Input block; retrieval uses OASIS's prompt
+without it. A reply whose realname differs is rejected (name_mismatch). --names model is OASIS's
+way. Duplicates (same username, real name or persona text) and placeholder usernames (user123,
+user_61, ...) are regenerated with a new seed.
+
+Every call is stored with its full request and response, top-5 logprobs per token and the
+reasoning trace (null for a non-thinking model).
 
 Phases (each reads the previous one's files in --out):
   prompts   demographics, retrieval, final prompts       -> prompts.jsonl  (needs the embedder)
   generate  LLM calls, parsing, deduplication             -> calls.jsonl, personas.jsonl
   worlds    one OASIS profile CSV per world size          -> profiles_<n>.csv
-Usage: python gen_profiles.py all --n 1000 --sizes 30,111,400 --url http://127.0.0.1:30000 --out DIR
+Usage: python branchserve/gen_profiles.py all --n 1000 --sizes 250 --url http://127.0.0.1:30000 --out DIR
 """
 import argparse
 import asyncio
@@ -199,7 +194,7 @@ def corpus_docs(oasis_dir):
 
 
 def embed(texts, name, batch=64):
-    if name == "lexical":  # VM tests only: bag-of-words hashing, no model
+    if name == "lexical":  # offline tests only: bag-of-words hashing, no model
         v = np.zeros((len(texts), 4096), dtype=np.float32)
         for i, t in enumerate(texts):
             for w in re.findall(r"\w+", t.lower()):
@@ -363,8 +358,8 @@ def phase_worlds(a):
         path = os.path.join(a.out, f"profiles_{n}.csv")
         with open(path, "w", newline="", encoding="utf-8") as h:
             w = csv.writer(h)
-            # topics: the persona's two interest topics (OASIS's topic-based follow rule,
-            # follow_graph.py core:...); OASIS ignores the column
+            # topics: the persona's two interest topics (used by follow_graph.py); OASIS ignores
+            # the column
             w.writerow(["", "user_id", "name", "username", "following_agentid_list",
                         "previous_tweets", "user_char", "description", "topics"])
             for i, p in enumerate(ps[:n]):  # the first n personas: worlds are nested
@@ -382,7 +377,7 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--oasis-dir", default=os.environ.get("OASIS_DIR", "."))
     ap.add_argument("--embedder", default="BAAI/bge-m3",
-                    help="sentence-transformers model, or 'lexical' for VM tests")
+                    help="sentence-transformers model, or 'lexical' for CPU-only tests")
     ap.add_argument("--k", type=int, default=4)
     ap.add_argument("--keep-oasis-swap", action="store_true",
                     help="reproduce gen.py's swapped MBTI/gender arguments")

@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Figures 1-4 of the paper draft (intro and section 3), sized for one ICML column (3.25 in).
+"""Figures 1-4 of the report, sized for one column (3.25 in).
 
-    python docs/paper/figures/make_figures.py      # writes fig*.pdf and fig*.png next to this file
+Output files and the report figures they are:
+  fig1_fork_concept   Fig. 1  fork and agent-major grouping (schematic)
+  fig2_token_split    Fig. 2  prompt tokens by what happened to them, per step
+  fig4_memory         Fig. 3  cache tokens needed per step against the GPU and host pools
+  fig3_reuse_by_step  Fig. 4  prefix reuse by step
 
-Inputs (copied into data/ on 2026-12-15 so the figures rebuild without the run directories):
-  data/waste_seq.json       ~/ias-sched-evict/branchserve/waste_classify.py seq
-                            --analysis outputs/w250_full_seq/analysis_full (baseline job 63508559)
-  data/memory_by_step.json  distinct 32-token prefix blocks per step from the same chains.pkl (see README.md)
-  data/fig5_reuse.json      fig5_reuse entry of outputs/w250_full_seq/figures/figures.json
+Usage: python3 paper/figures/make_figures.py    # writes fig*.pdf and fig*.png next to this file
+
+Inputs in data/, all from the sequential baseline run (job 63508559), so the figures rebuild without the run:
+  data/waste_seq.json       branchserve/waste_classify.py seq --analysis <w250_full_seq>/analysis_full
+  data/memory_by_step.json  distinct and total 32-token prefix blocks per step on shard s0, computed from
+                            branchserve/kv_sim.py's chains.pkl (kv_sim.py extract); no script here writes it
+  data/fig5_reuse.json      the fig5_reuse entry of figures.json written by branchserve/figures_w250_full.py
 """
 import json
 import os
@@ -24,7 +30,7 @@ W = 3.25  # ICML column width, inches
 
 # Categorical slots 1-4 (validated: CVD and normal-vision separation pass on white).
 REUSED, WITHIN, ACROSS, NEW = "#257de0", "#f47230", "#00b894", "#f2a600"
-# Figure 4's series are other entities: slots 7, 5, 6 (validated as a set).
+# The memory figure (Fig. 3) plots other entities: slots 7, 5, 6 (validated as a set).
 ONE, ALL, DISTINCT = "#6a4ce2", "#ee7fac", "#008a17"
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 
@@ -44,6 +50,7 @@ def save(fig, name):
 
 
 def fig2_token_split():
+    """Report Fig. 2: prompt tokens per step split into reused, wasted within a branch, wasted across branches, new."""
     w = json.load(open(os.path.join(D, "waste_seq.json")))
     cats = [("hit", "Reused", REUSED), ("own_miss", "Wasted within a branch", WITHIN),
             ("cross", "Wasted across branches", ACROSS), ("new", "New", NEW)]
@@ -67,6 +74,7 @@ def fig2_token_split():
 
 
 def fig3_reuse_by_step():
+    """Report Fig. 4 (file fig3_reuse_by_step): reusable and achieved prefix reuse per step."""
     f = json.load(open(os.path.join(D, "fig5_reuse.json")))["numbers"]["by_step"]
     series = [("other", "Reusable across branches", ACROSS), ("within", "Reusable within a branch", WITHIN),
               ("achieved", "Served from baseline cache", REUSED)]
@@ -92,6 +100,7 @@ def fig3_reuse_by_step():
 
 
 def fig4_memory():
+    """Report Fig. 3 (file fig4_memory): cache tokens needed per step on one GPU shard."""
     m = json.load(open(os.path.join(D, "memory_by_step.json")))["s0"]
     pool, both = 431_000, 1_077_500  # GPU KV pool; plus the host tier at 1.5x the pool
     series = [("all", "All 63 branches, all tokens", ALL), ("distinct", "All 63 branches, distinct tokens", DISTINCT),
@@ -120,7 +129,7 @@ def fig4_memory():
 
 
 def fig1_concept():
-    """Schematic: one history forks into branches; at a step, one agent's calls are grouped across branches."""
+    """Report Fig. 1. Schematic: one history forks into branches; at a step, one agent's calls are grouped across branches."""
     fig, ax = plt.subplots(figsize=(W, 1.75))
     ax.set_xlim(0, 10)
     ax.set_ylim(-0.3, 5.4)

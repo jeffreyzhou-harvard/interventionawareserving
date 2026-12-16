@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Where do runs of the same w250 branches stop giving the same answers, and which run moved?
 
-fixtest_check.py counts the answers of one run that differ from a reference. Most of those follow from an earlier
-difference: once one answer in a branch changes, the branch's later prompts change. This script separates the two.
-For every call (branch, step, agent, call) it groups the runs by prompt (messages and tools) and looks at the answers
-inside a group:
+Most differing answers follow from an earlier difference: once one answer in a branch changes, its later prompts
+change. This script separates root differences from those that follow. For every call (branch, step, agent, call)
+it groups the runs by prompt (messages and tools) and compares the answers inside a group:
 
   root       the run's answer differs from every other run that sent the same prompt, and those others agree
              (needs at least three runs with that prompt). `logprob-only` when the text and tool calls are equal.
@@ -16,11 +15,11 @@ Roots that share one server request (memo hands a leader's answer to the branche
 Each event is listed with what the server log says about the request: tokens loaded back from the host tier
 (cached_tokens_details.host), retractions, and the proxy's retry count.
 
-A branch can also leave the others with no root at all: a prompt changes although every earlier answer agreed. For
-those the script prints, per run, the calls that did not return 200, the calls one run made and the others did not,
-and (--explain N) the lines of the first changed prompt of the first N such branches.
+A branch can also diverge with no root: a prompt changes although every earlier answer agreed. For those it prints,
+per run, the calls that did not return 200, the calls only one run made, and (--explain N) the changed lines of the
+first changed prompt of the first N such branches.
 
-  python w250_diverge.py --run seq=<dir>:lru/iso_int --run stock=<dir>:sys/allsys ... --out diverge.json
+Usage: python3 branchserve/w250_diverge.py --run seq=<dir>:lru/iso_int --run stock=<dir>:sys/allsys ... --out diverge.json
 """
 import argparse
 import difflib
@@ -70,7 +69,7 @@ def prompt_text(r):
 
 
 def prompts_of(run_dir, block, arm, keys):
-    """key -> prompt text, for a few keys (a second pass, so that load() keeps only digests)."""
+    """key -> prompt text for a few keys. A second pass, so that load() keeps only digests."""
     out = {}
     for f in files(os.path.join(run_dir, block, "calls"), "*.jsonl"):
         for r in jsonl(f):
@@ -211,7 +210,7 @@ def main():
             print(f"   step {e['step']} agent {e['agent']} {e['request']}: {e['answers']} answers in {len(e['branches'])} "
                   f"branches {e['kinds']}; host tokens {e['host_tokens']}, device {e['device_tokens']}, "
                   f"retractions {e['retractions']}, retries {e['retries']}, memo {e['memo']}")
-    # Branches that left the others: per run and branch, the first call whose prompt is not the majority's
+    # per run and branch: the first call whose prompt is not the majority's
     out["other_records"] = other
     out["first_changed_prompt"], out["only_here"], out["missing_here"] = {}, {}, {}
     names = list(runs)

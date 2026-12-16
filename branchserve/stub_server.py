@@ -1,4 +1,4 @@
-"""Stub OpenAI-compatible server for testing the pilot chain on the VM (no GPU).
+"""Stub OpenAI-compatible server for testing the harness without a GPU (orchestrate.py --stub).
 
 Answers every chat completion with one OASIS tool call (like a post in the feed, or create
 a post) after a delay that grows with prompt length and has a heavy tail (stragglers). It
@@ -6,7 +6,7 @@ mimics the SGLang outputs the analysis parses: /metrics, /health, /flush_cache, 
 metrics export (--export-dir, the shape of SGLang's --export-metrics-to-file records) and
 "Prefill batch" / "Decode batch" lines with millisecond timestamps on stdout.
 
-Usage: python stub_server.py --port 30000 [--export-dir DIR]
+Usage: python branchserve/stub_server.py --port 30000 [--export-dir DIR]
 """
 import argparse
 import asyncio

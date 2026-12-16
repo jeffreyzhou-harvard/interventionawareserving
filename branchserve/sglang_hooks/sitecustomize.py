@@ -1,78 +1,51 @@
-"""Loaded by every Python process of the SGLang server when this directory is on PYTHONPATH
-and MW_SGL_HOOK_DIR is set (orchestrate.py does both, for the server only).
+"""SGLang 0.5.10 startup hooks. Loaded by every Python process of the SGLang server when this directory is on
+PYTHONPATH and MW_SGL_HOOK_DIR is set (orchestrate.py does both, for the server only). Each patch writes a
+"loaded" line to $MW_SGL_HOOK_DIR/kv_<pid>.jsonl when its module imports.
 
-Records the scheduling policy SGLang actually applies (cross-branch X1.5): with
---schedule-policy lpm, SchedulePolicy._determine_active_policy falls back to FCFS whenever
-more than 128 requests wait (sglang 0.5.10 schedule_policy.py:161), and nothing logs it.
-Writes one line per second per scheduler process to $MW_SGL_HOOK_DIR/policy_<pid>.jsonl:
-the configured policy, how many calls returned each active policy, and the largest
-waiting-queue length seen.
+Telemetry (always on)
+- Scheduling policy: with --schedule-policy lpm, SGLang falls back to FCFS whenever more than 128 requests
+  wait, and nothing logs it. Writes one line per second per scheduler process to policy_<pid>.jsonl: the
+  configured policy, how many calls returned each active policy, and the largest waiting-queue length.
+- Per-request scheduler times: stock 0.5.10 loses queue_time, forward_entry_time and the prefill times on
+  their way to the tokenizer (SchedulerReqTimeStats.__setstate__ does not restore enable_metrics, so the
+  detokenizer re-pickles the stats as {}). The patch sets the flag on unpickling a non-empty state.
+- KV pressure, to kv_<pid>.jsonl:
+    "retract"  one line per ScheduleBatch.retract_decode that retracted or aborted anything: per request
+               rid, prompt and output length, retraction count; new_token_ratio and pool state before/after.
+    "evict"    one line per second of RadixCache.evict calls: tokens asked for and freed, nodes, freed
+               tokens by node depth and idle age, and up to 16 sample nodes.
+    "admit"    one line per second of PrefillAdder.add_one_req calls: results by kind (CONTINUE,
+               NO_TOKEN = no KV room, OTHER), rids refused for lack of room, least room at a refusal,
+               running batch size and new_token_ratio.
+    "pool"     with every evict/admit line: pool size, free, evictable and protected tokens.
+    "hicache"  per-second HiCache traffic (see _patch_hicache).
 
-Also restores the per-request scheduler times in the reply meta_info and the
---export-metrics-to-file records (queue_time, forward_entry_time, prefill_finished_time,
-prefill_waiting/launch_latency; found in timing pilot 56900853). SchedulerReqTimeStats
-pickles its times only when its enable_metrics is set (req_time_stats.py __getstate__), but
-__setstate__ does not restore that flag, and the stats travel scheduler -> detokenizer ->
-tokenizer: the detokenizer's copy re-pickles as {}, so the tokenizer saw queue_time 0.0 and
-inference_time = finished_time - 0. The patch sets the flag on unpickling a non-empty state.
-
-KV-cache pressure (cross-branch X1.3 at K = 8 and later steps; Michelle 2026-11-01: track
-what happens when the KV pool overflows), to $MW_SGL_HOOK_DIR/kv_<pid>.jsonl:
-  "retract"  one line per ScheduleBatch.retract_decode that retracted or aborted anything: per
-             request rid, prompt and output length (the tokens it must prefill again), its
-             retraction count; new_token_ratio before and after; pool state before and after.
-  "evict"    one line per second with RadixCache.evict calls: tokens asked for and freed, nodes,
-             freed tokens by node depth (tokens from the root: shared prompt vs an agent's tail)
-             and by idle age, and up to 16 sample nodes (depth, length, age, hit count).
-  "admit"    one line per second with PrefillAdder.add_one_req calls: results by kind
-             (CONTINUE, NO_TOKEN = no KV room, OTHER), the distinct rids refused for lack of room,
-             the least room seen at a refusal, the running batch size and new_token_ratio.
-  "pool"     with every evict/admit line: pool size, free, evictable (cached, unreferenced) and
-             protected (in use by running requests) tokens.
-Every scheduler process also writes "loaded" once, naming the patched classes, so the probe can
-tell a hook that loaded but saw no pressure from one that never loaded.
-
-MW_SGL_NO_OUTPUT_INSERT=1 (2026-11-06, docs/oasis_rumour_and_determinism.md): keeps generated
-tokens out of the radix cache. In deterministic mode (SGLang 0.5.10 and 0.5.23) KV written by the
-decode kernel is not interchangeable with KV the prefill kernel writes for the same token, and a
-finished request's outputs are inserted into the tree, so a later prompt whose cache hit extends
-into a previous reply gets different logits than a cold prefill (cache_invariance.py). 0.5.10 has
-`CacheInitParams.disable_finished_insert` for exactly this, unwired (removed in 0.5.21, so on
-0.5.21+ this hook warns and does nothing); this sets it on every RadixCache, so only prefilled prompts are cached (the next step then recomputes the previous
-reply, ~200 tokens of a ~15k prompt). Logged as "RadixCache.disable_finished_insert" in "loaded".
-
---radix-eviction-policy accepts fifo, mru, filo and priority as well (2026-11-07, eviction experiments in
-docs/oasis_rumour_and_determinism.md): 0.5.10's CLI lists only lru/lfu/slru (server_args.py
-RADIX_EVICTION_POLICY_CHOICES) while RadixCache maps all seven names to a strategy (radix_cache.py), and
-server_args.py offers add_radix_eviction_policy_choices for extending the list; _patch_server_args calls
-it. A version whose cache does not know the name fails at start-up with "Unknown eviction policy".
-
-MW_SGL_PREFETCH=queue|hints|both (2026-11-20, docs/kv_host_prefetch.md): schedule-aware host -> device
-prefetch for --enable-hierarchical-cache, in mw_prefetch.py next to this file. Patches the Scheduler
-(hint intake, admission, run_batch, idle loop), HiRadixCache.init_load_back (counts the copies still
-made at admission) and the HTTP server (POST /mw/prefetch, the client's next-step schedule). Off
-unless the variable is set; logs to $MW_SGL_HOOK_DIR/prefetch_<pid>.jsonl.
-
-MW_SGL_EVICT=schedule (2026-11-22, docs/kv_host_prefetch.md "Schedule-aware eviction"): replaces the
-tree cache's LRU eviction strategy with one that evicts the prefix whose next use is furthest away,
-from the agent schedule (hints, else arrival order). Also in mw_prefetch.py; patches the same Scheduler
-and HTTP hooks plus RadixCache.cache_(un)finished_req and _split_node (tag nodes with their agent).
-Works with or without --enable-hierarchical-cache and with any MW_SGL_PREFETCH mode.
-
-MW_SGL_LOAD_WAIT_FORWARD=1 (2026-11-28, docs/reviews/2026-11-27-systems-review.md section 3): stock HiCache load-back
-(HiCacheController.start_loading) makes its copy stream wait only on the scheduler stream. Under the overlap
-scheduler the batch launched last may still be running on forward_stream, and with MW_SGL_NO_OUTPUT_INSERT a
-finished request's slots (including the one that batch still writes for the request's extra overlap step) are
-freed and can be handed to a load-back, whose host -> device copy that batch then overwrites. Pilot 63714890 saw
-host-loaded prefixes that were not bit-exact. This makes the load stream also wait for everything queued on the
-scheduler's forward_stream (the same wait mw_prefetch.py's own copies do). Logged as
-"HiCacheController.start_loading(wait forward)" in "loaded"; counts in kv_<pid>.jsonl as "load_wait_forward".
-
-MW_SGL_SEEDED_SAMPLING=1 (2026-12-14, Michelle: "Can we make the same seed work on SGLang without deterministic
-mode?"): per-request seeds without --enable-deterministic-inference (see _patch_seeded_sampling). Pair it with
---sampling-backend pytorch. Same seed and same logits give the same token; without batch-invariant kernels the
-logits for one prompt still move slightly with the batch, so a near-tie can flip. Logged as
-"SamplingBatchInfo.from_schedule_batch(seeded sampling)" in "loaded"; counts as "seeded_sampling".
+Switches
+- MW_SGL_NO_OUTPUT_INSERT=1 (no output insert): keeps generated tokens out of the radix cache. In
+  deterministic mode, KV written by the decode kernel is not interchangeable with KV the prefill kernel
+  writes for the same token, so a prompt whose cache hit extends into an earlier reply gets different
+  logits than a cold prefill (cache_invariance.py). Sets 0.5.10's unwired
+  `CacheInitParams.disable_finished_insert` on every RadixCache, so only prefilled prompts are cached; the
+  next step recomputes the previous reply (about 200 tokens of a 15k-token prompt). The field was removed
+  in 0.5.21; there this hook warns and does nothing.
+- --radix-eviction-policy also accepts fifo, mru, filo and priority: 0.5.10's CLI lists only lru/lfu/slru
+  while RadixCache implements all seven; _patch_server_args extends the list.
+- MW_SGL_PREFETCH=queue|hints|both: schedule-aware host -> device prefetch for
+  --enable-hierarchical-cache (HiCache prefetch), in mw_prefetch.py next to this file. Patches the
+  Scheduler, HiRadixCache.init_load_back and the HTTP server (POST /mw/prefetch). Logs to
+  prefetch_<pid>.jsonl.
+- MW_SGL_EVICT=schedule (schedule-aware eviction): replaces LRU eviction with one that evicts the prefix
+  whose next use is furthest away, from the agent schedule (hints, else arrival order). Also in
+  mw_prefetch.py. Works with or without --enable-hierarchical-cache.
+- MW_SGL_LOAD_WAIT_FORWARD=1 (load-back wait fix): stock HiCache load-back makes its copy stream wait only
+  on the scheduler stream. Under the overlap scheduler the last-launched batch may still run on
+  forward_stream, and with MW_SGL_NO_OUTPUT_INSERT a finished request's slots can be freed and handed to a
+  load-back whose host -> device copy that batch then overwrites (job 63714890 saw host-loaded prefixes
+  that were not bit-exact). This makes the load stream also wait on forward_stream. Counted as
+  "load_wait_forward".
+- MW_SGL_SEEDED_SAMPLING=1: per-request seeds without --enable-deterministic-inference (see
+  _patch_seeded_sampling). Pair with --sampling-backend pytorch. Without batch-invariant kernels the
+  logits still move slightly with the batch, so a near-tie can flip. Counted as "seeded_sampling".
 """
 import os
 import sys
@@ -312,7 +285,7 @@ if _DIR:
         _loaded("PrefillAdder.add_one_req")
 
     def _patch_hicache(mod):
-        """Per-second HiCache traffic (kind "hicache" in kv_<pid>.jsonl; 2026-11-25, systems figures).
+        """Per-second HiCache traffic (kind "hicache" in kv_<pid>.jsonl).
         HiRadixCache overrides evict, so the RadixCache.evict record above never sees it. Counts, in
         tokens: backed up device -> host (write_backup, the write-through copies), demoted (device
         copy dropped, host copy kept), dropped (no host copy: must be recomputed), host-evicted
@@ -445,7 +418,7 @@ if _DIR:
 
     def _patch_server_args(mod):
         """Let --radix-eviction-policy take every name RadixCache implements, not only the three the
-        CLI lists (see the module docstring)."""
+        CLI lists."""
         add = getattr(mod, "add_radix_eviction_policy_choices", None)
         have = getattr(mod, "RADIX_EVICTION_POLICY_CHOICES", None)
         if add is None or have is None:

@@ -1,13 +1,11 @@
-"""Divergence analysis on the 251-branch A100 run (job 63508559), for paper §3.5.
+"""Prompt divergence across branches of the 251-branch run (job 63508559), for paper §3.5.
 
-Same per-pair analysis as divergence_cause.py (which ran on the four-branch MIG systems test, not used
-in the paper), applied to the full run's proxy records. Pairs: every branch against the control, plus
-N_RAND random branch pairs (seeded). For each pair and each (agent, step) both branches run, it finds
-the first differing message of the agent's first call and classifies it (current feed vs history;
-rumour vs other content), checks persistence (once an agent differs, does it differ at every later
-step?), and counts per step the share of active agents whose prompt differs.
+Pairs: every branch against the control, plus --n-rand random branch pairs (seeded). For each pair and each
+(agent, step) both branches run, finds the first differing message of the agent's first call and classifies it
+(current feed vs history; rumour vs other content), checks whether the difference persists at later steps, and
+counts per step the share of active agents whose prompt differs. Uses the helpers in divergence_cause.py.
 
-Usage: python divergence_full.py <run dir> --out <json> [--n-rand 500] [--seed 0]
+Usage: python3 branchserve/divergence_full.py <run dir> --out <json> [--n-rand 500] [--seed 0]
 Reads <run dir>/s*/lru/calls/iso_int.r0.<branch>.jsonl.
 """
 import argparse, collections, glob, json, os, random, statistics, sys

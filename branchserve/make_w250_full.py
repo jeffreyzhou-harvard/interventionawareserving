@@ -1,15 +1,13 @@
-"""Plans for the full w250 water-rumour run (Michelle, 2026-11-24): ctrl + one branch per seed
-agent (0..249), 10 LLM steps each, sequential only (one branch at a time per server, cache
-flushed before each), forked from job 62879616's warm-up snapshot. Server = the systems test's
-lru block (HiCache LRU, write_through, ratio 1.5, lpm), so a later concurrent run on the same
-settings compares like for like.
+"""Plans for the sequential w250 baseline (a), job 63508559: ctrl + one branch per seed agent (0..249),
+10 LLM steps each, one branch at a time per server with the cache flushed before each, forked from job
+62879616's warm-up snapshot. Server: HiCache LRU, write_through, ratio 1.5, lpm.
 
-The 251 branches are split round-robin over K shards, one per GPU in the job (w250_full_job.sh
-starts one orchestrate.py per shard, each with its own server, ports and run directory). Each
-shard is a `rounds` item (round_steps = max_steps = 10): per-step checkpoints, so a job that hits
-its time limit resumes where it stopped (rerun with the same run directory).
+The 251 branches are split round-robin over K shards, one per GPU (w250_full_job.sh starts one
+orchestrate.py per shard, each with its own server, ports and run directory). Each shard is a `rounds`
+item with per-step checkpoints, so a job that hits its time limit resumes when rerun with the same run
+directory.
 
-Usage: python make_w250_full.py [--shards 4] [--stub] -> plans/w250/full_s<i>.json (or full_stub_s<i>.json)
+Usage: python branchserve/make_w250_full.py [--shards 4] [--stub] -> plans/w250/full_s<i>.json (or full_stub_s<i>.json)
 """
 import argparse
 import copy
@@ -22,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shards", type=int, default=4)
-    ap.add_argument("--stub", action="store_true", help="VM stub check: 3 branches per shard, 2 steps")
+    ap.add_argument("--stub", action="store_true", help="stub-server check: 3 branches per shard, 2 steps")
     a = ap.parse_args()
     base = json.load(open(os.path.join(HERE, "plans/w250/systems.json")))
     lru = next(b for b in base["blocks"] if b["id"] == "lru")

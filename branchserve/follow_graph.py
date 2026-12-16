@@ -1,23 +1,21 @@
-"""Follow graph for the OASIS rumour workload, and grouping of seeder branches by graph distance.
+"""Follow graph for the OASIS rumour workload, and grouping of seeder branches by graph distance
+(Appendix D.3).
 
-Why: branch b<k> is "agent k posts the rumour at t*". Two branches send identical prompts for an
-agent only until that agent sees something either seed touched, so how much two branches can
-share depends on how much their seeds' audiences overlap. With a follow graph, a post reaches the
-poster's followers first, then the followers of whoever reposts or quotes it, so seeds that are
-close in the graph should have overlapping audiences, and branches whose seeds are close should
-share more when run together. Before 2026-11-21 every world had no follow graph at all:
-OASIS ca8caa5's generate_twitter_agent_graph ignores the profiles' following_agentid_list, so
-the only channels were the random recommender and comments, and "which agent seeds it" barely
-mattered (docs/midterm_report_sections.md §3). run_sim.py --follow-graph seeds one.
+Branch b<k> is "agent k posts the rumour at t*". Two branches send identical prompts for an agent
+only until that agent sees something either seed touched, so how much two branches can share
+depends on how much their seeds' audiences overlap. Seeds close in the follow graph should have
+overlapping audiences. OASIS ca8caa5's generate_twitter_agent_graph ignores the profiles'
+following_agentid_list, so run_sim.py --follow-graph adds the edges itself.
 
 Graph specs (run_sim.py --follow-graph, modal_oasis.py --follow-graph):
-  none                      no follows (the behaviour of every earlier run)
+  none                      no follows (OASIS's default behaviour)
   profile                   the profiles' following_agentid_list (gen_profiles.py: uniform random,
                             mean out-degree 7), restricted to the world's agents
   ring:k=4,p=0.1,seed=7     directed Watts-Strogatz: agent i follows its k nearest ring neighbours
                             (k/2 on each side); each edge is rewired to a uniform random followee
                             with probability p. Ring distance gives near and far seeds in a small
                             world; p adds the shortcuts real graphs have
+  core:c=196,p=0.1,seed=7   OASIS paper App. E.2: regular agents follow topic-matched core users
 Edges are (follower, followee) pairs of agent ids (OASIS user_id = agent_id).
 
 Distances:
@@ -32,8 +30,8 @@ inside groups, "far" maximises it; same branches, same group sizes, so the two g
 only in which branches share the server. Exhaustive over partitions when there are at most
 MAX_PARTITIONS, greedy otherwise.
 
-    python follow_graph.py plan --n 30 --graph ring:k=4,p=0.1,seed=7 --groups 4 --size 2
-    python follow_graph.py plan --n 30 --graph ring:k=4,p=0.1,seed=7 --seeds 1,2,9,10 --size 2
+    python branchserve/follow_graph.py plan --n 30 --graph ring:k=4,p=0.1,seed=7 --groups 4 --size 2
+    python branchserve/follow_graph.py plan --n 30 --graph ring:k=4,p=0.1,seed=7 --seeds 1,2,9,10 --size 2
 
 prints the graph's distances, the seeds and both groupings, and the --branches / --arms strings
 for scripts/modal_oasis.py.
@@ -112,8 +110,8 @@ def build(spec, n, profiles=None):
 
 
 def read_topics(profiles, n):
-    """Agent id -> set of its interest topics (the profiles CSV's `topics` column, a JSON list;
-    gen_profiles.py writes it since 2026-11-22)."""
+    """Agent id -> set of its interest topics (the profiles CSV's `topics` column, a JSON list,
+    written by gen_profiles.py)."""
     if not profiles:
         raise ValueError("follow graph 'core' needs the profiles CSV")
     topics = {}

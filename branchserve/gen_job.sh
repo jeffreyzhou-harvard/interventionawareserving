@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Cannon GPU job: generates the persona set every world is cut from (gen_profiles.py), with
-# Qwen3-4B-Instruct-2507 on SGLang. Fits one gpu_test MIG 3g.20gb slice (fairshare-exempt).
-# Needs setup_client_env.sh first (caches the model and BAAI/bge-m3). From the repo root:
-#   printf 'gpu_test\n02:00:00\n4\n32G\n' | FAS_NODEPS=1 FAS_EXEMPT_ONLY=1 fas gpu \
-#       env GIT_REV=$(git rev-parse HEAD) bash branchserve/gen_job.sh
+# Slurm GPU job: generates the persona set every world is cut from (gen_profiles.py), with
+# Qwen3-4B-Instruct-2507 on SGLang. Fits a 20 GB GPU (e.g. an A100 MIG 3g.20gb slice), 4 cores, 32 GB RAM.
+# Needs setup_client_env.sh first (caches the model and BAAI/bge-m3). Run from the repo root:
+#   GIT_REV=$(git rev-parse HEAD) bash branchserve/gen_job.sh
+# Env: N personas (1500), SIZES world sizes (30,111), MODEL, ENV (SGLang venv), OASIS_DIR.
+# Output: outputs/profiles/gen_<job id>/ (profiles_<n>.csv per size, calls.jsonl.gz, sglang.log).
 set -euo pipefail
 HERE=branchserve
 ENV=${ENV:-$HOME/envs/mw-smallville}

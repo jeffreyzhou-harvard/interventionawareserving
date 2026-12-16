@@ -1,5 +1,4 @@
-"""OASIS world construction and the fork layer (snapshot at a step boundary, restore into a
-branch), ported from spikes/oasis_fork/fork_spike.py (exact restore verified there).
+"""OASIS world construction and the fork layer: snapshot at a step boundary, restore into a branch.
 
 A snapshot holds the SQLite DB, every agent's raw memory records, the Twitter clock, the
 global RNG state and the recsys module globals. Restoring builds a fresh env over a copy
@@ -29,7 +28,7 @@ from oasis.social_platform.typing import RecsysType
 
 RECSYS_GLOBALS = ["user_previous_post_all", "user_previous_post", "user_profiles", "t_items",
                   "u_items", "date_score"]
-# R5.3: the interactions that can change other agents' feeds (like, repost, quote, comment,
+# the interactions that can change other agents' feeds (like, repost, quote, comment,
 # follow), on top of OASIS's default Twitter set.
 ACTIONS = [ActionType.CREATE_POST, ActionType.LIKE_POST, ActionType.REPOST, ActionType.FOLLOW,
            ActionType.DO_NOTHING, ActionType.QUOTE_POST, ActionType.CREATE_COMMENT]
@@ -62,10 +61,9 @@ def configure(action_set="default", feed="default"):
 def _patch_quote_reports():
     """OASIS ca8caa5 bug: PlatformUtils._add_comments_to_posts sets num_reports only for common
     posts and reposts, so a feed holding a quote post raises UnboundLocalError (the whole
-    refresh fails; 59 of 120 refreshes in smoke job 56941866, 13-22 of 60 per sim in timing
-    pilot 56915450), or, after another post in the same feed, shows that post's count. Fix:
-    read num_reports for every post first; reposts and common posts still overwrite it as
-    before. Patched in the source at import, so a changed OASIS fails here, not mid-run."""
+    refresh fails) or shows the count of an earlier post in the same feed. Fix: read
+    num_reports for every post first; reposts and common posts still overwrite it as before.
+    Patched in the source at import, so a changed OASIS fails here, not mid-run."""
     f = PlatformUtils._add_comments_to_posts
     src = textwrap.dedent(inspect.getsource(f))
     old = """        if post_type_result is None:
@@ -140,9 +138,9 @@ def seed_follows(platform, edges):
 
 
 def subset_profiles(src, n, dst):
-    """First n profiles of src (their follow lists may name later agents, as in the spike).
-    Parsed as CSV: profile fields span several lines, so taking the first n + 1 lines keeps
-    fewer than n agents (why the spike made 28 calls per step for "30" agents)."""
+    """First n profiles of src (their follow lists may name later agents). Parsed as CSV:
+    profile fields span several lines, so taking the first n + 1 lines would keep fewer than
+    n agents."""
     with open(src, newline="") as f:
         rows = list(csv.reader(f))
     if len(rows) - 1 < n:
@@ -170,8 +168,7 @@ async def build_env(profiles, db_path, model):
                         following_post_count=p["following_post_count"])
     # OasisEnv holds a 128-slot semaphore across each agent's whole step. With fixed apply order
     # every agent must render before any acts, so above 128 agents the holders wait on agents
-    # that cannot get a slot (deadlock, seen on the stub at 222 agents). One slot per agent;
-    # unchanged at <= 128 agents.
+    # that cannot get a slot (deadlock). One slot per agent; unchanged at <= 128 agents.
     n = max(128, len(list(graph.get_agents())))
     env = oasis.make(agent_graph=graph, platform=platform, semaphore=n)
     env.mw_semaphore = n

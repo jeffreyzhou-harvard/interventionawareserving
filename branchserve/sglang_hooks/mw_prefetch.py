@@ -1,52 +1,27 @@
-"""Schedule-aware host -> device KV prefetch for SGLang's hierarchical cache (MW_SGL_PREFETCH).
+"""Schedule-aware host -> device KV prefetch and eviction for SGLang's hierarchical cache.
 
-Within a branch the order in which agents call the model is fixed and known ahead: every agent
-acts every step, and the harness decides who acts next (docs/kv_host_prefetch.md). The
-hierarchical cache (--enable-hierarchical-cache, write_through) already streams every cached
-prefix to pinned CPU RAM and drops the device copy under pressure instead of deleting it. But it
-copies an evicted prefix back only when its request is admitted (PrefillAdder.add_one_req ->
-HiRadixCache.init_load_back -> load_back), so the copy runs in the critical path of that
-request's prefill: the forward waits layer by layer for the host-to-device copy. This module
-starts those copies earlier, on its own CUDA stream, in schedule order, so that they overlap the
-batches already running:
+Startup hook loaded by sitecustomize.py. Within a branch the order in which agents call the
+model is known ahead, so evicted prefixes can be copied back from host RAM before their request
+is admitted, on a separate CUDA stream that overlaps running batches. Stock HiCache copies them
+back only at admission, in the request's critical path.
 
-  queue   lookahead into the waiting queue: the first MW_PF_LOOKAHEAD requests, in the order the
-          scheduler will admit them, get their host-resident prefix copied back while earlier
-          prefill / decode batches run (no client change; helps when admission is limited by the
-          chunked-prefill budget or batch slots, not by KV room).
-  observe no prefetching, same telemetry: the baseline for plain HiCache (how many host tokens
-          its admission path copies back in the critical path).
-  hints   the next step's schedule, sent by the client (POST /mw/prefetch {"sim", "step",
-          "agents": [ids in order], "key_sim"}): during the tail of a step and the gap before
-          the next one (no request waiting), each hinted agent's latest prompt, which is the
-          prefix of its next prompt, is copied back and pinned, in order, MW_PF_WINDOW agents at
-          a time, until that agent's next request is admitted.
+MW_SGL_PREFETCH modes:
+  queue    prefetch for the first MW_PF_LOOKAHEAD requests of the waiting queue, in admission order.
+  observe  no prefetching; same telemetry (baseline for plain HiCache).
+  hints    the client posts the next step's schedule (POST /mw/prefetch {"sim", "step",
+           "agents", "key_sim"}); between steps each hinted agent's latest prompt is copied back
+           and pinned, MW_PF_WINDOW agents at a time, until its next request is admitted.
+  both     queue + hints.
+MW_SGL_EVICT=schedule replaces LRU eviction with Belady on the known schedule (ScheduleModel).
 
-The copy is bit-exact (the host copy was written from the same device KV), so outputs are the
-same as with a device hit; with MW_SGL_NO_OUTPUT_INSERT only prefilled tokens are cached, so a
-prefetched prefix is also identical to a recompute in deterministic mode (same-work 1.0).
+The copy is bit-exact, so outputs match a device hit. All decisions run on the scheduler thread.
+Loads lock their tree path until the request is admitted; extend batches wait (GPU-side) for
+copies in flight; pins are capped at MW_PF_MAX_PINNED of the pool and released under pressure.
+TP/PP > 1 is not supported.
 
-Safety (all decisions are made on the scheduler thread, like SGLang's own tree updates):
-- A load allocates device slots (evicting unpinned LRU nodes if MW_PF_EVICT=1, never below the
-  MW_PF_RESERVE headroom), points the tree nodes at them and locks the path (inc_lock_ref), as
-  HiRadixCache.load_back does; the lock is dropped only after the copy finished and the target
-  request was admitted (or the pin expired / was released under pressure).
-- The copy stream first waits for everything already queued on the forward and schedule streams
-  (slots freed by a finished request may still be read by an in-flight batch in overlap mode).
-- Before any extend / mixed batch runs, the forward and schedule streams wait for every copy
-  still in flight (GPU-side wait, no CPU stall), because a newly admitted request may read
-  prefetched slots and a node split can move them to a node this module does not track.
-- Pins are capped at MW_PF_MAX_PINNED of the pool; when a prefill finds no room while requests
-  wait, hint pins and queue pins past the head are released (pressure valve).
-- TP > 1 is not supported (decisions would have to be identical across ranks): disabled there.
-
-Telemetry: $MW_SGL_HOOK_DIR/prefetch_<pid>.jsonl ("config", "op", "done", "admit", "wait",
-"valve", "state" lines), summarised by prefetch_report.py. "admit" records, per admitted request,
-how many host tokens the stock path still had to load at admission ("sync_load_tokens": the
-exposed copies) and whether a prefetch for it had finished in time.
-
-The pure scheduling logic (Prefetcher) talks to the tree only through a TreeOps object, so it is
-unit-tested on CPU with a fake (tests/test_mw_prefetch.py); SGLangTreeOps is the real one.
+Telemetry: $MW_SGL_HOOK_DIR/prefetch_<pid>.jsonl, summarised by prefetch_report.py.
+Prefetcher talks to the tree only through a TreeOps object, so tests/test_mw_prefetch.py runs it
+on CPU with a fake; SGLangTreeOps is the real one.
 """
 import json
 import os
@@ -166,9 +141,7 @@ class Prefetcher:
         """Device tokens the chunked prefill in progress still has to allocate. SGLang budgets a
         long prompt once, at its first chunk; later chunks are allocated even when the budget is
         gone (PrefillAdder.add_chunked_req), counting on the free and evictable tokens it saw
-        then. A pin taken mid-prompt takes those tokens away: job 63161490 (2026-11-23) died
-        with 'Out of memory ... Available tokens: 480 (evictable_size=0)' while one queue pin
-        held 11.7k of 63k tokens during a long chunked prefill."""
+        then, so a pin taken mid-prompt can make a later chunk run out of memory."""
         r = getattr(self.sched, "chunked_req", None)
         if r is None:
             return 0
@@ -457,8 +430,6 @@ class ScheduleModel:
     - 0 while one of the agent's calls is queued or running (its prefix is needed now). In OASIS all
       agents of a step call at once, so the whole step is queued together; a call counts as done
       only when it finishes (on_finish, from RadixCache.cache_finished_req), not when it arrives.
-      (The first version counted arrival as done and evicted the prefixes of waiting requests
-      first: Cannon job 62774205, ctrl hit 0.19 vs LRU 0.40 at LLM step 12.)
     - an agent that has not called yet in the sim's current step: its position in that step;
     - one whose call finished: N + its position in the next step, so the same agents (latest in
       the plan's order) are evicted every step and the rest stay resident (Belady on a cyclic
@@ -548,10 +519,9 @@ class ScheduleModel:
         self._touch()
 
     def _stale(self, sim):
-        """No activity of its own for evict_stale_s, and none from any sim at its current step either. Under lockstep
-        (orchestrate do=adaptive) a branch whose calls of step t are done sits idle until the slowest branch finishes
-        t, which can take longer than evict_stale_s; it is still live while any branch at step t is active
-        (adversarial review 2026-11-27: otherwise every sim went stale mid-step and eviction fell back to LRU)."""
+        """No activity of its own for evict_stale_s, and none from any sim at its current step either.
+        Under lockstep a branch that finished step t waits for the slowest branch, which can take
+        longer than evict_stale_s; it stays live while any branch at step t is active."""
         now = self.clock()
         t = self.t_last.get(sim)
         if t is None:

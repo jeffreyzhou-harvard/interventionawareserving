@@ -1,6 +1,5 @@
-"""Did the seeded rumour spread? An offline check over one orchestrate.py run, for Michelle's
-first next step (2026-11-06): a one-branch run of the intervention, one agent seeds a rumour,
-check that it actually spreads; and her worry that the 4B model may not be using the tools.
+"""Did the seeded rumour spread? An offline check over one orchestrate.py run: whether the seed post spreads,
+and whether the model uses the tools. rumour_full.py calls sim_check on every branch of the full run.
 
 Per sim (warm-up and every arm branch), from the block's records and the sim's final DB:
   replies    how the model's replies came back, per call: a parsed tool call; text holding an
@@ -16,9 +15,10 @@ Per sim (warm-up and every arm branch), from the block's records and the sim's f
              mention the rumour's keywords, for reading.
   vs ctrl    with a no-intervention branch in the same arm (seed_agent -1, same RNG key), per
              step: agent-steps whose prompt, and whose actions, are identical across the two
-             branches. With stable ids (README decision 3) what differs is the seed post's
-             effect, so this is the intervention's footprint.
-Usage: python rumour_check.py <run dir> [--keywords w1,w2,...] [--out FILE.json]
+             branches. Ids are stable across branches, so what differs is the seed post's
+             effect: the intervention's footprint.
+
+Usage: python3 branchserve/rumour_check.py <run dir> [--keywords w1,w2,...] [--out FILE.json]
 Keywords default to the seed text's words of 7+ letters. Prints a report; writes the JSON
 (default <run dir>/rumour_check.json).
 """
@@ -181,8 +181,8 @@ def sim_check(bdir, sim, keywords):
     exec_tools = Counter(t["tool"] for x in ast for t in (x.get("tools") or []))
 
     # --- the seed post and its family
-    # the seed posts of the fork step, in posting order (one, or a list: the misinformation
-    # workload posts 8 news items); each item's family is tracked apart
+    # the seed posts of the fork step, in posting order (one, or several for a multi-item
+    # workload); each item's family is tracked separately
     seed_ids = []
     for a in pa:
         if a["step"] == first and a["action"] == "create_post" and a["agent"] == seed_agent:

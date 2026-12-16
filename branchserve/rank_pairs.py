@@ -1,4 +1,5 @@
-"""Rank branch pairs by predicted cross-branch reuse, from group_reuse.py's offline section.
+"""Rank branch pairs by predicted cross-branch reuse, from group_reuse.py's offline section
+(Appendix D.3, Table 20).
 
 Reads <pilot>/group_reuse.json (group_reuse.py on a run with an isolated arm and a follow graph)
 and, for one block, ranks every pair of branches by the cross-branch gain: the part of each
@@ -9,7 +10,7 @@ together could reuse: it assumes perfect co-scheduling and no eviction, and it m
 characters, not tokens. Also prints how the ranking tracks seed distance (Spearman) and each
 pair's identical-prompt share at the first branch steps (exact-cache territory).
 
-Usage: python rank_pairs.py <pilot dir or group_reuse.json> [--block lru] [--json OUT]
+Usage: python branchserve/rank_pairs.py <pilot dir or group_reuse.json> [--block lru] [--json OUT]
 """
 import argparse
 import json

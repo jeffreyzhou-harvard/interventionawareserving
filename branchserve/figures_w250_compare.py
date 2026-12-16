@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Comparison figures: the full w250 run with every serving optimization (job 64557587) against the sequential
-baseline (job 63508559). Same workload (251 branches x LLM steps 7-16, Qwen3-4B, SGLang 0.5.10.post1 deterministic),
-same node type (4 x A100-SXM4-80GB, one SGLang server per GPU, the same 63/63/63/62 branch split).
+"""Comparison figures: the BranchServe full run (job 64557587) against the sequential baseline (job 63508559).
+Same workload (251 branches x LLM steps 7-16, Qwen3-4B, SGLang 0.5.10.post1 deterministic) and node type
+(4 x A100-SXM4-80GB, one SGLang server per GPU, the same 63/63/63/62 branch split).
 
 Baseline: each GPU runs its branches one at a time, cache flushed before each branch (HiCache LRU).
-Optimized: each GPU runs all its branches in lockstep; calls of a step are released in agent order; byte-identical
+BranchServe: each GPU runs all its branches in lockstep; a step's calls are released in agent order; byte-identical
 calls are served once (proxy memo); schedule-aware eviction and prefetch; HiCache load-back waits on the forward
 stream; CUDA graphs up to batch 256.
 
-Token and identity numbers use the 243 branches that lost no call in either run (8 branches lost one call to a
-dropped proxy connection, which made the agent skip an action and the branch diverge; see adaptive_scheduler.md
-section 8). Times and GPU telemetry cover the whole run (all 251 branches), since branches share the GPU.
+Token and identity numbers use the 243 branches that lost no call in either run. The other 8 lost one call to a
+dropped proxy connection, so the agent skipped an action and the branch diverged. Times and GPU telemetry cover all
+251 branches, since branches share the GPU.
 
-Inputs: <base>/analysis_full (analyze_w250_full.py), <opt>/analysis_fullsys (fullsys_tables.py + the telemetry
+Inputs: <base>/analysis_full (analyze_w250_full.py), <opt>/analysis_fullsys (fullsys_tables.py and the telemetry
 function of analyze_w250_full.py), <opt>/prelim_vs_seq.json (fullsys_vs_seq.py). Output: PNG + SVG per figure and
 figures.json (captions, headline numbers).
-  python figures_w250_compare.py --base outputs/w250_full_seq/analysis_full --opt outputs/w250_fullsys --out outputs/w250_fullsys/figures
+
+Usage: python3 branchserve/figures_w250_compare.py --base <w250_full_seq>/analysis_full --opt <w250_fullsys> --out <w250_fullsys>/figures
 """
 import argparse, json, os
 import numpy as np
@@ -24,7 +25,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# Reference categorical palette (dataviz skill); validated: runs (blue/orange) and token categories (purple/green/amber).
+# Categorical palette: runs (blue/orange) and token categories (purple/green/amber).
 BASE_C, OPT_C = "#eb6834", "#2a78d6"
 COMP_C, CACHE_C, MEMO_C = "#6250d6", "#1baf7a", "#eda100"
 INK, INK2, MUTED, GRID, SURF = "#0b0b0b", "#52514e", "#8a8984", "#e6e5e0", "#fcfcfb"

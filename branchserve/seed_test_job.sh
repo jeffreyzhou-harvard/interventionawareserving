@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# gpu_test job for seed_test.py (seeded sampling on a normal SGLang server; Michelle 2026-12-14). One MIG slice.
-# Run from the repo root, e.g.
-#   printf 'gpu_test\n03:00:00\n7\n60G\n' | FAS_EXEMPT_ONLY=1 FAS_NODEPS=1 fas gpu env GIT_REV=<rev> \
-#       bash branchserve/seed_test_job.sh
-# Outputs: $MW_RUN_DIR (default netscratch ias/seed_test_<job id>): prompts.json, one folder per config, report.json.
+# Slurm GPU job (one MIG slice or A100, 7 cores, 60 GB RAM): seed_test.py, seeded sampling on a
+# normal (non-deterministic) SGLang server. Run from the repo root:
+#   GIT_REV=$(git rev-parse HEAD) bash branchserve/seed_test_job.sh
+# Env: CALLS (glob of call records to take prompts from; default job 64557587's shard 0),
+# MW_RUN_DIR (output dir), CONFIGS (optional subset). Needs pack_stage.sh pack first.
+# Outputs in $MW_RUN_DIR: prompts.json, one folder per config, report.json, setup/.
 set -euo pipefail
 HERE=branchserve
 RUN=${MW_RUN_DIR:-/n/netscratch/hoffman_lab/Lab/michelleliu/ias/seed_test_${SLURM_JOB_ID:-local}}
@@ -24,7 +25,7 @@ export PATH="$PATH:$CUDA_HOME/bin"
 C=$HOME/.cache/mw-smallville
 export TVM_FFI_CACHE_DIR=$C/tvm-ffi TRITON_CACHE_DIR=$C/triton TORCHINDUCTOR_CACHE_DIR=$C/inductor
 export MAX_JOBS=${SLURM_CPUS_PER_TASK:-4} HF_HUB_OFFLINE=1
-# frozen set-up
+# record the set-up beside the results
 mkdir -p "$RUN/setup"
 cp "$HERE/seed_test.py" "$HERE/seed_test_job.sh" "$RUN/setup/"; cp -r "$HERE/sglang_hooks" "$RUN/setup/"
 { echo "GIT_REV=${GIT_REV:-unknown} CALLS=$CALLS"; nvidia-smi -L; nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv; } > "$RUN/setup/setup.txt" 2>&1 || true

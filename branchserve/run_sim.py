@@ -1,30 +1,26 @@
-"""One OASIS process of a pilot arm, instrumented by instrument.py.
+"""One OASIS simulation process (warm-up, branch or continued branch), instrumented by instrument.py.
 
 Modes
-  warmup  fresh world: step 0 is a seed post by agent 0 (manual, no model call), then
-          --steps LLM steps; then a snapshot at t* into --snapshot (cross-branch X1.1).
-  branch  restore --snapshot, then the intervention step (agent --seed-agent posts a seed
-          message; --seed-agent -1 is the no-intervention replicate, which still takes the
-          step so step indices stay aligned), then --steps LLM steps.
-  stock   fresh world, seed post by --seed-agent, then --steps LLM steps (speculation run).
-The manual post's text is --seed-text (branch and stock) or --warmup-text (warmup); both
-default to "Breaking: rumour seeded by agent <k>", the placeholder of every run before
-2026-11-06. A rumour-spread check (rumour_check.py) wants a believable seed post and a
-neutral warm-up post, so the control world holds no rumour before the fork.
---follow-graph seeds follow rows into a fresh world (warmup, stock) after sign-up; branches
-inherit them through the snapshot's DB and only check that the spec matches
-(follow_graph.py; before 2026-11-21 no world had follows). --follow-feed recent makes the
-in-network part of the feed newest-first (world.set_follow_feed); it must be the same in the
-warm-up and every branch, so pass it to every mode.
-Every LLM step: all agents act, or with --activation P < 1 each agent independently with
-probability P (seeded activation, 2026-11-22). The draw is keyed on (--world-seed, step) only, so
-the warm-up and every branch of a world share one schedule, known in advance: branches stay
-comparable, and the prefetch hints carry the rest of the run's schedule (horizon) for the
-server's schedule-aware eviction. Active agents act in agent-id order. The sim id, arm, repeat, branch, agent, step and call
-index go to the proxy as X-MW-* headers on each request.
+  warmup    fresh world: step 0 is a post by agent 0 (manual, no model call), then --steps LLM
+            steps, then a snapshot at the fork step into --snapshot.
+  branch    restore --snapshot, then the intervention step (agent --seed-agent posts the seed
+            message; --seed-agent -1 is the control branch, which still takes the step so step
+            indices stay aligned), then --steps LLM steps.
+  stock     fresh world, seed post by --seed-agent, then --steps LLM steps.
+  continue  resume a branch from a --checkpoint-dir checkpoint (--snapshot DIR/s<t>).
+The manual post's text is --seed-text (branch, stock) or --warmup-text (warmup); both default to
+"Breaking: rumour seeded by agent <k>".
+--follow-graph seeds follow rows into a fresh world after sign-up; branches inherit them through the
+snapshot's DB and only check that the spec matches. --follow-feed must be the same in the warm-up and
+every branch.
+Each LLM step all agents act, or with --activation P < 1 each agent independently with probability P.
+The draw is keyed on (--world-seed, step) only, so the warm-up and every branch of a world share one
+schedule known in advance; the prefetch hints carry it to the server's schedule-aware eviction. Active
+agents act in agent-id order. Sim id, arm, repeat, branch, agent, step and call index go to the proxy
+as X-MW-* headers on each request.
 
-Usage (see orchestrate.py for real arms):
-  python run_sim.py --mode stock --profiles P.csv --n-agents 111 --url http://127.0.0.1:30010 \
+Usage (see orchestrate.py for real runs):
+  python branchserve/run_sim.py --mode stock --profiles P.csv --n-agents 111 --url http://127.0.0.1:30010 \
       --model M --sim s0 --branch b0 --steps 8 --out DIR
 """
 import argparse
@@ -102,7 +98,7 @@ def parse_args():
     p.add_argument("--preprefill", choices=["off", "alt"], default="off")
     p.add_argument("--prefetch-hints", action="store_true",
                    help="at the start of each step, send the next LLM step's agent order to the "
-                        "server's KV prefetcher (POST /mw/schedule; docs/kv_host_prefetch.md)")
+                        "server's KV prefetcher (POST /mw/schedule)")
     p.add_argument("--temperature", type=float, default=0.7)
     p.add_argument("--timeout", type=float, default=3600.0)
     p.add_argument("--start-gate", help="dir: write <sim>.ready once built, then wait for go")
@@ -116,7 +112,7 @@ def parse_args():
 
 
 def preprefill_steps(llm_steps, a):
-    """R4.4: of each consecutive pair of LLM steps, one (chosen by a keyed coin) gets its
+    """Of each consecutive pair of LLM steps, one (chosen by a keyed coin) gets its
     prompts' known prefixes pre-filled during the previous step's tail. Only steps whose
     previous step was an LLM step qualify (the prefix comes from that step's astep)."""
     eligible = [s for s in llm_steps if s - 1 in llm_steps]
@@ -324,12 +320,12 @@ async def main(a):
     model = ModelFactory.create(
         model_platform=ModelPlatformType.OPENAI_COMPATIBLE_MODEL, model_type=a.model,
         url=a.url + "/v1", api_key=a.sim, model_config_dict={"temperature": a.temperature},
-        timeout=a.timeout, max_retries=0)  # X0.2: no silent retries
+        timeout=a.timeout, max_retries=0)  # no silent client retries
     model._async_client = tele.model_client(a.url + "/v1", a.sim, a.timeout)
 
-    # OASIS commits to sqlite on every platform action; on Cannon's NFS home each commit took
-    # 0.1-0.3 s (w30 timing pilot, job 56900853: about 12 s of platform time per 30-agent step),
-    # so the sim DB lives on node-local disk and is copied to --out after the last step
+    # OASIS commits to sqlite on every platform action, which is slow on a network filesystem
+    # (0.1-0.3 s per commit), so the sim DB can live on node-local disk (--local-dir) and is
+    # copied to --out after the last step
     db_dir = os.path.join(a.local_dir or a.out, "db")
     os.makedirs(db_dir, exist_ok=True)
     db = os.path.join(db_dir, f"{a.sim}.db")

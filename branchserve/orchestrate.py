@@ -1,26 +1,23 @@
-"""Runs one pilot plan on a GPU node: server blocks, worlds, arms, flushes, CPU telemetry.
+"""Runs one plan on a GPU node: SGLang server, proxy, worlds, arms, cache flushes and CPU telemetry.
 
-A plan (written by make_plans.py) is a list of blocks. A block is one SGLang server launch
+A plan (written by the make_w250_*.py scripts) is a list of blocks. A block is one SGLang server launch
 (flags = plan defaults + block overrides) with one proxy in front of it, and a list of items:
-  warmup     build world W, run its warm-up steps, snapshot at t* (reused if it exists)
-  arm        run branches of world W from its snapshot (or a stock world), laid out as
-             sequential (one after another), concurrent (all at once) or staggered (branch j
-             starts once branch j-1 has finished `stagger_steps` LLM steps); flush the prefix
-             cache "before" the arm, before "each" branch, or "none" (keep what the previous
-             item left, e.g. the warm-up's KV); `rewarm: true` restores the snapshot's KV before
-             the arm (before each branch when flush is "each") by prefilling the warm-up's
-             last-step prompts again (2026-11-16, docs/branch_overlap.md: the "warm every branch
-             from the snapshot's KV" idea); its cost is recorded in phases.jsonl and lies
-             outside the arm's step walls. "each" applies to the sequential layout only
-  calibrate  calibrate.py through the proxy (X5, R4.5)
-  replay     replay_requests.py: logprob-overhead side arm (R5.5)
-  probe      probe.py: checks the SGLang features the pilot relies on
-Writes under --out: plan.json, run_meta.json, phases.jsonl (one line per item: times, flush
-results, exit codes), cpu.jsonl (per-process CPU every second), and one directory per block
-with the server log and config, the proxy's call records and metrics, the server's
-per-request export and every client's records.
+  warmup        build world W, run its warm-up steps and snapshot it at the fork step (reused if it exists)
+  arm           run branches of world W from its snapshot (or a stock world), laid out sequential,
+                concurrent or staggered (branch j starts once branch j-1 has done `stagger_steps` LLM
+                steps); flush the prefix cache "before" the arm, before "each" branch (sequential only)
+                or "none". `rewarm: true` refills the snapshot's KV by prefilling the warm-up's last-step
+                prompts again; its cost is recorded in phases.jsonl, outside the arm's step walls
+  rounds        resumable branches run round-robin in checkpointed segments (sequential baseline)
+  adaptive      all branches as live processes under a lockstep group schedule (BranchServe)
+  probe         probe.py: checks the SGLang features the harness relies on
+  proxy_config  POST the item's config to the proxy
+Writes under --out: plan.json, run_meta.json, phases.jsonl (one line per item: times, flush results,
+exit codes), cpu.jsonl (per-process CPU every second), and one directory per block with the server log
+and config, the proxy's call records and metrics, the server's per-request export and every client's
+records.
 
-Usage: python orchestrate.py --plan plans/X.json --out outputs/pilot/<job> [--stub] [--dry-run]
+Usage: python branchserve/orchestrate.py --plan branchserve/plans/X.json --out outputs/<job> [--stub] [--dry-run]
 """
 import argparse
 import collections
@@ -88,7 +85,7 @@ def node_tz():
 
 class CpuSampler(threading.Thread):
     """Per-process CPU time, RSS and current core for every descendant of this process,
-    labelled by the role of the top-level child it descends from (X3)."""
+    labelled by the role of the top-level child it descends from."""
 
     def __init__(self, path, roles):
         super().__init__(daemon=True)
@@ -133,7 +130,7 @@ class CpuSampler(threading.Thread):
 
 
 def expand(x):
-    """$VARS in plan strings (paths that differ between the VM and Cannon)."""
+    """Expand $VARS in plan strings (paths that differ between machines)."""
     if isinstance(x, str):
         return os.path.expandvars(x)
     if isinstance(x, list):
@@ -189,10 +186,9 @@ class Runner:
                     pass
 
     def port(self, key, default):
-        """Plan port plus a per-job offset: jobs that share a node (two gpu_test jobs, each on its
-        own MIG slice) would otherwise both use 30000/30010, and the second server, failing to
-        bind, leaves its proxy talking to the first job's server (jobs 63159376/63159396,
-        2026-11-23). Offset = MW_PORT_OFFSET, else 20 * (SLURM_JOB_ID mod 1000), else 0."""
+        """Plan port plus a per-job offset, so two jobs sharing a node do not both use 30000/30010 (the
+        second server would fail to bind and its proxy would talk to the first job's server).
+        Offset = MW_PORT_OFFSET, else 20 * (SLURM_JOB_ID mod 1000), else 0."""
         off = os.environ.get("MW_PORT_OFFSET")
         if off is None:
             jid = os.environ.get("SLURM_JOB_ID", "")
@@ -236,8 +232,7 @@ class Runner:
         """Split the harness's own `mw-*` pseudo-flags off the SGLang flags. `mw-prefetch` =
         queue|hints|both|observe (true = both) turns on sglang_hooks/mw_prefetch.py through
         MW_SGL_PREFETCH; `mw-pf-<name>=v` sets MW_PF_<NAME>. `mw-evict=schedule` (true = schedule)
-        sets MW_SGL_EVICT, schedule-aware eviction; `mw-ev-<name>=v` sets MW_EV_<NAME>
-        (docs/kv_host_prefetch.md)."""
+        sets MW_SGL_EVICT, schedule-aware eviction; `mw-ev-<name>=v` sets MW_EV_<NAME>."""
         flags = dict(flags)
         env = {}
         for k in [k for k in flags if k.startswith("mw-")]:
@@ -248,7 +243,7 @@ class Runner:
                 env["MW_SGL_PREFETCH"] = "both" if v is True else str(v)
             elif k == "mw-evict":
                 env["MW_SGL_EVICT"] = "schedule" if v is True else str(v)
-            elif k == "mw-load-wait-forward":  # HiCache load-back waits for the forward stream (review 2026-11-27)
+            elif k == "mw-load-wait-forward":  # HiCache load-back waits for the forward stream
                 env["MW_SGL_LOAD_WAIT_FORWARD"] = "1"
             elif k == "mw-seeded-sampling":  # request seeds without deterministic mode (sitecustomize.py)
                 env["MW_SGL_SEEDED_SAMPLING"] = "1"
@@ -287,7 +282,7 @@ class Runner:
                 cmd += [f"--{k}"] if v is True else [f"--{k}", str(v)]
             env = {"SGLANG_LOG_MS": "1", "SGLANG_LOG_FORWARD_ITERS": "1",
                    "MW_SGL_HOOK_DIR": os.path.join(bdir, "policy_hook"),
-                   **({"HF_HUB_CACHE": os.environ["MW_HF_HUB_CACHE"]}  # pack_stage.sh
+                   **({"HF_HUB_CACHE": os.environ["MW_HF_HUB_CACHE"]}  # set by pack_stage.sh
                       if os.environ.get("MW_HF_HUB_CACHE") else {}),
                    "PYTHONPATH": os.path.join(HERE, "sglang_hooks") +
                    (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""),
@@ -344,8 +339,8 @@ class Runner:
         raise RuntimeError("proxy did not come up")
 
     def flush(self, server, deadline_s=120):
-        """Flush the prefix cache once the server is idle; SGLang returns 400 while requests
-        run (http_server.py:718). Returns every attempt's status."""
+        """Flush the prefix cache once the server is idle (SGLang returns 400 while requests run).
+        Returns every attempt's status."""
         attempts, t = [], mono()
         while mono() - t < deadline_s:
             st, body = http("POST", server + "/flush_cache", timeout=30)
@@ -427,7 +422,7 @@ class Runner:
                 cmd += ["--snapshot", self.snap_dir(world)]
         if mode != "warmup" and self.prefetch_hints_on() and "prefetch-hints" not in c:
             cmd.append("--prefetch-hints")
-        if os.environ.get("MW_LOCAL_DIR"):  # job.sh: node-local disk for the sim DBs
+        if os.environ.get("MW_LOCAL_DIR"):  # node-local disk for the sim DBs (set by job.sh)
             cmd += ["--local-dir", os.path.join(os.environ["MW_LOCAL_DIR"], os.path.basename(bdir))]
         for k, v in c.items():
             if v is True:
@@ -566,7 +561,7 @@ class Runner:
         return {"segments": len(segs), "stopped": stop, "fork_step": fork, "last_step": last,
                 "ok": all(s["ok"] for s in segs)}
 
-    # ---- adaptive branch scheduler (adaptive_sched.py; docs/adaptive_scheduler.md) ----
+    # ---- adaptive branch scheduler (adaptive_sched.py) ----
     def pool_tokens(self, server, item):
         """The server's GPU KV pool in tokens (SGLang max_total_num_tokens), else the item's pool_tokens."""
         st, body = http("GET", server + "/get_server_info")
@@ -594,12 +589,12 @@ class Runner:
         return int(item["pool_tokens"]), "plan"
 
     def run_adaptive(self, item, block, bdir, proxy, server, cpus):
-        """Run item["branches"] of a world from its snapshot under a branch schedule (docs/adaptive_scheduler.md).
+        """Run item["branches"] of a world from its snapshot under a branch schedule.
 
         Every branch is one client process for the whole run, started together with --step-gate; a client parks
         at each step boundary until the executor releases it, so a branch waiting for its turn keeps its state
         in memory (no checkpoint/restart). Group sizes per step come from item["groups"]:
-          "all"              every branch runs every step together (the policy the trace replay favours)
+          "all"              every branch runs every step together
           {"fixed": K}       groups of K, run one after another for the whole horizon
           "capacity"         the capacity split tree (adaptive_sched.group_sizes from item["profile"] and the
                              server's KV pool), walked depth-first (order "dfs") or level by level ("bfs")
@@ -609,7 +604,7 @@ class Runner:
         mid-decode), the remaining steps' profile is scaled by `backoff` and the group re-planned, so groups
         only shrink; with "all"/"fixed" the guard switches to the capacity rule from that point."""
         import adaptive_sched as AS
-        m_item0 = mono()  # client_ready_s is measured from here (was from the orchestrator's start)
+        m_item0 = mono()  # client_ready_s is measured from here
         rep = item.get("repeat", 0)
         name = f"{item['name']}.r{rep}"
         gate = os.path.join(bdir, "gates", name + ".steps")
@@ -725,7 +720,7 @@ class Runner:
                 m0, w0 = mono(), time.time()
                 for b in bs:
                     open(os.path.join(gate, f"{sims[b]}.go.{s}"), "w").close()
-                # a hung (not dead) client must not stall the item forever (review 2026-11-27)
+                # a hung (not dead) client must not stall the item forever
                 bad = wait_at(bs, s + 1, timeout=float(item.get("step_timeout_s", 4 * 3600)))
                 w1 = time.time()
                 peak, retract = window_metrics(w0, w1)
@@ -798,21 +793,6 @@ class Runner:
             rec.update(self.run_rounds(item, block, bdir, proxy, server, cpus))
         elif item["do"] == "adaptive":
             rec.update(self.run_adaptive(item, block, bdir, proxy, server, cpus))
-        elif item["do"] == "calibrate":
-            cmd = [self.plan.get("proxy_python", sys.executable), os.path.join(HERE, "calibrate.py"),
-                   "--proxy", proxy, "--server", server, "--model", self.plan["model"],
-                   "--out", bdir] + [str(x) for x in item.get("args", [])]
-            p = self.spawn(cmd, os.path.join(bdir, "calibrate.log"), "calibrate", cpus["clients"])
-            rec["exit_codes"] = {"calibrate": p.wait()}
-            rec["ok"] = rec["exit_codes"]["calibrate"] == 0
-        elif item["do"] == "replay":
-            cmd = [self.plan.get("proxy_python", sys.executable),
-                   os.path.join(HERE, "replay_requests.py"), "--proxy", proxy, "--server", server,
-                   "--calls", os.path.join(bdir, "calls"), "--out", bdir,
-                   "--n", str(item.get("n", 200))]
-            p = self.spawn(cmd, os.path.join(bdir, "replay.log"), "replay", cpus["clients"])
-            rec["exit_codes"] = {"replay": p.wait()}
-            rec["ok"] = rec["exit_codes"]["replay"] == 0
         elif item["do"] == "probe":
             cmd = [self.plan.get("proxy_python", sys.executable), os.path.join(HERE, "probe.py"),
                    "--proxy", proxy, "--server", server, "--model", self.plan["model"],

@@ -1,4 +1,4 @@
-"""Do agents act the same when their prompt changes slightly? (Michelle, 2026-11-24)
+"""Do agents act the same when their prompt changes slightly? (Appendix D.2, Tables 18-19; GPU run: job 63405557)
 
 Cross-branch reuse needs byte-identical prefixes, so one extra comment on one post ends the reusable
 prefix for the rest of the prompt (divergence_cause.py). If the action barely depends on such
@@ -7,8 +7,8 @@ differences, reuse could tolerate them. This measures that dependence.
   pairs   no GPU: recorded same-agent same-step pairs from two branches (crn: same seed), grouped
           by where the prompts first differ (divergence_cause.py's classes) and by prefix shared.
   run     GPU: single edits of recorded prompts (EDITS), sent with the recorded seed to a
-          deterministic server with the radix cache off, so every request is computed cold and the
-          cached-prefix defect (README, X1.3) cannot enter. Writes OUT/results.jsonl.gz, OUT/plan.json.
+          deterministic server with the radix cache off, so every request is computed cold and
+          cached-prefix effects cannot enter. Writes OUT/results.jsonl.gz, OUT/plan.json.
   report  each edit against its unedited prompt.
 
 Measures: same action name; same name and target; TV, the total variation between action-name
@@ -18,10 +18,10 @@ intervals over prompts. An edit suits approximate reuse when its TV and agreemen
 identity's (0, 100%) and far from other_feed's while its prefix kept is low.
 
 Usage:
-  python prompt_sensitivity.py pairs BLOCK [--arm iso_int] [--json OUT]
-  python prompt_sensitivity.py run BLOCK --out DIR (--plan PLAN.json | --server URL)
+  python branchserve/prompt_sensitivity.py pairs BLOCK [--arm iso_int] [--json OUT]
+  python branchserve/prompt_sensitivity.py run BLOCK --out DIR (--plan PLAN.json | --server URL)
          [--arm iso_int] [--branch B] [--n 120] [--edits a,b] [--concurrency 8] [--seed 0] [--dry-run]
-  python prompt_sensitivity.py report DIR [--json OUT]
+  python branchserve/prompt_sensitivity.py report DIR [--json OUT]
 BLOCK holds calls/<arm>.r0.<branch>.jsonl[.gz] (proxy.py records). --plan starts SGLang with the
 plan's base server flags plus --disable-radix-cache and stops it at the end.
 """

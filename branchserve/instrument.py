@@ -1,4 +1,4 @@
-"""Client-side telemetry and controls for OASIS pilot runs (docs/*_pilot_telemetry.md).
+"""Client-side telemetry and controls for OASIS runs, used by run_sim.py.
 
 Everything here patches a live OASIS env from outside; OASIS itself is unmodified.
 Times are time.monotonic() (CLOCK_MONOTONIC, shared by every process on the node), with
@@ -8,27 +8,27 @@ records can be joined.
 Controls
   apply order  stock: actions apply as calls complete (OASIS default).
                fixed: every agent renders its observation first, then tool actions apply
-               in ascending agent id (cross-branch X0.1). The order applied is logged.
-  channel      poll: agents poll for platform replies every 100 ms (OASIS default,
-               channel.py:70). event: replies wake the waiting agent at once. Fixed apply
-               order serialises the apply phase, so with polling it would add about 0.1 s per
-               agent per step; fixed-order arms use event.
+               in ascending agent id. The order applied is logged.
+  channel      poll: agents poll for platform replies every 100 ms (OASIS default).
+               event: replies wake the waiting agent at once. Fixed apply order serialises
+               the apply phase, so with polling it would add about 0.1 s per agent per step;
+               fixed-order runs use event.
   RNG          global: OASIS's draws use the global `random` (default); draws are counted
                by caller module.
                keyed: refresh and the RANDOM recsys draw from Random(key(world seed,
-               rng key, stream, agent or user, step, n)) (X0.1); the global stream is
-               still counted. With stable_sample, keyed `sample` keeps the k elements with
-               the lowest keyed hash, so one inserted post changes a draw only if it ranks
-               among them (README decision 3).
+               rng key, stream, agent or user, step, n)); the global stream is still
+               counted. With stable_sample, keyed `sample` keeps the k elements with the
+               lowest keyed hash, so one inserted post changes a draw only if it ranks
+               among them.
 Records (one JSON line each, under <out>/<kind>/<sim>.jsonl)
   agent_steps      per agent and step: render, platform round trips, HTTP send/receive,
-                   tools, astep return, gate wait, outcome or exception (R2.3, R3, X3)
+                   tools, astep return, gate wait, outcome or exception
   steps            per step: boundaries, recsys time and table counts, apply order, RNG
-                   draw counts, rusage, snapshot times (R1.1, R1.4, X3)
-  platform_actions every message the platform dequeues, with args and full result (R1.2)
-  loop_lag         per second: 10 ms ticker lateness (R3)
-  contexts         per agent and step: the memory context at astep return (R2.5)
-  rng_states       pickles of random.getstate() at step start and before each refresh (R1.4)
+                   draw counts, rusage, snapshot times
+  platform_actions every message the platform dequeues, with args and full result
+  loop_lag         per second: 10 ms ticker lateness
+  contexts         per agent and step: the memory context at astep return
+  rng_states       pickles of random.getstate() at step start and before each refresh
 """
 import asyncio
 import contextvars
@@ -77,7 +77,7 @@ class Sink:
 # --- RNG ------------------------------------------------------------------------------
 
 class DrawCounter:
-    """Counts draws on the global `random` functions by calling module (R1.4)."""
+    """Counts draws on the global `random` functions by calling module."""
     NAMES = ("random", "choice", "choices", "sample", "uniform", "randint", "randrange",
              "shuffle", "getrandbits", "gauss")
 
@@ -203,7 +203,7 @@ class Telemetry:
         self.ids = ids  # sim, arm, repeat, branch: stamped on every record
         self.sink = Sink(out, ids["sim"])
         self.out = out
-        self.db_root = db_root or out  # where DB snapshots go (node-local disk on Cannon)
+        self.db_root = db_root or out  # where DB snapshots go (node-local disk if given)
         self.gate = ApplyGate(apply_order == "fixed")
         self.apply_order, self.rng_mode = apply_order, rng_mode
         self.rng_key = rng_key if rng_key is not None else ids["branch"]
@@ -284,7 +284,7 @@ class Telemetry:
             message_id, data = await recv()
             agent_id, message, action = data
             # OASIS sends quote_post as the ActionType itself, every other action as its value;
-            # log the value, so the log reads "quote_post" and replay_check can dispatch it
+            # log the value, so the log reads "quote_post"
             action = getattr(action, "value", action)
             self.platform_seq += 1
             self.inflight_action = {"seq": self.platform_seq, "step": self.step,
@@ -463,7 +463,7 @@ class Telemetry:
             t.add_done_callback(self.pending.discard)
 
     async def _preprefill(self, aid, step, messages):
-        """R4.4: prefix-only request for agent aid's next call, sent by the proxy with that
+        """Prefix-only request for agent aid's next call, sent by the proxy with that
         agent's tools and sampling parameters and max_tokens=1."""
         body = {"sim": self.ids["sim"], "agent": aid, "step": step, "messages": messages,
                 "m_client_send": mono()}
@@ -475,8 +475,8 @@ class Telemetry:
                                                error=repr(e)))
 
     def send_prefetch_hint(self, step, agents, key_sim=None, horizon=None):
-        """Next-step schedule for the server's host->device KV prefetch (MW_SGL_PREFETCH=hints|both,
-        docs/kv_host_prefetch.md): which agents call the model at `step`, in order. key_sim names
+        """Next-step schedule for the server's host->device KV prefetch (MW_SGL_PREFETCH=hints|both)
+        and schedule-aware eviction: which agents call the model at `step`, in order. key_sim names
         the sim whose prompts hold those agents' prefixes when it is not this one (a branch's
         first step extends the warm-up's last prompts). horizon ({later step: agents}) adds the
         steps after `step` when the client knows them (seeded activation); only the server's
@@ -532,7 +532,7 @@ class Telemetry:
         return r
 
     async def loop_lag(self, period=0.01):
-        """R3: lateness of a 10 ms ticker, aggregated per second."""
+        """Lateness of a 10 ms ticker, aggregated per second."""
         lags, t_sec = [], mono()
         nxt = mono() + period
         while True:

@@ -1,8 +1,6 @@
-# Toolchain for SGLang's JIT kernels on Cannon, sourced after pack_stage.sh's stage_all with ENV set
-# to the SGLang env (job.sh, prompt_sensitivity_job.sh). The same sm80 kernels serve the full A100
-# (ManyWorldSim manyworlds/smallville/cluster/sglang_env.sh, BUILD_LOG 2026-09-30): ninja from the
-# venv, gcc 12 from Lmod, CUDA 12.9 nvcc without `module load cuda`, kernel caches shared with
-# ManyWorldSim's runs of the same SGLang.
+# Toolchain for SGLang's JIT kernels (sm80, A100) on a Slurm node with Lmod, sourced after
+# pack_stage.sh's stage_all with ENV set to the SGLang env: ninja from the venv, gcc 12 from Lmod,
+# CUDA 12.9 nvcc, persistent kernel caches. Site paths (module name, CUDA_HOME) are cluster-specific.
 export PATH="$ENV/bin:$PATH"
 set +u; source /etc/profile.d/lmod.sh 2>/dev/null || true; module load gcc/12.2.0-fasrc01; set -u
 export CC=$(command -v gcc) CXX=$(command -v g++)

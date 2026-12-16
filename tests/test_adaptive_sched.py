@@ -383,7 +383,7 @@ def test_proxy_new_item_resets_released_steps(tmp_path):
     assert [r["dispatch_mode"] for r in recs] == ["complete"] * 6
 
 
-# ----------------------------------------------------------------------------- proxy: groups, memo (review 2026-11-27)
+# ----------------------------------------------------------------------------- proxy: groups, memo
 def test_proxy_two_groups_at_the_same_step_do_not_supersede_each_other(tmp_path):
     async def run():
         base, seen, close, out = await _proxy_pair(tmp_path, "groups")

@@ -1,25 +1,21 @@
-"""Normal-server (non-deterministic) copies of the two full w250 runs (Michelle, 2026-12-14: "run on the 4 A100s, and
-run the 250 agent world"; "all you need to change is turning SGLang from deterministic to non-deterministic. The
-branches can still use the same random seed").
+"""Normal-server (non-deterministic) copies of the two full w250 runs.
 
-Every speed-up measured so far on this workload ran with --enable-deterministic-inference. These plans are the
-saved plans of the sequential baseline (job 63508559, full_s*.json) and the all-optimizations run (job 64557587,
-fullsys_s*.json) with exactly one change: enable-deterministic-inference false, on the top-level server and on every
-block's server. Branches, shards, snapshot, rng keys ("crn": the proxy still sends each call the same seed in
-every branch), memo, dispatch, eviction/prefetch, triton, chunked prefill 4096, cuda-graph-max-bs and job settings
-are unchanged.
+These are the saved plans of the sequential baseline (job 63508559, full_s*.json) and the BranchServe run (job
+64557587, fullsys_s*.json) with one change: enable-deterministic-inference false, on the top-level server and on
+every block's server. Branches, shards, snapshot, rng keys ("crn": the proxy still sends each call the same seed
+in every branch), memo, dispatch, eviction/prefetch, triton, chunked prefill 4096, cuda-graph-max-bs and job
+settings are unchanged.
 
-Note: SGLang 0.5.10 applies the request seed only under --enable-deterministic-inference (sampling_batch_info.py;
-README decision 4), so on a normal server the seed is sent but sampling uses the server's RNG. The proxy memo still
-serves byte-identical calls once, so branches whose prompts match still get the same answer.
+SGLang 0.5.10 applies the request seed only under --enable-deterministic-inference (sampling_batch_info.py), so
+on a normal server the seed is sent but sampling uses the server's RNG. The proxy memo still serves byte-identical
+calls once, so branches whose prompts match still get the same answer.
 
---seeded (2026-12-14, Michelle: "Can we make the same seed work on SGLang without deterministic mode?"): also turn
-on the seeded-sampling hook (mw-seeded-sampling, sglang_hooks/sitecustomize.py) with --sampling-backend pytorch, so
-the request seed picks the sample again on the normal server. Written as normal_seeded_*; use it once seed_test.py
-shows the hook works on a GPU.
+--seeded also turns on the seeded-sampling hook (mw-seeded-sampling, sglang_hooks/sitecustomize.py) with
+--sampling-backend pytorch, so the request seed picks the sample again on the normal server (seed_test.py checks
+the hook on a GPU). Written as normal_seeded_*.
 
-Usage: python make_w250_normal_full.py [--seeded] [--stub] -> plans/w250/normal[_seeded]_full_s<i>.json and
-       normal[_seeded]_fullsys_s<i>.json (--stub: from full_stub_s*/fullsys_stub_s*, names with _stub)
+Usage: python branchserve/make_w250_normal_full.py [--seeded] [--stub] -> plans/w250/normal[_seeded]_full_s<i>.json
+       and normal[_seeded]_fullsys_s<i>.json (--stub: from full_stub_s*/fullsys_stub_s*, names with _stub)
 """
 import argparse
 import copy

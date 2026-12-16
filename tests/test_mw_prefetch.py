@@ -438,7 +438,7 @@ class TensorLike(list):
 
 
 def test_admission_with_tensor_prefix_indices_releases_every_pin():
-    """Regression (Cannon job 62766574): `prefix_indices or []` raised on a tensor, which aborted
+    """Regression (job 62766574): `prefix_indices or []` raised on a tensor, which aborted
     on_admitted after the first request of a batch and left the other requests' pins held."""
     sched, ops, pf, log = make(MW_SGL_PREFETCH="queue")
     reqs = []

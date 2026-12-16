@@ -1,17 +1,16 @@
-"""Why do two branches' prompts stop sharing a prefix so fast? For every pair of branches in the
-isolated arm and every (agent, step) that both branches run (seeded activation: the same agents
-act at the same steps), find the first point where the two prompts differ and say where it is:
+"""Where do two branches' prompts first differ? For every pair of branches in the isolated arm and every
+(agent, step) both branches run (seeded activation, so the same agents act at the same steps), finds the first
+point where the two prompts differ and says where it is:
 
   history  in an earlier step's turn that the agent's prompt carries forward (its feed then,
            its action, or the tool result), so it persists into all later prompts of that agent
   current  in this step's feed (the last user message)
 
-For a difference inside a feed, say what differs: a post present in one branch only (rumour
-or not), a comment present in one branch only, or the same post with different counts/fields.
-Also checks persistence: once an agent's prompt differs at step t, does it differ at every later
-step that agent acts?
+For a difference inside a feed, says what differs: a post or comment present in one branch only (rumour or not),
+or the same post with different counts or fields. Also checks whether a difference persists at the agent's later
+steps. divergence_full.py reuses load, first_diff and classify on the full run (§3.5).
 
-Usage: python divergence_cause.py <block dir> [--arm iso_int] [--json OUT]
+Usage: python3 branchserve/divergence_cause.py <block dir> [--arm iso_int] [--json OUT]
 Reads <block dir>/calls/<arm>.r0.<branch>.jsonl (proxy records with request.messages).
 """
 import argparse

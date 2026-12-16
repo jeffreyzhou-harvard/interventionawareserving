@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Figures for the branch-scheduler evaluation (docs/adaptive_scheduler.md): trace-driven simulation of 63 branches
+"""Figures for the branch-scheduler evaluation (§5.5, Fig. 5a, Appendix C): trace-driven simulation of 63 branches
 per A100 shard, calibrated against the sequential run (job 63508559).
 
 Inputs (all written by sched_eval.py / time_model.py from analysis_full/ of that run):
@@ -9,7 +9,7 @@ Inputs (all written by sched_eval.py / time_model.py from analysis_full/ of that
   <tables>/sched_sweep_v1.json           policies x cache models x arrival orders x 4 shards
   <tables>/sched_cachesize_v1.json       policies x cache sizes x arrival orders (shard s0)
 Output: PNG + SVG per figure and figures.json (captions, headline numbers) in --out.
-  python figures_sched.py --tables outputs/w250_full_seq/analysis_full --out outputs/w250_full_seq/figures_sched
+  python branchserve/figures_sched.py --tables outputs/w250_full_seq/analysis_full --out outputs/w250_full_seq/figures_sched
 """
 import argparse
 import json
@@ -86,7 +86,7 @@ def fig_time_model(tm, tables, out, meta):
     save(fig, out, "sched2_time_model", meta,
          "Each branch-step of the sequential run: measured duration against the non-negative least-squares model "
          f"t = {tm['b_computed'] * 1e3:.3f} ms x computed tokens + {tm['c_cached'] * 1e3:.3f} ms x cached tokens + "
-         f"{tm['d_maxcomp'] * 1e3:.2f} ms x longest completion (intercept forced to 0, so a schedule with fewer "
+         f"{tm['d_maxcomp'] * 1e3:.2f} ms x longest completion (intercept fitted as 0 under non-negative least squares, so a schedule with fewer "
          "group-steps gets no credit for skipping per-step overhead). Leave-one-shard-out total error is at most "
          f"{max(v['total_err_pct'] for v in tm['leave_one_shard_out'].values()):.1f}%.",
          {"r2": ins["r2"], "mape_pct": ins["mape_pct"]})

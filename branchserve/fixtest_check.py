@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Check the review-fix GPU test (make_w250_fixtest.py) against the scheduler pilot (job 63714890).
+"""Check a fix-test run (make_w250_fixtest.py) against the scheduler pilot (job 63714890).
 
-For every call of every item in the test run, compare the answer (message content, tool calls with their arguments,
+For every call of every item in the test run, compares the answer (message content, tool calls with arguments,
 finish reason, and every token's top-5 logprobs) with the same (branch, step, agent, call) in the pilot's reference
-item (default `seq`, which matched the A100 run on all 2,640 prompts; all_agent matched seq on every logprob).
-Per item: calls, identical answers, first differing step, host-tier hits (server export cached_tokens_details.host),
-memo counts, and the LLM-step span (first LLM step start to last end over all branches).
+item (default `seq`). Per item: calls, identical answers, first differing step, host-tier hits (server export
+cached_tokens_details.host), memo counts, and the LLM-step span (first LLM step start to last end over all branches).
+answer() and jsonl() are also used by fullsys_vs_seq.py and fullsys_divergence.py.
 
-  python fixtest_check.py --run <fixtest run dir> --ref <pilot run dir> --out fixtest_check.json
+Usage: python3 branchserve/fixtest_check.py --run <fixtest run dir> --ref <pilot run dir> --out fixtest_check.json
 """
 import argparse
 import glob
@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 
 
 def files(d, pattern):
-    """<d>/<pattern> and its .gz (job.sh and modal_oasis.py compress the per-call records at the end of a run)."""
+    """<d>/<pattern> and its .gz (job.sh compresses the per-call records at the end of a run)."""
     return sorted(glob.glob(os.path.join(d, pattern)) + glob.glob(os.path.join(d, pattern + ".gz")))
 
 

@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# The full w250 run (make_w250_full.py): K shard plans on K GPUs of one node, one orchestrate.py
-# per shard, each with its own GPU (CUDA_VISIBLE_DEVICES), ports (MW_PORT_OFFSET), cores
-# (taskset) and run directory <RUN>/s<i>. Node telemetry goes to <RUN>/telemetry/<job id>. Each shard forks from the same warm-up snapshot
-# (SNAP, job 62879616's, copied into <RUN>/s<i>/worlds/w250/snap unless already there).
-# Resumable: rerun with the same MW_RUN_DIR and the shards continue from their checkpoints.
+# Runs a w250 plan split into K shards on K GPUs of one node: one orchestrate.py per shard, each
+# with its own GPU (CUDA_VISIBLE_DEVICES), ports (MW_PORT_OFFSET), NUMA-local cores and run
+# directory <RUN>/s<i>. Node telemetry goes to <RUN>/telemetry/<job id>. Every shard forks from
+# the same warm-up snapshot (SNAP, from job 62879616), copied into <RUN>/s<i>/worlds/w250/snap.
+# Called by the w250_*.sbatch files. Resumable plans continue from their checkpoints when rerun
+# with the same MW_RUN_DIR.
 #
 # Usage (repo root, inside a Slurm job with K GPUs; same env as job.sh):
 #   bash branchserve/w250_full_job.sh PLAN_PREFIX K
 # e.g. PLAN_PREFIX=branchserve/plans/w250/full_s, K=4 (full_s0.json .. full_s3.json).
-# MW_STUB=1 runs orchestrate --stub (stub_server.py, no GPU, no staging) for a VM check.
+# MW_STUB=1 runs orchestrate --stub (stub_server.py, no GPU, no staging) as a CPU check.
 set -euo pipefail
 PREFIX=${1:?usage: w250_full_job.sh PLAN_PREFIX K}
 K=${2:?usage: w250_full_job.sh PLAN_PREFIX K}
@@ -116,11 +117,7 @@ if [ "${MW_STUB:-0}" != 1 ]; then
   SMI=$!
 fi
 
-# Node telemetry at 1 s (node_telemetry.py): GPU dmon (SM/memory utilisation, power, clocks, PCIe
-# MB/s), the node's DCGM exporter (SM active, tensor active, DRAM active, PCIe bytes, energy), every
-# server's /metrics (KV and HiCache host occupancy, evicted and loaded-back tokens), per-core busy
-# time, memory and NUMA counters, and other users' processes. Unpinned (all job cores); it records
-# its own CPU time in telemetry_meta.json.
+# Node telemetry at 1 s (node_telemetry.py); unpinned (all job cores), it records its own CPU time.
 TEL=$RUN/telemetry/${SLURM_JOB_ID:-local}
 mkdir -p "$TEL"
 python3 "$HERE/node_telemetry.py" --out "$TEL" --ports-from "$RUN" \

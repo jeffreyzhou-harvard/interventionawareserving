@@ -1,18 +1,17 @@
-"""Validation pilot for the branch scheduler (docs/adaptive_scheduler.md, section 7), on one gpu_test MIG 3g.20gb
-slice (GPU KV pool 63,210 tokens): the cache size where request order matters most in the simulation.
+"""Validation pilot for the branch scheduler (Table 4, Fig. 5b), on one MIG 3g.20gb slice (GPU KV pool 63,210
+tokens): the cache size where request order matters most in the simulation.
 
 The 8 branches are the first 8 of shard 0 of the full sequential run (job 63508559): ctrl, b3, b7, ..., b27. The
-recorded A100 trace therefore holds their exact prompts, so the pilot also checks that the MIG run produces the
-same prompts as the A100 run did (deterministic inference). Each runs 10 LLM steps from job 62879616's warm-up
-snapshot, under three items on the same server, one after another (concurrent items first, since `seq` is
-resumable if the job hits its time limit):
-  seq        `rounds`: one branch at a time, cache flushed before each (what the full run did)
+recorded A100 trace holds their exact prompts, so the pilot also checks that the MIG run produces the same prompts
+as the A100 run (deterministic inference). Each runs 10 LLM steps from job 62879616's warm-up snapshot, under
+three items on the same server, one after another:
+  seq        `rounds`: one branch at a time, cache flushed before each (as in the full sequential run)
   all_fcfs   `adaptive`, all 8 together in lockstep, the proxy forwards calls as they arrive
   all_agent  the same with agent-major dispatch (the proxy releases each step's calls sorted by agent)
 The retraction guard is off, so the items measure the policies as specified (retractions are still recorded).
-Predictions (sched_eval.py sweep --branches 8, written before the run) go into the plan's "_predictions".
+Predictions (sched_eval.py sweep --branches 8, made before the run) go into the plan's "_predictions".
 
-Usage: python make_w250_pilot.py [--stub]  -> plans/w250/pilot8.json (or pilot8_stub.json: 3 branches, 2 steps)
+Usage: python branchserve/make_w250_pilot.py [--stub]  -> plans/w250/pilot8.json (or pilot8_stub.json: 3 branches, 2 steps)
 """
 import argparse
 import copy

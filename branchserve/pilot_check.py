@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Analyse the branch-scheduler validation pilot (make_w250_pilot.py) against its predictions.
+"""Analyse the branch-scheduler validation pilot (make_w250_pilot.py, job 63714890) against its predictions
+(Table 4, Fig. 5b, Appendix Table 14).
 
 Per item (seq, all_fcfs, all_agent):
   item_s       wall time of the whole item (phases.jsonl), client start-up included
@@ -11,7 +12,7 @@ and the ratios to seq, next to the predicted ratios in plan["_predictions"].
 Determinism check: every call's prompt block-hash chain (kv_sim.chain of the server's input ids) against the A100
 trace (chains.pkl from job 63508559) for the same (branch, step, agent, call), and across the three items.
 
-  python pilot_check.py --run <run dir> --chains chains.pkl --out pilot_check.json
+  python branchserve/pilot_check.py --run <run dir> --chains chains.pkl --out pilot_check.json
 """
 import argparse
 import glob

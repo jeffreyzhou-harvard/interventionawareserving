@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Rumour diffusion in every branch of the full w250 run (job 63508559): one row per seeded branch.
+"""Rumour diffusion in every branch of the sequential w250 run (job 63508559): one row per seeded branch.
 
-Runs rumour_check.sim_check on each branch (all shards), and joins the seed agent's position in the
-network from the fork snapshot (followers, core/regular). Pure standard library.
-  python rumour_full.py --run <w250_full_seq> [--out <run>/analysis_full/rumour_full.json]
-Per branch: exposure (agents whose feed showed the seed post or a repost/quote of it) and engagement
-(likes, reposts, quotes, comments, follows of the seed agent) by step, final reach, posts/comments
-mentioning the rumour's keywords, and the seed agent's own activity after the fork.
+Runs rumour_check.sim_check on each branch and joins the seed agent's position in the network from the fork
+snapshot (followers, core/regular). Per branch: exposure (agents whose feed showed the seed post or a repost/quote
+of it) and engagement (likes, reposts, quotes, comments, follows of the seed agent) by step, final reach, posts and
+comments mentioning the rumour's keywords, and the seed agent's own activity after the fork. Pure standard library.
+
+Usage: python3 branchserve/rumour_full.py --run <w250_full_seq> [--out <run>/analysis_full/rumour_full.json]
 """
 import argparse, glob, json, os, sqlite3, sys, time
 from collections import Counter

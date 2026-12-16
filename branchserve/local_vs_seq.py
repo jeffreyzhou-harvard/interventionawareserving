@@ -1,8 +1,8 @@
-"""Answer identity between w250 runs, computed on this machine from the call records on the Modal volume (the
-volume CLI still works when the workspace cannot start functions). Same logic as vs_seq_w250 in scripts/modal_oasis.py.
+"""Answer identity between w250 runs, computed locally from the call records on the Modal volume.
+Same logic as vs_seq_w250 in scripts/modal_oasis.py.
 
-  python -I local_vs_seq.py table <label> <volume dir with calls/>     download, reduce to a per-call table, delete
-  python -I local_vs_seq.py compare <ref label>:<new label> ...        one or more pairs
+  python -I branchserve/local_vs_seq.py table <label> <volume dir with calls/>   download, reduce to a per-call table, delete
+  python -I branchserve/local_vs_seq.py compare <ref label>:<new label> ...      one or more pairs
 
 Tables and the temporary download go under $CALLTABLES (default ./calltables). $MODAL names the modal CLI.
 """

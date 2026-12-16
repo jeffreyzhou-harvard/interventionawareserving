@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Evaluate branch schedules on the recorded w250 trace: calibrate the cache model, then sweep policies.
+"""Evaluate branch schedules on the recorded w250 trace: calibrate the cache model, then sweep policies
+(§5.5, Fig. 5a, Appendix C).
 
 Inputs (from the sequential run, job 63508559): chains.pkl (kv_sim.py extract), the step profile
 (adaptive_sched.py profile) and the step-time model (time_model.py).
@@ -19,8 +20,8 @@ Cache models: fit (single tier, C_eff), twotier (GPU pool + host 1.5x pool, LRU,
 Arrival: 'branch' (each client's step requests arrive together, client after client: the conservative case once
 >128 requests wait and SGLang falls back to FCFS) or 'agent' (agent-major).
 
-    python sched_eval.py calibrate --chains chains.pkl --out calib.json
-    python sched_eval.py sweep --chains chains.pkl --profile profile.json --time-model tm.json --calib calib.json --out sweep.json
+    python branchserve/sched_eval.py calibrate --chains chains.pkl --out calib.json
+    python branchserve/sched_eval.py sweep --chains chains.pkl --profile profile.json --time-model tm.json --calib calib.json --out sweep.json
 """
 import argparse
 import json

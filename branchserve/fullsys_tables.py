@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Compact tables from the full optimized w250 run (job 64557587, w250_fullsys) for the comparison figures against
-the sequential baseline (job 63508559, tables from analyze_w250_full.py).
+"""Compact tables from the BranchServe full run (job 64557587) for the comparison figures against the sequential
+baseline (job 63508559, whose tables come from analyze_w250_full.py).
 
-Pure standard library (Cannon's /usr/bin/python3 has no numpy). Reads the run read-only, streams records. Writes to
---out (default <run>/analysis_fullsys/):
+Pure standard library. Reads the run read-only and streams records. Writes to --out (default <run>/analysis_fullsys/):
   calls.csv   one row per proxy call record (status 200, LLM calls only): shard, branch, step, agent, call, memo
               (leader | wait | hit | fallback), prompt/completion/cached tokens as the proxy saw them (for memo
               waits these are the leader's, i.e. the tokens the call did NOT send to the server), m_in, m_out, hold_s
   steps.csv   one row per (shard, step): lockstep release time and wall duration (phases.jsonl adaptive_segment)
   items.json  per shard: the adaptive item's wall time, ok flag, and the job's TRES-seconds if given
-  python3 fullsys_tables.py [--run <dir>] [--out <dir>]
+Usage: python3 branchserve/fullsys_tables.py [--run <dir>] [--out <dir>]
 """
 import argparse, csv, glob, json, os
 

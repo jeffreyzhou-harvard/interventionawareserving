@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Full optimized run (job 64557587) against the sequential baseline (job 63508559), per shard: answer identity
-by (branch, step, agent, call) via a hash of fixtest_check.answer, memo counts, prompt/cached/output tokens on calls
-that reached the server, item wall time. Streams records (the login node OOMs on full records). Writes
-<fullsys run>/prelim_vs_seq.json.  python3 fullsys_vs_seq.py"""
+"""Compare the BranchServe full run (job 64557587) with the sequential baseline (job 63508559), per shard.
+
+Reports answer identity by (branch, step, agent, call) via a hash of fixtest_check.answer, memo counts,
+prompt/cached/output tokens on calls that reached the server, and item wall time. Streams records to bound memory.
+Writes <fullsys run>/prelim_vs_seq.json.
+
+Usage: python3 branchserve/fullsys_vs_seq.py
+"""
 from collections import Counter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fixtest_check import answer, jsonl

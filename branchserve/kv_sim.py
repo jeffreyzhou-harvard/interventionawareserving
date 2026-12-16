@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Trace-driven KV-cache simulator for branch schedules (sequential, fixed-K, adaptive).
+"""Trace-driven KV-cache simulator for branch schedules (sequential, fixed-K, adaptive); used for §5.5 and
+Appendix C.
 
 Replays the real prompts of a recorded run (token ids from SGLang's per-request export) through a two-tier prefix
 cache, in the order a schedule would issue them, and reports the tokens served from GPU, from host and computed.
@@ -17,8 +18,8 @@ Cache model (SGLang radix cache + HiCache, write-through, LRU):
     for agent a, then agent a'), the order SGLang's longest-prefix-match scheduler tends toward. In-flight KV is
     not modelled: it is approximated by planning against a fill target below the full pool.
 
-    python kv_sim.py extract --run <w250_full_seq> --out chains.pkl          (on Cannon: needs the request export)
-    python kv_sim.py run --chains chains.pkl --profile profile.json --out sim.json
+    python branchserve/kv_sim.py extract --run <w250_full_seq> --out chains.pkl    (needs the server request export)
+    python branchserve/kv_sim.py run --chains chains.pkl --profile profile.json --out sim.json
 """
 import argparse
 import glob

@@ -1,58 +1,50 @@
-"""Recording proxy between OASIS and an SGLang server (docs/*_pilot_telemetry.md R2, X2).
+"""Recording proxy between OASIS and an SGLang server. Implements BranchServe's agent-major dispatch and
+memoization of byte-identical calls, and records every call.
 
 Chat completions
-- Slot from the X-MW-* headers that instrument.py sets: sim, arm, repeat, branch, agent,
-  step, call index, RNG key. Calls without them (calibration, replays) set X-MW-Kind.
-- Adds top-5 logprobs to every call (standing rule; X-MW-No-Logprobs: 1 turns it off, for
-  the logprob-overhead side arm only), a max_tokens cap if the client set none, a sampling
-  seed keyed on (world seed, RNG key, agent, step, call) unless the request has one, and a
-  request id `rid` that SGLang echoes in its per-request metrics export, so client, proxy and
-  server records join.
-- Tool-call ids: SGLang makes each one random (`call_<uuid>`), ignoring the seed, and OASIS
-  writes it into the agent's history, so every later prompt would differ between runs of the
-  same branch (seen in the w30 timing pilot, job 56900853: step t*+1 identical, t*+2 not one
-  prompt alike) and cross-branch prefixes would stop matching. Keyed calls get the id
-  `call_` + sha256(RNG key, agent, step, call, index)[:24] instead; the upstream ids are kept
-  in the record (`upstream_tool_call_ids`).
-- --priority barrier: sets `priority` = 1000 - (this sim's calls in flight when the request
-  arrives), so a branch near its barrier (few calls left) is served first (X1.5). Needs
-  SGLang --enable-priority-scheduling.
-- Writes one JSON line per call to <out>/calls/<sim>.jsonl: ids, rid, seed, priority, the
-  sim's in-flight count, monotonic times in (proxy receive), upstream send, upstream reply and
-  out, the x-stainless-retry-count header, status, full request and response (logprobs
-  included) and the reasoning text (null when the server returned none).
-POST /mw/preprefill {sim, agent, step, messages} (R4.4): a prefix-only request (max_tokens 1)
-  with the tools and sampling parameters of that agent's last call, recorded as kind
-  "preprefill".
+- The slot comes from the X-MW-* headers that instrument.py sets: sim, arm, repeat, branch, agent, step,
+  call index, RNG key. Calls without them set X-MW-Kind.
+- Adds top-5 logprobs to every call (X-MW-No-Logprobs: 1 turns this off), a max_tokens cap if the client
+  set none, a sampling seed keyed on (RNG key, agent, step, call) unless the request has one, and a
+  request id `rid` that SGLang echoes in its metrics export, so client, proxy and server records join.
+- Tool-call ids: SGLang makes each one random and OASIS writes it into the agent's history, so later
+  prompts would differ between runs of the same branch and cross-branch prefixes would stop matching.
+  Keyed calls get the id `call_` + sha256(RNG key, agent, step, call, index)[:24] instead; the upstream
+  ids are kept in the record (`upstream_tool_call_ids`).
+- --priority barrier: sets `priority` = 1000 - (this sim's calls in flight), so a branch with few calls
+  left in its step is served first. Needs SGLang --enable-priority-scheduling.
+- Writes one JSON line per call to <out>/calls/<sim>.jsonl: ids, rid, seed, priority, in-flight count,
+  monotonic times (proxy receive, upstream send, upstream reply, out), the x-stainless-retry-count
+  header, status, full request and response (logprobs included) and the reasoning text (null if none).
+POST /mw/preprefill {sim, agent, step, messages}: a prefix-only request (max_tokens 1) with the tools and
+  sampling parameters of that agent's last call, recorded as kind "preprefill".
 POST /mw/schedule {sim, step, agents, key_sim}: the next step's agent order for the server's KV
-  prefetcher (docs/kv_host_prefetch.md), forwarded to SGLang's POST /mw/prefetch (added by
-  sglang_hooks/mw_prefetch.py when MW_SGL_PREFETCH is set; 404 otherwise) and recorded in
-  <out>/prefetch_hints.jsonl.
---dispatch agent (docs/adaptive_scheduler.md): holds chat calls and forwards them in batches sorted by (step, agent,
-  call, arrival). When the orchestrator has posted the step's expected calls (POST /mw/expect {step, sims: {sim:
-  n_calls}}, sent before it releases a lockstep group), a step's batch goes out once every expected call is in
-  ("complete"), or after --barrier-timeout s ("timeout"); calls for a step already released go straight through
-  ("late"). Without an expectation it falls back to a quiet window ("window"): flush when no new call has arrived
-  for --window seconds (or the oldest has waited --window-max). Either way calls are forwarded one every
-  --spacing seconds so they reach the server's queue in that order: the same agent's call from every concurrent
-  branch arrives back to back and shares its prefix while it is resident, also when the queue is longer than
+  prefetcher, forwarded to SGLang's POST /mw/prefetch (added by sglang_hooks when MW_SGL_PREFETCH is
+  set; 404 otherwise) and recorded in <out>/prefetch_hints.jsonl.
+--dispatch agent (agent-major dispatch): holds chat calls and forwards them in batches sorted by (step,
+  agent, call, arrival). When the orchestrator has posted the step's expected calls (POST /mw/expect
+  {step, sims: {sim: n_calls}}, sent before it releases a lockstep group), a step's batch goes out once
+  every expected call is in ("complete") or after --barrier-timeout s ("timeout"); calls for a step
+  already released go straight through ("late"). Without an expectation it flushes after --window s with
+  no new call, or once the oldest has waited --window-max ("window"). Calls are forwarded one every
+  --spacing s so they reach the server's queue in that order: the same agent's call from every branch
+  arrives back to back and shares its prefix while it is resident, also when the queue is longer than
   the 128 requests above which SGLang's longest-prefix-match policy falls back to FCFS. Each record gets
-  dispatch, dispatch_mode, m_released and hold_s; each batch is logged in <out>/dispatch_log.jsonl. POST /mw/config {"dispatch": "fcfs"|"agent"} switches it per item.
-  Expectations are per lockstep group: two groups may run the same step at once (POST /mw/expect with disjoint
-  sims); a call joins the expectation that lists its sim, and "late" means its own group's batch already went out.
---memo on (adversarial review 2026-11-27, docs/reviews/2026-11-27-systems-review.md): branches share the "crn" RNG
-  key, so the same agent's call at the same step gets the same seed in every branch, and its prompt is often byte
-  identical across branches (36.6% of calls per GPU in job 63508559; 93% at step 7). Under deterministic inference
-  the server's answer is then identical too, so the proxy sends each distinct request once (single flight, keyed on
-  the request body without rid/priority) and returns the same bytes to every caller. Only status-200 answers are
-  reused; a failed leader makes each waiter send its own request. Tool-call ids are rekeyed per caller as usual (they
-  are keyed on rng_key, agent, step, call, so they agree too). Records get memo: "leader" | "hit" | "wait" | null
-  and memo_of (the leader's rid); hit/wait records copy the leader's usage, so token sums over records count the
-  work the clients asked for, not what the server did (use memo == "hit"/"wait" to separate). Completed answers are
-  kept for --memo-max entries (LRU). POST /mw/config {"memo": "on"|"off"} switches it per item (and clears it).
-Polls /metrics every --poll seconds into <out>/metrics.csv (R4.1).
+  dispatch, dispatch_mode, m_released and hold_s; each batch is logged in <out>/dispatch_log.jsonl.
+  Expectations are per lockstep group: two groups may run the same step at once with disjoint sims; a
+  call joins the expectation that lists its sim, and "late" means its own group's batch already went out.
+--memo on: branches share the "crn" RNG key, so the same agent's call at the same step gets the same seed
+  in every branch, and its prompt is often byte identical across branches (36.6% of calls in job
+  63508559). Under deterministic inference the answer is then identical too, so the proxy sends each
+  distinct request once (single flight, keyed on the body without rid/priority) and returns the same
+  bytes to every caller. Only status-200 answers are reused; if the leader fails each waiter sends its
+  own request. Records get memo: "leader" | "hit" | "wait" | "fallback" | null and memo_of (the
+  leader's rid). hit/wait records copy the leader's usage, so token sums over records count the work the
+  clients asked for, not what the server did. Completed answers are kept for --memo-max entries (LRU).
+POST /mw/config {"priority", "dispatch", "memo"} switches settings per item.
+Polls /metrics every --poll seconds into <out>/metrics.csv.
 
-Usage: python proxy.py --upstream http://127.0.0.1:30000 --port 30010 --out DIR
+Usage: python branchserve/proxy.py --upstream http://127.0.0.1:30000 --port 30010 --out DIR
 """
 import argparse
 import asyncio
@@ -164,11 +156,10 @@ class Proxy:
     UPSTREAM_RETRIES = 4
 
     async def forward(self, method, path, body):
-        """Send to SGLang. A dropped connection (SGLang closing a pooled keep-alive connection as we reuse it:
-        ServerDisconnectedError / ECONNRESET) is retried instead of surfacing as a 500, which made OASIS skip that
-        agent's action (3 calls in job 63508559, 5 in 64557587; each diverged its branch). A retry resends the
-        same body (seed included, so deterministic inference gives the same answer) with a suffixed rid, and is
-        logged to upstream_retries.jsonl."""
+        """Send to SGLang. A dropped pooled connection (ServerDisconnectedError / ECONNRESET) is retried rather
+        than returned as a 500, which would make OASIS skip that agent's action and diverge its branch. A retry
+        resends the same body (same seed, so the same answer) with a suffixed rid and is logged to
+        upstream_retries.jsonl."""
         t_send = mono()
         for attempt in range(self.UPSTREAM_RETRIES + 1):
             data = body
@@ -426,7 +417,7 @@ class Proxy:
         f.flush()
 
     async def config(self, request):
-        """POST /mw/config {"priority": "none"|"barrier", "dispatch": "fcfs"|"agent"}: per-arm proxy settings."""
+        """POST /mw/config {"priority": "none"|"barrier", "dispatch": "fcfs"|"agent", "memo": "on"|"off"}."""
         b = await request.json()
         if "priority" in b:
             self.a.priority = b["priority"]
@@ -494,10 +485,10 @@ def main():
     app.router.add_post("/mw/schedule", proxy.schedule)
     app.router.add_route("*", "/{tail:.*}", proxy.passthrough)
     # MW_PROXY_BACKLOG: the listen queue (aiohttp's default 128 when unset). At a step's start every agent of every
-    # live branch connects at once (about 2,000 connections for 63 branches); in a gVisor sandbox (Modal) connections
-    # past the queue are reset, the client's call fails ("Connection error.") and the agent skips its action.
+    # live branch connects at once; in a gVisor sandbox (Modal) connections past the queue are reset and the agent
+    # skips its action.
     backlog = int(os.environ.get("MW_PROXY_BACKLOG", "128"))
-    print(f"proxy: port {args.port}, listen backlog {backlog}", flush=True)   # to proxy.log
+    print(f"proxy: port {args.port}, listen backlog {backlog}", flush=True)
     web.run_app(app, host="127.0.0.1", port=args.port, print=None, backlog=backlog)
 
 

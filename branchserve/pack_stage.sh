@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
-# Node-local copies of the Python envs and the model weights (timing pilot 56915450: start-up
-# was 54% of the job; a server spent ~5 min importing from the NFS envs before logging, and each
-# OASIS client ~47 s before its first step). NFS is slow at opening tens of thousands of small
-# files but fast at one big sequential read, so each item is packed once into a .tar.zst on
-# netscratch and unpacked to node-local disk at job start.
+# Node-local copies of the Python envs and the model weights. A network file system is slow at
+# opening many small files (server and client start-up took minutes) but fast at one big
+# sequential read, so each item is packed once into a .tar.zst and unpacked to local disk per job.
 #
-#   pack   (Cannon CPU job, exempt `test`; rerun after changing an env or the model):
-#            FAS_NODEPS=1 FAS_EXEMPT_ONLY=1 fas cpu bash branchserve/pack_stage.sh pack
-#   stage  (job.sh sources this file and calls stage_all DEST): exports MW_SGL_ENV,
+#   pack   (CPU job; rerun after changing an env or the model):  bash branchserve/pack_stage.sh pack
+#   stage  (job scripts source this file and call stage_all DEST): exports MW_SGL_ENV,
 #          MW_CLIENT_ENV and MW_HF_HUB_CACHE, each the node-local copy when its pack is fresh,
-#          else the NFS original with a warning, and writes DEST/stage.json saying which.
-# Freshness: a pack's .stamp is a hash of its source's directory listing (names and mtimes of
-# every directory), which changes when packages are installed or removed. Netscratch purges
-# files unused for 90 days; a purged pack falls back to NFS until repacked.
-# Venvs stay valid when moved: python finds pyvenv.cfg next to the bin/python it is started as,
-# and bin/python still links to the base interpreter on NFS (stdlib only). Console-script
-# shebangs keep pointing at the NFS env; job.sh puts the local bin/ first on PATH anyway.
+#          else the shared-FS original with a warning, and writes DEST/stage.jsonl saying which.
+# Env: MW_PACK_DIR (where packs live), MW_PACK_ITEMS (name:source dir lines), HF_HUB_CACHE.
+# Freshness: a pack's .stamp hashes its source's directory listing (names and mtimes), which
+# changes when packages are installed or removed.
+# Venvs stay valid when moved: python finds pyvenv.cfg next to the bin/python it is started as.
+# Console-script shebangs still point at the original env; job.sh puts the local bin/ first on PATH.
 set -euo pipefail
 MW_PACK_DIR=${MW_PACK_DIR:-/n/netscratch/hoffman_lab/Lab/$USER/mw-packs}
 HF_HUB=${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}

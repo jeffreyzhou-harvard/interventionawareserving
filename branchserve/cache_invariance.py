@@ -1,11 +1,8 @@
-"""Is a deterministic SGLang server invariant to the prefix cache and to batch composition, at
-the prompt lengths the OASIS pilots use? (Michelle's next step 2, 2026-11-06.)
+"""Is a deterministic SGLang server invariant to the prefix cache and to batch composition, at the
+prompt lengths the OASIS runs use?
 
-Her cross_job2 finding: nearly every divergence between a concurrent and an isolated run had a
-different cached-prefix length for the same prompt (e.g. 10319 vs 57 cached tokens), and 0.6-4%
-of calls diverged with equal cached lengths under KV pressure. SGLang's own
-`sglang.test.test_deterministic --test-mode radix_cache` checks a 100-token prefix only. This
-script asks the same question at 10k+ tokens, against the native /generate API:
+SGLang's own `sglang.test.test_deterministic --test-mode radix_cache` checks a 100-token prefix only.
+This script asks the same question at 10k+ tokens, against the native /generate API:
 
   baseline  flush the cache, send the long prompt alone              -> tokens, logprobs
   prefix P  flush, warm the cache with the first ~P tokens of the prompt, generating W tokens
@@ -19,9 +16,9 @@ script asks the same question at 10k+ tokens, against the native /generate API:
 Every comparison: first differing output token (or none), the number of identical leading
 tokens, the largest absolute logprob difference over the common prefix, and the server's
 reported cached_tokens. Sampling is seeded (sampling_seed), so with temperature > 0 a
-difference is still a system effect, as in the pilots (temperature 0.7).
+difference is still a system effect.
 
-Usage: python cache_invariance.py --server http://127.0.0.1:30000 --out FILE.json
+Usage: python branchserve/cache_invariance.py --server http://127.0.0.1:30000 --out FILE.json
        [--doc long_prompt.txt] [--target-tokens 12000] [--prefix-lens 57,1000,4096,10319]
        [--batch-sizes 8,32] [--temperature 0.7] [--seed 42] [--max-new-tokens 64] [--rounds 2]
        [--warm-new-tokens 0,1,4]

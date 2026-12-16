@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Extract compact tables from the full w250 run (job 63508559, w250_full_seq) for the systems figures.
+"""Extract compact tables from the sequential w250 baseline run (job 63508559) for the systems figures.
 
-Pure standard library (Cannon's /usr/bin/python3 has no numpy). Reads the run directory read-only and writes CSV/JSON
-to OUT (default <run>/analysis_full/). Tables:
+Pure standard library. Reads the run directory read-only and writes CSV/JSON to --out (default
+<run>/analysis_full/). figures_w250_full.py and waste_classify.py read these tables. Tables:
 
   calls.csv        one row per server request: shard, branch, step, agent, call, prompt/completion tokens, cached
                    tokens (device/host), queue/prefill/decode timing, and the reuse a prefix cache *could* have had:
@@ -14,9 +14,10 @@ to OUT (default <run>/analysis_full/). Tables:
   timeseries_<s>.csv   proxy poll of the server (token usage, running/queued requests), resampled to 2 s
   telemetry_5s.csv     server_metrics + DCGM per GPU, 5 s means (only from the moment telemetry attached)
   window_<s>.csv       full-resolution (1 s) telemetry for one branch per shard, for the anatomy figure
-  mig_steps.csv / mig_branches.csv  the systems test's iso LRU arm on a MIG slice (w250_sys_a, w250_sys_b), for
-                   the A100-vs-MIG comparison
+  mig_steps.csv / mig_branches.csv  branch and step tables of optional MIG-slice runs (--mig); not used in the paper
   summary.json     headline numbers
+
+Usage: python3 branchserve/analyze_w250_full.py --run <w250_full_seq> [--out <dir>] [--skip-calls]
 """
 import argparse, csv, glob, json, os, re, sys, time
 from array import array
@@ -351,7 +352,7 @@ def main():
     out = a.out or os.path.join(a.run, "analysis_full")
     os.makedirs(out, exist_ok=True)
     shards = sorted(os.path.basename(p) for p in glob.glob(os.path.join(a.run, "s[0-9]")) if os.path.isdir(p))
-    shard_gpu = {s: int(s[1:]) for s in shards}  # s<i> runs on GPU i (hardware.<job>.txt map)
+    shard_gpu = {s: int(s[1:]) for s in shards}  # shard s<i> runs on GPU i
     log("shards", shards)
 
     brows, srows = extract_branches_steps(a.run, shards, out)

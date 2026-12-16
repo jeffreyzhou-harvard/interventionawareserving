@@ -1,13 +1,13 @@
 #!/bin/bash
-# The full w250 run, sequential (make_w250_full.py, w250_full_job.sh) on one whole `gpu` node:
-# 4 x A100-SXM4-80GB, 2 x 32-core Ice Lake, 1 TB, held exclusively so no other user's job shares
-# the node's CPUs, memory bandwidth or PCIe (HiCache copies KV between GPU and host memory),
-# which would leak into wall times (systems paper; Michelle, 2026-11-24). Every `gpu` node is
-# this type (sinfo features intel,icelake,a100,cc8.0), so later runs on another node compare.
-# Billing is the whole node, 3464 TRES/s, about 2% above 4 GPUs alone.
-#
-# Submit from the repo root on Cannon (account rcai_lab, Michelle 2026-11-24):
-#   sbatch -A rcai_lab branchserve/w250_full.sbatch
+# Baseline (a), job 63508559: the full w250 run with branches run sequentially and the prefix
+# cache flushed per branch (make_w250_full.py, w250_full_job.sh, plans/w250/full_s*.json).
+# Hardware: one whole Slurm node with 4 x A100-SXM4-80GB, 2 x 32-core Ice Lake, 1 TB RAM, held
+# exclusively so no other job shares the node's CPUs, memory bandwidth or PCIe (HiCache copies KV
+# between GPU and host memory), which would leak into wall times.
+# Env (defaults are site paths; set them for your cluster): PROFILES_DIR (gen_job.sh output),
+# SNAP (warm-up snapshot of job 62879616), MW_RUN_DIR (output dir), GIT_REV. Needs
+# setup_client_env.sh and pack_stage.sh pack first. Submit from the repo root:
+#   sbatch branchserve/w250_full.sbatch
 # Resume after a time-out: submit again (same MW_RUN_DIR); shards continue from checkpoints.
 #SBATCH -J w250_full_seq
 #SBATCH -p gpu

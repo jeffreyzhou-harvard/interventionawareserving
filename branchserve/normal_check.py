@@ -15,7 +15,7 @@ Per item (agent_a, agent_b, agent_memo in block opt; seq_a, seq_b in block seq):
 Speed-ups: mean(seq_a, seq_b) / item, for llm_span_s and item_s, next to the deterministic references on the same
 slice type (pilot 63714890: seq 7,859 s, all_agent 5,404 s; evpf 64480993 agent_memo 5,121 s; LLM-step spans).
 
-  python normal_check.py --run <run dir> --out normal_check.json
+  python branchserve/normal_check.py --run <run dir> --out normal_check.json
 """
 import argparse
 import glob

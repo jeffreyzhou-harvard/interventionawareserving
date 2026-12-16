@@ -1,51 +1,38 @@
-"""Summarises one orchestrate.py run: per arm, the numbers the two telemetry docs ask for.
+"""Summarise one orchestrate.py run per arm. Writes <run dir>/summary.json. Its record readers (jl, jl_dir,
+finish_reason, prompt_sha) are also used by rumour_check.py.
 
 Per arm (from phases.jsonl and the block's records):
-  validity      failed and retried calls, client exceptions, flush and exit results reject an
-                arm (X0.2). Text-only replies (agent-steps with no tool call) and replies cut
-                at max_tokens (finish_reason length) are model outcomes, not faults: counted,
+  validity      failed and retried calls, client exceptions, and flush and exit results reject an arm.
+                Text-only replies and replies cut at max_tokens are model outcomes, not faults: counted,
                 with a warning above 5% of agent-steps or calls
-  same work     per arm, the share of (agent, step, call) prompts identical to the isolated
-                run of the same branch, by step, and the first step below 1.0. Without
-                deterministic inference SGLang ignores the request seed, so branches can drift
-                between arms; gain_1 compares like work only up to that step
-  work          calls, prompt / cached / completion tokens, wall time, and wall time per
-                1k tokens processed (X0.3); working-set ratio = branches x agents x mean
-                prompt tokens / KV pool tokens (regime)
-  steps         per step: wall, recsys, tail after the 90th-percentile reply; step-index
-                skew between concurrent branches (X3)
-  server        time-weighted running/queued requests, retractions, queue time and inference
-                time per request (export, joined by rid), the policy actually applied (hook)
-  sharing       per call, the longest prefix (chat-template tokens, 16-token resolution,
-                rounded up) shared with any prompt that reached the server earlier since the
-                last flush, from any agent or branch: an upper bound on reuse, split into
-                own-branch and extra cross-branch parts, against realised cached tokens (X4).
-                Needs transformers and the model's tokenizer (run with the oasis venv); falls
-                back to characters, without the realised comparison. Fixed 2026-11-01: the
-                earlier per-agent, character-based version missed the header all agents share,
-                so realised hits exceeded it
-  cpu           CPU seconds per role over the arm, busy cores per client process, event-loop
-                lag p99; client_bound when a client process nears one busy core over its step
-                span (None without >= 2 CPU samples in it). Lag is reported, not used: the
-                step boundary's render/apply block lags every second of short steps even at
-                0.35 busy cores (stub), so it measures the longest block, not saturation (X3, R3)
-  speculation   windows (astep return to the next call's send), pre-prefill on vs off (R3, R4.4)
-  gain 2 bound  (Michelle, 2026-11-01, README decision 5: priority arms deferred) an offline upper
-                bound on what any request ordering could save: arm wall / time the server had
-                at least one request outstanding (union over calls). Reordering can only fill
-                server-idle time, not shorten busy time, if per-request cost is unchanged
-                (reordering's effect on batching and cache hits is gain 3). Isolated arms give
-                the client-side floor, which no server policy fills; summary.json groups it by
-                world and K. Fixed 2026-11-01: the earlier version counted the last request's
-                queue time as savable, but that time was spent on the branch's own other
-                requests, so it exceeded 1 even at K = 1
-Gains: each concurrent arm against the isolated (flush-each) runs of the same branches in the
-same job: gain_1 = summed isolated wall / concurrent wall. Walls are step-record spans (first
-step start to last step end), so client start-up is left out of both; concurrent clients also
-wait at a start gate until all have built their worlds (orchestrate.py), so start-up skew
-between them stays out of the concurrent wall.
+  same work     share of (agent, step, call) prompts identical to the isolated run of the same branch, by
+                step, and the first step below 1.0. Without deterministic inference SGLang ignores the
+                request seed, so branches can drift between arms; gain_1 compares like work only up to that step
+  work          calls, prompt / cached / completion tokens, wall time, wall time per 1k tokens; working-set
+                ratio = branches x agents x mean prompt tokens / KV pool tokens
+  steps         per step: wall, recsys, tail after the 90th-percentile reply; step-index skew between
+                concurrent branches
+  server        time-weighted running/queued requests, retractions, queue and inference time per request
+                (export, joined by rid), the policy actually applied (hook)
+  sharing       per call, the longest prefix (chat-template tokens, 16-token resolution, rounded up) shared
+                with any prompt that reached the server earlier since the last flush, from any agent or
+                branch: an upper bound on reuse, split into own-branch and cross-branch parts, against
+                realised cached tokens. Needs transformers and the model's tokenizer; falls back to
+                characters, without the realised comparison
+  cpu           CPU seconds per role, busy cores per client process, event-loop lag p99; client_bound when
+                a client process nears one busy core over its step span. Lag is reported only: it measures
+                the longest blocking section, not saturation
+  speculation   windows (astep return to the next call's send), pre-prefill on vs off
+  gain 2 bound  an upper bound on what any request ordering could save: arm wall / time the server had at
+                least one request outstanding. Reordering can only fill server-idle time if per-request
+                cost is unchanged (its effect on batching and cache hits is not counted)
 
-Usage: python analyze.py <run dir>   (writes <run dir>/summary.json)
+Gains: each concurrent arm against the isolated (flush-each) runs of the same branches in the same job:
+gain_1 = summed isolated wall / concurrent wall. Walls are step-record spans (first step start to last step
+end), so client start-up is left out of both; concurrent clients also wait at a start gate until all have
+built their worlds, so start-up skew stays out of the concurrent wall.
+
+Usage: python3 branchserve/analyze.py <run dir>
 """
 import csv
 import glob
@@ -58,9 +45,8 @@ import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-# sglang.log stamps are the node's naive local time. Runs before run_meta recorded "tz"
-# ran on Cannon (America/New_York); parsing them in the analysing machine's zone (the VM is
-# UTC) put every log event 5 h outside its arm, so retractions and batch counts read 0.
+# sglang.log stamps are the server node's naive local time. Runs whose run_meta has no "tz"
+# ran in America/New_York; parsing them in another zone puts log events outside their arm.
 LOG_TZ_DEFAULT = "America/New_York"
 
 
@@ -83,10 +69,8 @@ def gz_whole(p):
 
 def pick(paths):
     """{key: path} from plain and .gz files of the same records. The .gz wins when it is whole:
-    job.sh removes the plain file only after its .gz tests whole, and a plain copy next to a
-    whole .gz is a stale one from a fetch made while the job ran (rsync keeps what Cannon
-    deleted), possibly cut mid-write. A plain file wins over a partial .gz (job killed while
-    compressing)."""
+    job.sh removes the plain file only after its .gz tests whole, so a plain copy next to a whole
+    .gz is a stale partial copy. A plain file wins over a partial .gz (job killed while compressing)."""
     by = {}
     for p in paths:
         by.setdefault(p[:-3] if p.endswith(".gz") else p, []).append(p)
@@ -181,8 +165,8 @@ SHARE_BLOCK = 16  # prefix resolution of the sharing bound, in tokens (or chars)
 
 
 def prefix_hashes(seq, blk=SHARE_BLOCK):
-    """Hashes of seq's prefixes of length blk, 2*blk, ... (block-aligned keeps memory at about
-    1/blk of one hash per token: 111-agent K = 8 arms have ~28M prompt tokens)."""
+    """Hashes of seq's prefixes of length blk, 2*blk, ... Block alignment keeps memory at about
+    1/blk of one hash per token."""
     h, out = 0, []
     for i in range(0, len(seq) - len(seq) % blk, blk):
         h = hash((h, tuple(seq[i:i + blk])))
@@ -207,7 +191,7 @@ def longest_seen(hs, seen, n, blk=SHARE_BLOCK):
 
 
 def sharing_bound(ph, sims, b):
-    """Upper bound on prefix-cache reuse (X4). For each call, the longest prefix it shares with
+    """Upper bound on prefix-cache reuse. For each call, the longest prefix it shares with
     any prompt that reached the server before it since the last cache flush: from any agent and
     any branch, preprefill requests included. A cache of unlimited size could reuse no more,
     since the radix cache matches whole prefixes only, and never the last prompt token. Split
@@ -531,10 +515,8 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
                     step_s_off=r(pct([x["step_s"] for x in srows if x["step"] not in pre_steps], 0.5), 2))
     out["speculation"] = spec
 
-    # gain 2 upper bound: wall / time the server had work outstanding. Reordering requests
-    # (any priority rule) can only fill time when no request is outstanding; it cannot shorten
-    # time the server is already working, assuming per-request cost is unchanged (changes to
-    # batching or cache hits from reordering are gain 3, not counted here).
+    # gain 2 upper bound: wall / time the server had work outstanding. Reordering can only fill
+    # idle server time, assuming per-request cost is unchanged.
     if ph["item"].get("layout", "sequential") == "sequential":
         windows = [(min(x["m_start"] for x in b.steps[sm]), max(x["m_end"] for x in b.steps[sm]),
                     [sm]) for sm in sims if b.steps.get(sm)]
@@ -560,10 +542,9 @@ def arm_summary(ph, b, cpu_rows, kv_tokens):
 
 
 def has_sched_times(x):
-    """Export record carries the scheduler's per-request times. Runs before the
-    sglang_hooks time-stats patch (e.g. timing pilot 56900853) lost them between the
-    detokenizer and the tokenizer: queue_time 0.0, no forward_entry_time, and inference_time
-    equal to the finish timestamp. Such records must not count as zero queueing."""
+    """Export record carries the scheduler's per-request times. Without the sglang_hooks
+    time-stats patch they are lost (queue_time 0.0, no forward_entry_time, inference_time equal
+    to the finish timestamp). Such records must not count as zero queueing."""
     return bool(x.get("forward_entry_time"))
 
 
@@ -571,7 +552,7 @@ def kv_summary(ev, pool_size):
     """KV-pool pressure in an arm's window, from sglang_hooks (kv_<pid>.jsonl): admissions
     refused for lack of room, radix-cache eviction (how much, how deep in the prefix tree, how
     long idle), retractions and the prefill they force again, and the pool's state. None when
-    the hook wrote nothing in the window (no pressure, or a run before the hook)."""
+    the hook wrote nothing in the window."""
     ev = [e for e in ev if e.get("kind") in ("admit", "evict", "retract")]
     if not ev:
         return None
@@ -617,7 +598,7 @@ def kv_summary(ev, pool_size):
 def same_work(arms):
     """Per arm, prompts identical to the first isolated run of the same branch in the same world
     and inference mode. An isolated repeat against the first gives the drift with no
-    concurrency. Deterministic arms must show none (README decision 4): any is a bug."""
+    concurrency. Deterministic arms must show none: any is a bug."""
     ref = {}
     for a in arms:
         if a["layout"] == "sequential" and a["arm"].startswith("iso"):
@@ -669,8 +650,8 @@ def gains(arms):
 
 def det_slowdown(arms):
     """Each normal-mode arm <fam>_normal_<wl> against the deterministic arm <fam>_<wl> of the
-    same world and repeat: deterministic wall / normal wall (timing_pilot's k2, cross_job1's
-    iso and k4), per 1k tokens too, since the two modes can generate different lengths."""
+    same world and repeat: deterministic wall / normal wall, also per 1k tokens, since the two
+    modes can generate different lengths."""
     det = {(a["world"], a["arm"], a["repeat"]): a for a in arms if a["deterministic"]}
     for a in arms:
         if not a["deterministic"] and "_normal_" in a["arm"]:

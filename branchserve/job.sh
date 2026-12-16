@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
-# Cannon GPU job (one full A100 80 GB on the charged `gpu` partition; submissions are
-# Michelle's): runs one pilot plan with orchestrate.py.
-# Plans (make_plans.py): stage 1 is plans/w30/ (timing_pilot first, it sizes the rest, then
-# cross_job1, cross_job2, speculation); stage 2 is plans/w111/ and plans/size_axis.json.
-#
-# Needs setup_client_env.sh first. Run from the repo root, e.g. (partition, time, cores, mem):
-#   printf 'gpu\n02:00:00\n16\n64G\n' | FAS_NODEPS=1 fas gpu env GIT_REV=$(git rev-parse HEAD) \
-#       PROFILES_DIR=outputs/profiles/gen_<jobid> \
-#       bash branchserve/job.sh branchserve/plans/w30/timing_pilot.json
+# Slurm GPU job: runs one plan (branchserve/plans/*.json) with orchestrate.py on one A100 80 GB,
+# 16 cores (3 for SGLang, 1 for the proxy, 12 for up to 8 OASIS clients), 64 GB RAM.
+# Needs setup_client_env.sh and pack_stage.sh pack first. Run from the repo root:
+#   GIT_REV=$(git rev-parse HEAD) PROFILES_DIR=outputs/profiles/gen_<jobid> bash branchserve/job.sh PLAN.json
 # PROFILES_DIR is gen_job.sh's output (profiles_<n>.csv for every world size in the plan).
-# 16 cores: 3 for SGLang, 1 for the proxy, 12 for up to 8 OASIS clients (plan "cpu").
+# Optional env: MW_RUN_DIR (resume a resumable run in its directory), MW_KEEP_PLAIN=1, OASIS_DIR.
+# Output: outputs/pilot/<stage>_<plan>_<job id>/.
 set -euo pipefail
 PLAN=${1:?usage: job.sh PLAN.json}
 HERE=branchserve
@@ -20,16 +16,15 @@ STAGE=$(basename "$(dirname "$PLAN")")
 # MW_RUN_DIR: resume a resumable (rounds) run in its first job's directory
 RUN=${MW_RUN_DIR:-outputs/pilot/${STAGE}_$(basename "$PLAN" .json)_${SLURM_JOB_ID:-local}}
 mkdir -p "$RUN"
-# Sim DBs on node-local disk: OASIS commits to sqlite on every platform action, and on the NFS
-# home each commit took 0.1-0.3 s (timing pilot 56900853). run_sim.py copies each DB to $RUN.
+# Sim DBs on node-local disk: OASIS commits to sqlite on every platform action, which is slow on
+# a network file system. run_sim.py copies each DB to $RUN.
 export MW_LOCAL_DIR=$( [ -d /scratch ] && echo /scratch || echo "${TMPDIR:-/tmp}" )/$USER/mw_${SLURM_JOB_ID:-local}
 mkdir -p "$MW_LOCAL_DIR"
 trap 'rm -rf "$MW_LOCAL_DIR"' EXIT
-# Keep generated tokens out of the server's radix cache (sglang_hooks; docs/oasis_rumour_and_determinism.md):
-# in deterministic mode, decoded KV reused as a cache prefix changes later outputs, which broke
-# sequential-vs-concurrent same-work from the fifth step. No measurable cost.
+# Keep generated tokens out of the server's radix cache (sglang_hooks): in deterministic mode,
+# decoded KV reused as a cache prefix changes later outputs.
 export MW_SGL_NO_OUTPUT_INSERT=1
-# Envs and model weights on node-local disk too (pack_stage.sh; falls back to NFS with a warning).
+# Envs and model weights on node-local disk too (pack_stage.sh; falls back to the shared FS).
 # MW_SGL_ENV: sglang 0.5.10.post1, torch 2.9.1+cu128, aiohttp. MW_CLIENT_ENV: OASIS client.
 source "$HERE/pack_stage.sh"
 T_STAGE=$(date +%s)
@@ -38,9 +33,8 @@ cp "$MW_LOCAL_DIR/stage/stage.jsonl" "$RUN/stage.jsonl"
 echo "[job] staged in $(( $(date +%s) - T_STAGE )) s: $(tr -d '\n' < "$RUN/stage.jsonl")"
 ENV=$MW_SGL_ENV
 
-# Toolchain for SGLang's JIT kernels (the same sm80 kernels serve the full A100) (ManyWorldSim manyworlds/smallville/cluster/sglang_env.sh,
-# BUILD_LOG 2026-09-30): ninja from the venv, gcc 12 from Lmod, CUDA 12.9 nvcc without
-# `module load cuda`, kernel caches shared with ManyWorldSim's runs of the same SGLang.
+# Toolchain for SGLang's JIT kernels (sm80): ninja from the venv, gcc 12 from Lmod, CUDA 12.9 nvcc,
+# persistent kernel caches.
 export PATH="$ENV/bin:$PATH"
 set +u; source /etc/profile.d/lmod.sh 2>/dev/null || true; module load gcc/12.2.0-fasrc01; set -u
 export CC=$(command -v gcc) CXX=$(command -v g++)

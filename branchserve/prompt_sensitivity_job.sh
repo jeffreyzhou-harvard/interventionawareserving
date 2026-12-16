@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Cannon GPU job (Michelle submits): do agents act the same when their prompt changes slightly?
-# prompt_sensitivity.py on one block's recorded calls: pairs (offline, real cross-branch pairs),
-# then run (controlled edits of recorded prompts, sent cold to SGLang started from the plan's base
-# server flags with the radix cache off), then report. Outputs in $OUT (default
-# BLOCK/prompt_sensitivity_<jobid>): pairs.txt, run.log, results.jsonl.gz, plan.json, report.txt.
+# Slurm GPU job (one A100 or MIG slice, 8 cores, 64 GB RAM): do agents act the same when their prompt
+# changes slightly? Runs prompt_sensitivity.py on one block's recorded calls: pairs (real cross-branch
+# pairs, offline), then run (controlled edits of recorded prompts, sent cold to SGLang with the plan's
+# base server flags and the radix cache off), then report. Used for the GPU edit test (job 63405557).
+# Outputs in $OUT (default BLOCK/prompt_sensitivity_<jobid>): pairs.txt, run.log, results.jsonl.gz,
+# plan.json, report.txt.
 #
-# Size it first on a login node (no GPU; prints requests and estimated prompt tokens):
+# Size it first without a GPU (prints requests and estimated prompt tokens):
 #   python branchserve/prompt_sensitivity.py run BLOCK --server x --out /tmp/ps --n 60 --dry-run
-# Then, from the repo root (partition, time, cores, mem), e.g. on the w250 systems test's evpf block:
-#   printf 'gpu_test\n04:00:00\n8\n64G\n' | FAS_NODEPS=1 fas gpu env N=60 \
-#       bash branchserve/prompt_sensitivity_job.sh /n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_sys_a/evpf
+# Then, from the repo root:  N=60 bash branchserve/prompt_sensitivity_job.sh <run dir>/<block>
 # Env: N base prompts (60), CONC requests in flight (8), ARM (iso_int), PLAN (plans/w250/systems.json:
 # model and base server flags), EDITS (comma list, default all), OUT.
 set -euo pipefail

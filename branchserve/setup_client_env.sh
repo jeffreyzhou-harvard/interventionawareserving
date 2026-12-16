@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Cannon CPU job: builds the OASIS client venv and caches the model weights for job.sh.
-# Safe to rerun: skips what already exists.
+# CPU job: builds the OASIS client venv and caches the model weights for job.sh. Safe to rerun.
 #   - venv $CLIENT_ENV (Python 3.11): OASIS camel-ai/oasis@$OASIS_REV (--no-deps) plus
-#     requirements-client.txt (the VM's working ~/.venvs/oasis, frozen 2026-10-31) and CPU torch.
-#     SGLang stays in ManyWorldSim's ~/envs/mw-smallville, which also runs the proxy (aiohttp).
-#   - model weights in the default HF cache.
-# Run from the repo root: FAS_NODEPS=1 FAS_EXEMPT_ONLY=1 fas cpu bash branchserve/setup_client_env.sh
+#     requirements-client.txt and CPU torch. SGLang (which also runs the proxy) lives in a
+#     separate env, $HOME/envs/mw-smallville.
+#   - Qwen3-4B-Instruct-2507 and BAAI/bge-m3 in the default HF cache.
+# Env: UV (uv binary), CLIENT_ENV, OASIS_DIR, MODEL. Run from the repo root:
+#   bash branchserve/setup_client_env.sh
 set -euo pipefail
 HERE=branchserve
 UV=${UV:-$HOME/envs/mw-smallville-uv/bin/uv}

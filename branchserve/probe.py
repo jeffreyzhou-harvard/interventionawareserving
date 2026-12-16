@@ -1,12 +1,12 @@
-"""Checks the SGLang features the pilot relies on, so a short job can confirm them before the
-long arms (cross-branch doc, "Budget and job split" step 1). Writes <block-dir>/probe.json.
+"""Checks the SGLang features the harness relies on, so a short job can confirm them before the
+long runs (orchestrate.py item "probe"). Writes <block-dir>/probe.json.
 
 Checks: rid echoed in the per-request export with time stats; cached tokens reported in
 usage; per-request seed honoured; tool calls parsed; top-5 logprobs returned; flush_cache
 refused while busy and accepted when idle; priority field accepted; millisecond log
 timestamps with Prefill/Decode/retract lines; the policy hook writing; capacity in server info.
 
-Usage: python probe.py --proxy URL --server URL --model M --block-dir DIR
+Usage: python branchserve/probe.py --proxy URL --server URL --model M --block-dir DIR
 """
 import argparse
 import concurrent.futures as cf

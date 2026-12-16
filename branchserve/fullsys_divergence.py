@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Attribute answer mismatches between the full optimized run and the baseline to calls one run lost (a proxy 500:
-the agent skips its action and the branch diverges from that step on). Prints, per shard, the lost calls and the
-mismatches outside a lost branch (true same-prompt differences).  python3 fullsys_divergence.py"""
+"""Attribute answer mismatches between the BranchServe full run (job 64557587) and the baseline (job 63508559) to
+calls one run lost. A lost call (proxy 500) makes the agent skip its action, so the branch diverges from that step on.
+Prints, per shard, the lost calls and the mismatches outside a lost branch (true same-prompt differences).
+
+Usage: python3 branchserve/fullsys_divergence.py
+"""
 import json, glob, hashlib, sys
 from collections import defaultdict
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))

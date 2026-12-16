@@ -1,19 +1,18 @@
-"""Plans for the full w250 run with every systems optimization (Michelle, 2026-11-28: "the goal of the full run is to
-produce figures to compare against our baseline sequential run figures for a systems optimization paper").
+"""Plans for the full w250 BranchServe run (job 64557587), to compare with the sequential baseline.
 
-Same workload, branches, shards, snapshot, node type and telemetry as the sequential baseline (job 63508559,
-make_w250_full.py, full_s*.json): ctrl + one branch per seed agent (0..249), 10 LLM steps each, round-robin over 4
-shards (one SGLang server per A100). Same server block (deterministic triton, lpm, chunked prefill 4096, HiCache
-LRU write_through ratio 1.5, MW_SGL_NO_OUTPUT_INSERT), plus:
-  - all of a shard's ~63 branches run together in step lockstep (orchestrate do=adaptive, groups "all"; retraction
-    guard off, so the policy stays fixed), with agent-major dispatch in the proxy (docs/adaptive_scheduler.md);
-  - proxy memo: byte-identical calls across branches served once (proxy.py --memo; review 2026-11-27);
-  - mw-load-wait-forward: HiCache load-backs wait for the forward stream (determinism fix, job 64480100);
-  - cuda-graph-max-bs 256 (the baseline's 64 would decode batches above 64 without CUDA graphs);
+Same workload, branches, shards, snapshot, node type and telemetry as the baseline (job 63508559,
+make_w250_full.py): ctrl + one branch per seed agent (0..249), 10 LLM steps each, round-robin over 4 shards
+(one SGLang server per A100). Same server block (deterministic triton, lpm, chunked prefill 4096, HiCache LRU
+write_through ratio 1.5, MW_SGL_NO_OUTPUT_INSERT), plus:
+  - all of a shard's ~63 branches run together in step lockstep (orchestrate do=adaptive, groups "all";
+    retraction guard off, so the policy stays fixed), with agent-major dispatch in the proxy;
+  - proxy memo: byte-identical calls across branches served once (proxy.py --memo);
+  - mw-load-wait-forward: HiCache load-backs wait for the forward stream (determinism fix, §4.4);
+  - cuda-graph-max-bs 256 (at 64, decode batches above 64 would run without CUDA graphs);
   - with --evpf: schedule-aware eviction + host prefetch (mw-evict schedule, mw-prefetch both).
 Not resumable: an adaptive item has no per-step checkpoints (each step has a 4 h barrier timeout).
 
-Usage: python make_w250_fullsys.py [--evpf] [--shards 4] [--stub] -> plans/w250/fullsys_s<i>.json
+Usage: python branchserve/make_w250_fullsys.py [--evpf] [--shards 4] [--stub] -> plans/w250/fullsys_s<i>.json
 """
 import argparse
 import copy
@@ -27,7 +26,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shards", type=int, default=4)
     ap.add_argument("--evpf", action="store_true")
-    ap.add_argument("--stub", action="store_true", help="VM stub check: 3 branches per shard, 2 steps")
+    ap.add_argument("--stub", action="store_true", help="stub-server check: 3 branches per shard, 2 steps")
     a = ap.parse_args()
     tag = "fullsys" + ("_stub" if a.stub else "")
     for i in range(a.shards):

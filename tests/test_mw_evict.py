@@ -332,7 +332,7 @@ def test_harness_flags_map_evict():
     assert env == {"MW_SGL_EVICT": "schedule", "MW_EV_STALE_S": "120", "MW_SGL_PREFETCH": "observe"}
 
 
-# ---------------- queued calls (the job 62774205 failure) ----------------
+# ---------------- queued calls ----------------
 def test_queued_and_running_calls_are_needed_now():
     """All agents of an OASIS step call at once. Arrival is not completion: until a call finishes,
     its prefix is needed now and must outlive every finished agent's prefix."""
@@ -423,7 +423,7 @@ def test_horizon_is_ignored_by_the_prefetcher_plan():
 
 
 def test_queued_calls_stay_needed_past_the_stale_timeout():
-    """Review 2026-11-27: under lockstep a step's calls all arrive in the first seconds and can wait longer than
+    """Under lockstep a step's calls all arrive in the first seconds and can wait longer than
     MW_EV_STALE_S; their prefixes must keep priority 0."""
     m, clock = model(MW_EV_STALE_S="60")
     arrive(m, "s", 1, [0, 1], finish=False)

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Systems figures for the full w250 run (job 63508559): 251 branches x 10 LLM steps, sequential, 4 x A100-SXM4-80GB.
+"""Systems figures for the sequential baseline run (job 63508559): 251 branches x 10 LLM steps, 4 x A100-SXM4-80GB.
 
 Input: the tables analyze_w250_full.py writes (<run>/analysis_full/). Output: PNG + SVG per figure and figures.json
-(captions and headline numbers) in --out. Needs numpy, pandas, matplotlib.
-  python figures_w250_full.py --tables outputs/w250_full_seq/analysis_full --out outputs/w250_full_seq/figures
+(captions and headline numbers) in --out. The fig5_reuse entry of figures.json is the data for report Fig. 4
+(paper/figures/data/fig5_reuse.json). Needs numpy, pandas, matplotlib.
+
+Usage: python3 branchserve/figures_w250_full.py --tables <w250_full_seq>/analysis_full --out <w250_full_seq>/figures
 """
 import argparse, json, os
 import numpy as np
@@ -12,7 +14,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# Reference categorical palette (dataviz skill), fixed order: GPU i always gets slot i.
+# Categorical palette in fixed order: GPU i always gets slot i.
 SLOT = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 INK, INK2, MUTED, GRID = "#0b0b0b", "#52514e", "#8a8984", "#e6e5e0"
 GPU_COL = {f"s{i}": SLOT[i] for i in range(4)}
@@ -73,7 +75,7 @@ def main():
     tmeta_start = tel.wall.min()
     meta, numbers = [], {}
 
-    # ---------------- Fig 1: workload shape ----------------
+    # ---------------- fig1_workload: workload shape ----------------
     g = c.groupby("step")
     q = g.prompt_tokens.quantile([0.1, 0.25, 0.5, 0.75, 0.9]).unstack()
     per_branch = c.groupby(["step", "branch"]).size().groupby("step").mean()
@@ -109,7 +111,7 @@ def main():
          "2.4x in 10 steps. Right: calls per branch per step (agents are activated by a seeded draw, identical "
          "across branches). Outputs are short (median 115 tokens): 79 prompt tokens per generated token.", numbers["fig1"])
 
-    # ---------------- Fig 2: per-branch makespan ----------------
+    # ---------------- fig2_branch_time: per-branch makespan ----------------
     fig, ax = plt.subplots(1, 2, figsize=(7.2, 2.6), gridspec_kw={"width_ratios": [1.2, 1]})
     for s in sorted(br.shard.unique()):
         d = np.sort(br[br.shard == s].dur_s.values)
@@ -147,7 +149,7 @@ def main():
          "started; the dashed line marks when per-second node/GPU telemetry was attached (one extra process); "
          "branch times before and after differ by under 1%.", numbers["fig2"])
 
-    # ---------------- Fig 3: A100 vs MIG per step ----------------
+    # ---------------- fig3_a100_vs_mig: A100 vs MIG per step (not in the paper) ----------------
     mig = pd.concat([pd.read_csv(os.path.join(T, f)) for f in
                      ("mig_w250_sys_a_steps.csv", "mig_w250_sys_b_steps.csv")])
     mig = mig[mig.step >= 7]
@@ -187,7 +189,7 @@ def main():
          "deterministic). The slice has 42 of 108 SMs and a 63k-token KV pool vs 431k; the A100's advantage grows "
          "as prompts outgrow the slice's pool.", numbers["fig3"])
 
-    # ---------------- Fig 4: request latency decomposition ----------------
+    # ---------------- fig4_latency: request latency decomposition ----------------
     c["prefill_total"] = c.prefill_s
     comp = c.groupby("step")[["queue_time", "prefill_s", "decode_s"]].mean()
     fig, ax = plt.subplots(1, 2, figsize=(7.2, 2.6), gridspec_kw={"width_ratios": [1.3, 1]})
@@ -232,7 +234,7 @@ def main():
          "decode (57%) dominate; a request's own prefill is ~1 s (4%). Right: the median step lasts as long as "
          "the slowest call of that step (p99 latency): the step barrier sets the pace.", numbers["fig4"])
 
-    # ---------------- Fig 5: reuse achieved vs available ----------------
+    # ---------------- fig5_reuse: reuse achieved vs available (report Fig. 4) ----------------
     gs = c.groupby("step")
     pt = gs.prompt_tokens.sum()
     ach = gs.cached_tokens.sum() / pt * 100
@@ -280,7 +282,7 @@ def main():
          "are a prefix some other branch already computed; running branches one at a time discards all of it.",
          numbers["fig5"])
 
-    # ---------------- Fig 6: anatomy of one branch (GPU 0) ----------------
+    # ---------------- fig6_anatomy: anatomy of one branch (GPU 0) ----------------
     s = "s0"
     w = pd.read_csv(os.path.join(T, f"window_{s}.csv"))
     srv = w[w.src == "server"].copy()
@@ -333,7 +335,7 @@ def main():
          "Host-to-GPU traffic (KV load-backs) appears in a few bursts. The ~13 s before step 7 is branch set-up "
          "(restore from the fork snapshot, client start) with the GPU idle.", numbers["fig6"])
 
-    # ---------------- Fig 7: utilisation over the telemetry period ----------------
+    # ---------------- fig7_utilisation: utilisation over the telemetry period ----------------
     metrics = [("PROF_SM_ACTIVE", "SM active (%)", 100), ("PROF_PIPE_TENSOR_ACTIVE", "tensor active (%)", 100),
                ("PROF_DRAM_ACTIVE", "DRAM active (%)", 100), ("DEV_POWER_USAGE", "power (W)", 1)]
     fig, ax = plt.subplots(1, 4, figsize=(7.2, 2.4))

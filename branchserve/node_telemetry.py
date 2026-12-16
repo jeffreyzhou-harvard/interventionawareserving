@@ -1,37 +1,25 @@
-"""Node-level telemetry for systems figures, sampled beside a run (Michelle, 2026-11-25: "make sure
-you're implementing all the telemetry we could need for our systems figures").
+"""Node-level telemetry sampled beside a run, for the systems figures (GPU busy time, PCIe/HiCache
+traffic, energy, KV and host-cache occupancy, interference from other processes).
 
-The per-call, per-step and per-server records (calls/, agent_steps/, steps/, server_requests/,
-policy_hook/, metrics.csv, cpu.jsonl, sglang.log) say what the harness and SGLang did. This adds
-what the node did, at 1 s, so figures can show GPU busy time, PCIe (HiCache) traffic, energy, KV
-and host-cache occupancy, and interference from processes outside the run:
+Outputs in --out:
+  gpu_dmon.txt          `nvidia-smi dmon -s pucvmet -d 1 -o DT`: per GPU and second, power,
+                        temperatures, SM/memory utilisation, clocks, framebuffer use, PCIe MB/s.
+  dcgm.jsonl            every --dcgm-s seconds, the node's DCGM exporter (localhost:9400):
+                        hardware profiling counters (SM active, tensor-pipe active, DRAM active,
+                        PCIe bytes/s), power, energy, clocks, XID errors.
+  server_metrics.jsonl  every --metrics-s seconds, each SGLang server's /metrics scalars: KV usage,
+                        HiCache host tokens, evicted and loaded-back tokens, queue lengths, latencies.
+  node.jsonl            per-core busy fraction every second; memory and NUMA counters every 10 s;
+                        other users' processes using CPU every 30 s.
+  telemetry_meta.json   what ran, where, at what rates, and the sampler's own CPU time.
 
-  gpu_dmon.txt        `nvidia-smi dmon -s pucvmet -d 1 -o DT`: per GPU and second, power, GPU and
-                      memory temperature, SM and memory-controller utilisation, clocks, power and
-                      thermal violation, framebuffer use, PCIe rx/tx MB/s.
-  dcgm.jsonl          every --dcgm-s seconds, the node's DCGM exporter (localhost:9400, run by FASRC
-                      on every GPU node): SM active, SM occupancy, tensor-pipe active, DRAM active,
-                      PCIe tx/rx bytes/s, power, total energy, clocks, XID, PCIe replays. These
-                      profiling counters (DCGM_FI_PROF_*) are hardware-measured, unlike nvidia-smi's
-                      "utilization", which only says a kernel was running.
-  server_metrics.jsonl  every --metrics-s seconds, each SGLang server's /metrics (scalar series;
-                      histogram buckets, HTTP and routing-key series and constant labels dropped):
-                      KV token usage, HiCache host tokens used, evicted and loaded-back tokens and
-                      their durations, queue lengths, TTFT/ITL/queue-time sums and counts.
-  node.jsonl          every second: busy fraction of every core (/proc/stat), so a core shared with
-                      a process outside the run shows; every 10 s: memory (/proc/meminfo) and per-
-                      NUMA-node allocation counters (numastat); every 30 s: processes not ours using
-                      CPU (FASRC's dcgm-exporter, the security agent, slurmstepd), with their core.
-  telemetry_meta.json what ran, where, at what rates, and this sampler's own CPU time at exit.
+Times: "m" is time.monotonic() (the clock the other run records use), "wall" is time.time().
+Standard library only; works on Python 3.6.
 
-Times: "m" is time.monotonic() (CLOCK_MONOTONIC, the clock every other record on the node uses)
-and "wall" is time.time(). Standard library only; runs on Cannon's /usr/bin/python3 (3.6).
-
-Usage: python3 node_telemetry.py --out DIR [--ports 30280,30380] [--ports-from RUN_DIR]
+Usage: python3 branchserve/node_telemetry.py --out DIR [--ports 30280,30380] [--ports-from RUN_DIR]
        [--until-gone PID ...] [--dcgm-s 5] [--metrics-s 1]
---ports-from reads each <RUN_DIR>/s*/<block>/server_config.json for the server ports (re-read every
-30 s, so servers started later are picked up). The sampler stops on SIGTERM/SIGINT, or once every
---until-gone pid has exited.
+--ports-from re-reads <RUN_DIR>/s*/<block>/server_config.json every 30 s for server ports. The
+sampler stops on SIGTERM/SIGINT, or once every --until-gone pid has exited.
 """
 import argparse
 import glob

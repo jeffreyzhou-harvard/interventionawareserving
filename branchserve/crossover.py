@@ -1,21 +1,17 @@
-"""Where does the concurrent arm stop beating the sequential one? Per block of a pilot directory
-and per arm that is not the isolated one (concurrent, staggered or warm-started sequential):
-cumulative wall to finish each branch step, that arm over the isolated arm, with each arm's
-per-branch cache hit at that step, and the arm walls. Reads the steps records (instrument.py) and the
-per-call records (proxy.py), plain or gzipped; needs no analyze.py output.
+"""Where does a concurrent arm stop beating the sequential one? For each block of a pilot directory and each
+non-isolated arm (concurrent, staggered or warm-started sequential): cumulative wall time to finish each branch step,
+relative to the isolated arm, with each arm's per-branch cache hit rate at that step. Reads the steps records
+(instrument.py) and per-call records (proxy.py), plain or gzipped.
 
-Usage: python crossover.py PILOT_DIR [--json OUT]
+Usage: python3 branchserve/crossover.py PILOT_DIR [--json OUT]
 
-Sequential time through step t = the sum of both branches' step walls, in the arm whose name
-starts with "iso"; for every other arm, the same sum when its branches never overlap in time
-(a warm-started sequential arm; layout "sequential"), else the latest end of step t over its
-branches, measured from the earliest start of its first branch step (concurrent and staggered
-arms; layout "overlapping"). An arm is one name and repeat (sims `<name>.r<rep>.<branch>`); the
-warm-up is not an arm.
+Sequential time through step t is the sum of the branches' step walls in the arm whose name starts with "iso".
+Another arm uses the same sum if its branches never overlap in time (layout "sequential"); otherwise the latest
+end of step t over its branches, measured from the earliest start of its first step (layout "overlapping").
+An arm is one name and repeat (sims `<name>.r<rep>.<branch>`); the warm-up is not an arm.
 
-When the container restarts mid-run (evict1, 2026-11-07: Modal re-ran the function twice during
-the first block), orchestrate appends a fresh run of the same sim to the same steps and calls
-files. Only the last run counts here: a new run shows as the step number going backwards.
+If a run restarts mid-block, orchestrate appends a fresh run of the same sim to the same files. Only the last run
+counts here; a new run shows as the step number going backwards.
 """
 import argparse
 import collections
@@ -100,15 +96,13 @@ def block_table(bdir):
 
     tables = {}
     for ca in others:  # every other arm (concurrent, staggered, warm sequential) against the isolated one
-        # an arm over a subset of the branches (a group, docs/branch_grouping.md) is compared with
-        # the isolated runs of the same branches only
+        # an arm over a subset of the branches is compared with the isolated runs of the same branches only
         mine = {s.split(".")[-1] for s in arms[ca]}
         ref = [s for s in arms[sa] if s.split(".")[-1] in mine] or arms[sa]
         common = sorted(set.intersection(*[set(steps[s]) for s in ref + arms[ca]]))
         if not common:
             continue
-        # An arm whose branches never run at the same time (a warm-started sequential arm, say) is
-        # summed like the isolated one; a concurrent or staggered arm is measured as a makespan.
+        # arms whose branches never overlap are summed like the isolated one; others are measured as a makespan
         rng = [(min(v[0] for v in steps[s].values()), max(v[1] for v in steps[s].values())) for s in arms[ca]]
         rng.sort()
         sequential = all(rng[i][1] <= rng[i + 1][0] for i in range(len(rng) - 1))

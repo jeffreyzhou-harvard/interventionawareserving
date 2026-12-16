@@ -1,92 +1,64 @@
 #!/usr/bin/env python3
-"""Michelle's OASIS pilot harness (branchserve) on a Modal GPU: the one-branch
-rumour-spread check (her next step 1, 2026-11-06).
+"""Run the OASIS / BranchServe harness (branchserve/) on Modal GPUs.
+
+Two uses:
+  - the early one-branch rumour-spread pilot (30 agents): personas, warm-up, then a control and a
+    seeded branch run sequentially and concurrently, with same-work and rumour checks;
+  - the 250-agent plans (branchserve/plans/w250/<name>.json) on one A100 container per plan,
+    forking from the warm-up snapshot used on the Slurm runs (the ablation runs).
 
     modal run scripts/modal_oasis.py --smoke                        # image, both envs, harness imports, plan dry run
-    modal run scripts/modal_oasis.py --run-id evict2 --no-output-cache --blocks "mru:radix-eviction-policy=mru;lpm:schedule-policy=lpm"  # one server per block
     modal run --detach scripts/modal_oasis.py --run-id rumour1      # personas, warm-up, ctrl + b1, checks
     modal run --detach scripts/modal_oasis.py --run-id rumour2 --profiles-from rumour1 --seed-text "..."
-    IASERVE_MODAL_GPU=L4 modal run --detach scripts/modal_oasis.py --run-id rumour_l4   # sixth of the KV pool: eviction from step 1
     modal run --detach scripts/modal_oasis.py --run-id rumour1_nocache --no-radix-cache --profiles-from rumour1
     modal run --detach scripts/modal_oasis.py --run-id warmfork1 --profiles-from evict2 --no-output-cache \
         --blocks "lpm:schedule-policy=lpm" \
         --arms "k2warm_int=staggered;stagger=1;flush=none;rewarm|iso_int=sequential;flush=each|seqwarm_int=sequential;flush=each;rewarm|k2stag_int=staggered;stagger=1;flush=before|k2_int=concurrent;flush=before"
-        # the "warm every branch from the snapshot's KV" test (docs/branch_overlap.md): arms in order,
-        # layouts and flushes per arm, rewarm = restore the snapshot's KV by re-prefilling the warm-up's
-        # last-step prompts (orchestrate.py); IASERVE_OASIS_MEM_GB="128,176" for --enable-hierarchical-cache
     modal run --detach scripts/modal_oasis.py --determinism-tests --run-id det_0510      # SGLang's own tests + cache_invariance.py
     modal run --detach scripts/modal_oasis.py --run-id group1 --profiles-from evict2 --no-output-cache \
         --follow-graph "ring:k=4,p=0.1,seed=7" --branches ctrl,b1,b2,b10,b12,b17,b19,b22,b24 \
         --blocks "hic:schedule-policy=lpm,enable-hierarchical-cache,hicache-ratio=1.5,hicache-write-policy=write_through" \
         --arms "iso_int=sequential;flush=each|near0_int=concurrent;flush=before;branches=b1+b2|..."
-        # branches grouped by seed distance (docs/branch_grouping.md): follow_graph.py plan prints
-        # --branches and --arms; group_reuse.py reports cross-branch reuse per grouping
-    IASERVE_OASIS_IMAGE=lmsysorg/sglang:v0.5.23 modal run scripts/modal_oasis.py --smoke  # a newer SGLang: smoke first
     modal volume put iaserve-runs <dir with profiles_250.csv and snap/> w250_inputs      # once: the w250 world
     modal run --detach scripts/modal_oasis.py --run-id abl1 --w250-plans abl_a_s0,abl_a_s1,abl_b_s1,abl_b_s2
-        # the w250 plan files as they are (plans/w250/<name>.json, e.g. the ablation configurations of
-        # docs/adaptive_scheduler.md section 9), one A100 container per plan, each forking from the
-        # warm-up snapshot of the Cannon runs; --w250-smoke cuts every plan to 3 branches and 2 steps.
-        # Modal's "A100-80GB" is two models (A100-SXM4-80GB as on Cannon, and A100 80GB PCIe): abl1 got two of
-        # each. --w250-gpu-model "NVIDIA A100-SXM4-80GB" keeps a container only if it has that model and tries
-        # again otherwise, so every configuration of a comparison runs on the same GPU model. SXM4 containers
-        # come with a 400 W or a 500 W power limit; --w250-gpu-power 400 requires that as well.
-        # --w250-proxy-backlog 4096 sets proxy.py's listen queue (MW_PROXY_BACKLOG). abl1 ran without it and its
-        # three concurrent runs lost 26, 105 and 149 of about 20,700 calls: at a step's start all branches' agents
-        # connect at once, Modal's sandbox resets connections past the default queue of 128, the client's call
-        # fails and the agent skips its action (--w250-client-errors lists them). A CPU test of proxy.py under
-        # such bursts had resets in 3 of 3 trials with the default and none in 3 of 3 with 4096.
-        # "a+b" in --w250-plans runs plan a and then plan b in ONE container (one machine for both sides of a
-        # comparison; containers differ: the same sequential plan prefilled 1.5x faster in one than in another).
-        # --w250-vs-seq "s0=<baseline plan>:<optimized plan>,..." is branchserve/fullsys_vs_seq.py on the
-        # volume: per pair, answer agreement, memo counts, tokens and run-phase wall times, and the totals.
-        # --w250-seed-test <run-id>/<plan> runs branchserve/seed_test.py (request seeds on a normal server,
-        # Michelle 2026-12-14) on one GPU with prompts from that finished all-optimizations run's call records;
-        # --w250-seed-stub runs it on a CPU container against stub_server.py first. Outputs: w250/<run-id>/seed_test/.
-        # --w250-normal-server runs the same plans on a normal server: --enable-deterministic-inference is left out
-        # and nothing else changes (MW_SGL_NO_OUTPUT_INSERT stays, as in every w250 run). Answers are then not
-        # repeatable, so only times are compared, and only among normal-server runs. Use its own --run-id.
-        # result.json's ok is False when the model server died (server_died), whatever orchestrate.py returned:
-        # abl_a_s2 (agent ordering, no memo) in the stopped run abl2 put 690 requests in one decode batch at
-        # step 7, the server ran out of GPU memory, and the 63 simulations still "finished" in 9 minutes.
 
-One container does, in order:
-  1. personas  gen_profiles.py (OASIS's generator recipe; bge-m3 retrieval on the CPU, lexical
-               fallback) for --n-personas draws on a plain SGLang server, cut to
-               profiles_<agents>.csv. Reused from --profiles-from <run_id>, or from this
-               run_id's earlier attempt.
-  2. the plan  orchestrate.py on a plan like make_plans.base(): probe.py, the warm-up (3 steps,
-               agent 0 posts --warmup-text at step 0), then arm `iso_int`: branches ctrl (no
-               post) and b1 (agent 1 posts --seed-text at t*), one after the other, prefix cache
-               flushed before each; then (unless --no-concurrent) arm `k2_int`: the same branches
-               at once. analyze.py's same_work compares every prompt of k2_int with iso_int's:
-               on a deterministic server they must be identical (README decision 4), so any
-               difference is the system's, not the intervention's. Deterministic triton server
-               with the qwen25 tool parser; her A100 memory settings, reduced on a GPU under 40 GB.
-  3. checks    analyze.py (her per-arm summary -> pilot/summary.json) and rumour_check.py
-               (-> rumour_check.json; the report is printed and copied back).
-Results stay in volume iaserve-runs/<run_id>/ (profiles/, pilot/, rumour_check.json) and are
-copied to runs/modal/<run_id>/.
+w250 options:
+  --w250-smoke                 cut every plan to 3 branches and 2 steps.
+  --w250-gpu-model MODEL       keep a container only if it has that GPU model (Modal's "A100-80GB" is
+                               SXM4 or PCIe), so a comparison runs on one model; --w250-gpu-power 400
+                               also requires that power limit.
+  --w250-proxy-backlog 4096    proxy.py's listen queue (MW_PROXY_BACKLOG). With the default of 128,
+                               the burst of connections at each step's start gets resets on Modal and
+                               those agents skip their action (--w250-client-errors lists them).
+  "a+b" in --w250-plans        run plan a then plan b in one container (one machine for both sides).
+  --w250-vs-seq "s0=<baseline plan>:<optimized plan>,..."   branchserve/fullsys_vs_seq.py per pair.
+  --w250-seed-test <run-id>/<plan>   branchserve/seed_test.py on one GPU with prompts from that run;
+                               --w250-seed-stub runs it on CPU against stub_server.py first.
+  --w250-normal-server         leave out --enable-deterministic-inference; answers are then not
+                               repeatable, so compare only times, and only among normal-server runs.
+result.json's ok is False when the model server died, whatever orchestrate.py returned.
 
-The remote call is spawned, not awaited: a local client that loses its network (a DNS blip
-cancelled rumour1 one minute after the client's error, 2026-11-06, and most likely the four
-"cancelled by user or a failure" suite launches of 2026-11-01) no longer cancels the run. The
-client polls for the result and never raises; if it dies, the run finishes on Modal and
-`modal run scripts/modal_oasis.py --fetch --run-id <id>` pulls the volume copy and prints the reports.
+The pilot container runs, in order:
+  1. personas  gen_profiles.py on a plain SGLang server, cut to profiles_<agents>.csv (or reused
+               from --profiles-from <run_id>).
+  2. the plan  orchestrate.py: probe.py, a 3-step warm-up, then arm `iso_int` (branches ctrl and
+               b1 one after the other, prefix cache flushed before each) and, unless
+               --no-concurrent, arm `k2_int` (the same branches at once). On a deterministic
+               server every prompt of k2_int must equal iso_int's (analyze.py same_work).
+  3. checks    analyze.py (-> pilot/summary.json) and rumour_check.py (-> rumour_check.json).
+Results stay in volume iaserve-runs/<run_id>/ and are copied to runs/modal/<run_id>/.
 
-Her next step 2 (deterministic mode not reproducible): --no-radix-cache runs the same plan with
-the prefix cache off, so same_work cannot depend on cached-prefix length and what remains is batch
-composition; --determinism-tests starts her deterministic server alone and runs SGLang's own
-`sglang.test.test_deterministic` (single, prefix, radix_cache modes) plus cache_invariance.py
-(a 12k-token prompt cold, after warming prefixes of several lengths, and inside batches), and
-reports whether her scheduler hooks still load on that SGLang. IASERVE_OASIS_IMAGE picks the
-SGLang image, e.g. v0.5.23, which has a dozen deterministic-mode fixes after 0.5.10.
+The remote call is spawned, not awaited, so a local network drop does not cancel the run;
+`modal run scripts/modal_oasis.py --fetch --run-id <id>` pulls the volume copy afterwards.
 
-Image: lmsysorg/sglang:v0.5.10.post1 (her Cannon stack is 0.5.10.post1) with aiohttp for the
-proxy, plus the client env setup_client_env.sh builds (uv venv, Python 3.11, CPU torch,
-requirements-client.txt, OASIS ca8caa5 --no-deps) at /opt/oasis-client. The vendored KVFlow
-engine is not on this image: this runs her stack, not ours. The harness directory is mounted,
-so edits need no rebuild.
+--no-radix-cache turns the prefix cache off, so same_work cannot depend on cached-prefix length.
+--determinism-tests runs SGLang's `sglang.test.test_deterministic` and cache_invariance.py on the
+deterministic server alone and reports whether the sglang_hooks load. IASERVE_OASIS_IMAGE picks
+the SGLang image (smoke-test a new one first).
+
+Image: lmsysorg/sglang:v0.5.10.post1 with aiohttp for the proxy, plus the client env that
+setup_client_env.sh builds (Python 3.11, CPU torch, requirements-client.txt, OASIS ca8caa5) at
+/opt/oasis-client. The harness directory is mounted, so edits need no rebuild.
 """
 
 from __future__ import annotations
@@ -109,9 +81,8 @@ REPO = Path(__file__).resolve().parents[1]
 HARNESS_LOCAL = REPO / "branchserve"
 APP_NAME = "iaserve-oasis"
 MODEL = "Qwen/Qwen3-4B-Instruct-2507"
-# Her pilots ran on a full A100 80 GB; its KV pool (~420k tokens) holds two 30-agent branches,
-# so the concurrent arm's same-work score tests deterministic mode itself rather than eviction.
-# An L4 holds about a sixth of that and hits eviction from the first steps.
+# An A100 80 GB KV pool (~420k tokens) holds two 30-agent branches, so the concurrent arm's
+# same-work score tests deterministic mode rather than eviction. An L4 evicts from the first steps.
 GPU = os.environ.get("IASERVE_MODAL_GPU", "A100-80GB")
 BASE_IMAGE = os.environ.get("IASERVE_OASIS_IMAGE", "lmsysorg/sglang:v0.5.10.post1")
 HF_SECRET = os.environ.get("IASERVE_HF_SECRET", "huggingface")  # set to "" to skip
@@ -121,9 +92,8 @@ CLIENT_ENV = "/opt/oasis-client"
 CLIENT_PY = f"{CLIENT_ENV}/bin/python"
 REMOTE_REPO = "/repo"
 HARNESS = f"{REMOTE_REPO}/branchserve"
-# Its own mount point: the v0.5.23 image ships files under /root/.cache/huggingface, and Modal
-# refuses to mount a volume on a non-empty path. HF_HOME points here, so the volume layout
-# (hub/models--Qwen--...) is the same one the 0.5.10 runs filled.
+# Its own mount point: newer images ship files under /root/.cache/huggingface, and Modal
+# refuses to mount a volume on a non-empty path.
 HF_CACHE_DIR = "/hf-cache"
 RUNS_DIR = "/runs"
 SERVER_PORT, PROXY_PORT = 30000, 30010
@@ -377,7 +347,7 @@ def _ensure_profiles(spec: Dict[str, Any], run_dir: Path, env_info: Dict[str, An
 
 
 def build_plan(spec: Dict[str, Any], env_info: Dict[str, Any], profiles_dir: str) -> Dict[str, Any]:
-    """make_plans.base() for this GPU, with one block: probe, warm-up, the arm."""
+    """The pilot plan for this GPU, with one block: probe, warm-up, the arm."""
     n = spec["agents"]
     world = f"w{n}"
     small = _small_gpu(env_info)
@@ -419,7 +389,7 @@ def build_plan(spec: Dict[str, Any], env_info: Dict[str, Any], profiles_dir: str
             "enable-cache-report": True,
             "decode-log-interval": 1,
             "schedule-policy": "fcfs",
-            # next step 2: with the prefix cache off, outputs cannot depend on cached-prefix length
+            # with the prefix cache off, outputs cannot depend on cached-prefix length
             "disable-radix-cache": not spec.get("radix_cache", True),
             # --server-extra: further flags for every block's server, e.g. disable-overlap-schedule
             **spec.get("server_extra", {}),
@@ -478,8 +448,7 @@ def _parse_arms(text: str, branches: List[str], world: str) -> List[Dict[str, An
 
 
 def _block_items(spec: Dict[str, Any], world: str, warmup: bool) -> List[Dict[str, Any]]:
-    """Probe, the warm-up (first block only: its snapshot is shared by the run, as in her
-    cross_job plans' fcfs2/fcfs3 blocks), then the arms: --arms when given, else the sequential
+    """Probe, the warm-up (first block only: its snapshot is shared by the run), then the arms: --arms when given, else the sequential
     arm and the concurrent arm."""
     k = len(spec["branches"])
     if spec.get("arms"):
@@ -621,9 +590,8 @@ def _server_options() -> Dict[str, Any]:
 def _adapt_flags(flags: Dict[str, Any], also: List[str] = ()) -> Dict[str, Any]:
     """Plan flags against this SGLang's CLI: renamed flags are translated (0.5.23 split
     --cuda-graph-max-bs into -decode and -prefill, so the old name is ambiguous); unknown flags, and
-    values outside an option's listed choices, raise before the server is launched (evict1 lost two
-    blocks to `--radix-eviction-policy mru`, which 0.5.10's CLI refuses without the hook). `also`
-    names flags orchestrate.py adds itself."""
+    values outside an option's listed choices, raise before the server is launched. `also` names
+    flags orchestrate.py adds itself."""
     so = _server_options()
     opts, choices = so["opts"], so["choices"]
     out = dict(flags)
@@ -657,7 +625,7 @@ def _server_cmd_args(flags: Dict[str, Any]) -> List[str]:
 @app.function(gpu=GPU, cpu=4.0, memory=16 * 1024, timeout=3 * 3600, volumes={HF_CACHE_DIR: hf_cache, RUNS_DIR: runs_vol},
               secrets=secrets)
 def run_determinism_tests(spec: Dict[str, Any]) -> bytes:
-    """Her deterministic server alone: SGLang's own determinism tests and cache_invariance.py."""
+    """The deterministic server alone: SGLang's own determinism tests and cache_invariance.py."""
     run_dir = Path(RUNS_DIR) / spec["run_id"]
     det = run_dir / "determinism"
     det.mkdir(parents=True, exist_ok=True)
@@ -732,11 +700,9 @@ def run_determinism_tests(spec: Dict[str, Any]) -> bytes:
     return _tar_bytes(det)
 
 
-# Memory: evict1 (2026-11-07) summed to 35 GB resident at step 12 (scheduler 9 GB, tokenizer and
-# detokenizer 6.6 GB each, client 1 GB) and the 32 GB container was killed twice; Modal re-ran it
-# from the start (35 min lost, and orchestrate appended the restarted runs to the same records).
-# IASERVE_OASIS_MEM_GB="request,limit" raises the container's RAM, e.g. "128,176" for a server with
-# --enable-hierarchical-cache (its host KV pool is --hicache-ratio x the device pool, pinned).
+# A 30-agent run reaches about 35 GB resident (scheduler, tokenizer, detokenizer, client), more than
+# a 32 GB container. IASERVE_OASIS_MEM_GB="request,limit" sets the container's RAM, e.g. "128,176"
+# with --enable-hierarchical-cache (its host KV pool is --hicache-ratio x the device pool, pinned).
 _MEM = tuple(int(x) * 1024 for x in os.environ.get("IASERVE_OASIS_MEM_GB", "48,96").split(","))
 
 
@@ -808,13 +774,13 @@ def run_pilot(spec: Dict[str, Any]) -> bytes:
     return _tar_bytes(run_dir)
 
 
-# The w250 plans on Modal: what w250_full_job.sh does for one shard on Cannon, in one container per plan.
+# The w250 plans on Modal: what w250_full_job.sh does for one shard on Slurm, one container per plan.
 # A plan runs 63 simulation clients at once and its server keeps 1.5x the GPU's KV pool in host memory
-# (--hicache-ratio 1.5: about 100 GB on an A100 80 GB), so the container asks for Cannon's 16 cores per shard and
+# (--hicache-ratio 1.5: about 100 GB on an A100 80 GB), so the container asks for 16 cores and
 # IASERVE_W250_MEM_GB="request,limit" of RAM.
 _W250_MEM = tuple(int(x) * 1024 for x in os.environ.get("IASERVE_W250_MEM_GB", "200,256").split(","))
 _W250_CPU = float(os.environ.get("IASERVE_W250_CPU", "16"))
-W250_INPUTS = f"{RUNS_DIR}/w250_inputs"      # profiles_250.csv and snap/ (the Cannon runs' warm-up snapshot)
+W250_INPUTS = f"{RUNS_DIR}/w250_inputs"      # profiles_250.csv and snap/ (the Slurm runs' warm-up snapshot)
 W250_SYNC_S = 300
 W250_GPU_DICT = "iaserve-w250-gpu"          # container -> launcher: the GPU model each attempt was given
 
@@ -880,7 +846,7 @@ def run_w250_plan(spec: Dict[str, Any]) -> Dict[str, Any]:
     print(json.dumps({k: v for k, v in env_info.items() if k != "nvidia_smi"}, indent=2), flush=True)
     plan = json.loads((Path(HARNESS) / "plans" / "w250" / f"{name}.json").read_text())
     plan.update(server_python=sys.executable, proxy_python=sys.executable, client_python=CLIENT_PY)
-    if spec.get("normal_server"):   # the same flags apart from the toggle (docs/cross_branch_pilot_telemetry.md X1.6)
+    if spec.get("normal_server"):   # the same flags apart from the toggle
         for srv in [plan["server"]] + [b["server"] for b in plan["blocks"] if b.get("server")]:
             if srv.get("enable-deterministic-inference"):
                 srv["enable-deterministic-inference"] = False    # orchestrate.py leaves a False flag out
@@ -950,7 +916,7 @@ def run_w250_plan(spec: Dict[str, Any]) -> Dict[str, Any]:
     res = {"plan": name, "rc": rc, "orchestrate_s": wall, "gpu": env_info.get("gpu"), "cpu": env_info.get("cpu"), "phases": phases,
            "proxy_backlog": spec.get("proxy_backlog") or None, "normal_server": bool(spec.get("normal_server")),
            "gpu_power_limit_w": env_info.get("gpu_power_limit_w"), "gpu_uuid": env_info.get("gpu_uuid"), "host_bench": env_info.get("host_bench"), **health,
-           # more failed calls than a burst of resets explains (abl1's worst run had 149) means no server
+           # more failed calls than a burst of resets explains means no server
            "ok": rc == 0 and bool(phases) and not health["server_died"] and health["failed_client_calls"] <= 500
            and not any(ph.get("ok") is False or ph.get("skipped") == "block_failed" for ph in phases)}
     (out / "result.json").write_text(json.dumps(res, indent=1))
@@ -961,7 +927,7 @@ def run_w250_plan(spec: Dict[str, Any]) -> Dict[str, Any]:
 @app.function(cpu=4.0, memory=(32 * 1024, 96 * 1024), timeout=4 * 3600, volumes={RUNS_DIR: runs_vol})
 def vs_seq_w250(run_id: str, pairs: List[List[str]]) -> Dict[str, Any]:
     """branchserve/fullsys_vs_seq.py for runs on the volume. pairs = [[label, baseline, optimized], ...],
-    each "<plan>" of this run or "<run-id>/<plan>" (her script's B/s<i> and F/s<i>); the baseline's records are in
+    each "<plan>" of this run or "<run-id>/<plan>"; the baseline's records are in
     its lru block, the optimized run's in sys. Per pair: answer identity by (branch, step, agent, call), memo
     counts, prompt/cached/output tokens of the calls that reached the server, and the wall time of the run phases.
     Reads the .gz records one pair at a time."""
@@ -1018,11 +984,10 @@ def vs_seq_w250(run_id: str, pairs: List[List[str]]) -> Dict[str, Any]:
 
 
 def _seed_test(spec: Dict[str, Any]) -> Dict[str, Any]:
-    """branchserve/seed_test.py (Michelle, 2026-12-14): does a request seed pick the sample on a normal
-    server with the mw-seeded-sampling hook? Prompts come from the call records of a finished all-optimizations
-    run on the volume (spec["calls_from"] = "<run-id>/<plan>"; the plan of fullsys_s0, e.g. abl3/abl_b_s2), as
-    seed_test_job.sh takes them from job 64557587's shard 0 on Cannon. Outputs: w250/<run_id>/seed_test/ on the
-    volume (prompts.json, one folder per config, meta.json, report.json, setup/)."""
+    """branchserve/seed_test.py: does a request seed pick the sample on a normal server with the
+    mw-seeded-sampling hook? Prompts come from the call records of a finished all-optimizations run on the
+    volume (spec["calls_from"] = "<run-id>/<plan>"), as seed_test_job.sh takes them from job 64557587's
+    shard 0. Outputs: w250/<run_id>/seed_test/ on the volume."""
     import gzip
 
     dest = Path(RUNS_DIR) / "w250" / spec["run_id"] / "seed_test"
@@ -1137,8 +1102,7 @@ print("HOSTBENCH " + json.dumps(r))
 def _host_bench() -> Dict[str, Any]:
     """About 30 s, in its own process (its CUDA context is gone before the server starts): host memory copy speed, a
     Python loop, GPU matmul rate with the power drawn under load, and GPU<->host copy speed. Containers with the
-    same card differ (2026-12-14: full prefill chunks at 7.1k to 11.0k tokens/s for one sequential plan on two
-    containers), so every result carries these numbers. Never fails the run."""
+    same card differ in speed, so every result carries these numbers. Never fails the run."""
     try:
         t0 = time.time()
         out = subprocess.run([sys.executable, "-c", HOST_BENCH], capture_output=True, text=True, timeout=300)
@@ -1152,8 +1116,8 @@ def _host_bench() -> Dict[str, Any]:
 
 def _w250_chain(spec: Dict[str, Any]) -> Dict[str, Any]:
     """spec["plan"] = "a+b+...": run_w250_plan for each plan in order in this one container, so a comparison between
-    them is on one machine (2026-12-14: the sequential baseline's prefill speed differed 1.5x between two containers
-    running the same plan, norm_smoke1 and norm1). The GPU model is checked for the first plan that runs. When the
+    them is on one machine (prefill speed can differ 1.5x between containers). The GPU model is checked for the
+    first plan that runs. When the
     call is restarted (preemption), plans that already have a result.json are kept and the rest run in the new
     container: same_gpu in the result is then False."""
     done: List[Dict[str, Any]] = []

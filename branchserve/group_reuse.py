@@ -1,4 +1,4 @@
-"""Does grouping branches by seed distance raise reuse across branches? (docs/branch_grouping.md)
+"""Does grouping branches by seed distance raise reuse across branches? (Appendix D.3, Table 20)
 
 Reads one pilot directory (orchestrate.py output) whose world has a follow graph
 (run_sim.py --follow-graph) and whose arms are the isolated reference `iso*` over every branch
@@ -22,7 +22,7 @@ plus concurrent group arms `<grouping><i>_int` (follow_graph.py plan: `near0_int
             (group makespans summed, against the same branches' isolated spans) and same work
             (every prompt identical to the isolated arm's, else the comparison is void).
 
-Usage: python group_reuse.py <pilot dir> [--json OUT] (default <pilot>/group_reuse.json)
+Usage: python branchserve/group_reuse.py <pilot dir> [--json OUT] (default <pilot>/group_reuse.json)
 """
 import argparse
 import collections

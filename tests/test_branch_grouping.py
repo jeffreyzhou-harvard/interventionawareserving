@@ -1,6 +1,6 @@
 """Branch grouping by seed distance: follow_graph.py, group_reuse.py, world.seed_follows, the
-per-arm branches option of modal_oasis._parse_arms and crossover's subset reference
-(docs/branch_grouping.md). CPU only, no OASIS or modal needed."""
+per-arm branches option of modal_oasis._parse_arms and crossover's subset reference.
+CPU only, no OASIS or modal needed."""
 import ast
 import importlib.util
 import json

@@ -1,6 +1,5 @@
-"""Builds data/names.json, the name table gen_profiles.py draws real names from (Michelle,
-2026-11-01: names are assigned outside the model, because Qwen3-4B reused a few names; 185 distinct
-real names in 4131 replies).
+"""Build data/names.json, the name table gen_profiles.py draws real names from. Names are assigned
+outside the model because Qwen3-4B reuses a few names.
 
 Sources (US government data, public domain):
   first names  US Social Security Administration baby names, top 1000 per year and sex,
@@ -13,7 +12,7 @@ Sources (US government data, public domain):
                names.zip, Names_2010Census.csv): the TOP_SURNAMES most common, weighted by count.
                The Census writes names in capitals without punctuation (OBRIEN); they are
                title-cased, with Mc/Mac handled for the common cases.
-Usage: python build_names.py baby-names.csv Names_2010Census.csv
+Usage: python branchserve/build_names.py baby-names.csv Names_2010Census.csv
 """
 import collections
 import csv
