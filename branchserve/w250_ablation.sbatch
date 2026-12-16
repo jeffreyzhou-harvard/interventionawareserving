@@ -28,7 +28,7 @@ mkdir -p logs
 echo "Node: $(hostname)  Cores: $SLURM_CPUS_PER_TASK  Mem: ${SLURM_MEM_PER_NODE}M  GPUs: ${CUDA_VISIBLE_DEVICES:-}  Set: $SET"
 nvidia-smi -L
 export GIT_REV=${GIT_REV:-unknown}
-export PROFILES_DIR=${PROFILES_DIR:-$HOME/projects/interventionawareserving/outputs/profiles/gen_56898427}
-export SNAP=${SNAP:-/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_water/worlds/w250/snap}
-export MW_RUN_DIR=${MW_RUN_DIR:-/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_abl_$SET}
+export PROFILES_DIR=${PROFILES_DIR:?set PROFILES_DIR to the gen_job.sh output directory}
+export SNAP=${SNAP:?set SNAP to the warm-up snapshot directory (worlds/w250/snap)}
+export MW_RUN_DIR=${MW_RUN_DIR:-outputs/w250_abl_$SET}
 bash branchserve/w250_full_job.sh "branchserve/plans/w250/abl_${SET}_s" 4

@@ -1,6 +1,6 @@
 {
  "name": "w250_water_stub",
- "_doc": "VM stub check of water.json: warm-up 2, rounds of 2 up to 4 steps.",
+ "_doc": "Warm-up of the 250-agent world (job 62879616): steps 1-5 from one neutral post, snapshot at step 6. Stub-server variant (no GPU).",
  "model": "Qwen/Qwen3-4B-Instruct-2507",
  "server_python": "$MW_SGL_ENV/bin/python",
  "proxy_python": "$MW_SGL_ENV/bin/python",

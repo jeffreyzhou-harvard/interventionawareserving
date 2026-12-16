@@ -13,10 +13,10 @@
 # Venvs stay valid when moved: python finds pyvenv.cfg next to the bin/python it is started as.
 # Console-script shebangs still point at the original env; job.sh puts the local bin/ first on PATH.
 set -euo pipefail
-MW_PACK_DIR=${MW_PACK_DIR:-/n/netscratch/hoffman_lab/Lab/$USER/mw-packs}
+MW_PACK_DIR=${MW_PACK_DIR:-$HOME/mw-packs}
 HF_HUB=${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}
 # name  source dir (packed as its basename)
-MW_PACK_ITEMS=${MW_PACK_ITEMS:-"sgl_env:$HOME/envs/mw-smallville
+MW_PACK_ITEMS=${MW_PACK_ITEMS:-"sgl_env:${MW_SGL_ENV:?set MW_SGL_ENV}
 client_env:$HOME/envs/oasis-client
 model:$HF_HUB/models--Qwen--Qwen3-4B-Instruct-2507"}
 

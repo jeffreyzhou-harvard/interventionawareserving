@@ -26,7 +26,7 @@ def jsonl(path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", default="/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_fullsys")
+    ap.add_argument("--run", required=True, help="BranchServe run directory (job 64557587)")
     ap.add_argument("--block", default="sys")
     ap.add_argument("--out")
     a = ap.parse_args()

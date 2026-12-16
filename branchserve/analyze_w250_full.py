@@ -342,11 +342,10 @@ def telemetry(run, out, job, shard_gpu, windows, dt=5.0):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", default="/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_full_seq")
+    ap.add_argument("--run", required=True, help="baseline run directory (job 63508559)")
     ap.add_argument("--job", default="63508559")
     ap.add_argument("--out")
-    ap.add_argument("--mig", nargs="*", default=["/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_sys_a",
-                                                 "/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_sys_b"])
+    ap.add_argument("--mig", nargs="*", default=[], help="optional MIG run directories (not in the report)")
     ap.add_argument("--skip-calls", action="store_true")
     a = ap.parse_args()
     out = a.out or os.path.join(a.run, "analysis_full")

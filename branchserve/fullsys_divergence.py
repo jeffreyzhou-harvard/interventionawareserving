@@ -3,13 +3,13 @@
 calls one run lost. A lost call (proxy 500) makes the agent skip its action, so the branch diverges from that step on.
 Prints, per shard, the lost calls and the mismatches outside a lost branch (true same-prompt differences).
 
-Usage: python3 branchserve/fullsys_divergence.py
+Usage: python3 branchserve/fullsys_divergence.py BASELINE_RUN BRANCHSERVE_RUN
 """
 import json, glob, hashlib, sys
 from collections import defaultdict
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from fixtest_check import jsonl, answer
-B="/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_full_seq"; F="/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_fullsys"
+B, F = sys.argv[1], sys.argv[2]  # baseline run dir, BranchServe run dir
 def idx(bdir):
     d={}
     for f in glob.glob(f"{bdir}/calls/*.jsonl"):

@@ -1,6 +1,6 @@
 {
  "name": "w250_adaptive_stub",
- "_doc": "VM stub check of the branch-schedule executor (orchestrate.py do=adaptive, docs/adaptive_scheduler.md): 5 branches, 3 LLM steps. Item 1: all branches together, agent-major dispatch. Item 2: capacity split tree with a capacity small enough to force splits (DFS), FCFS dispatch. Item 3: fixed groups of 2, BFS.",
+ "_doc": "Stub-server check of the branch-schedule executor (orchestrate.py do=adaptive). Stub-server variant (no GPU).",
  "model": "Qwen/Qwen3-4B-Instruct-2507",
  "server_python": "$MW_SGL_ENV/bin/python",
  "proxy_python": "$MW_SGL_ENV/bin/python",

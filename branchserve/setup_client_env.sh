@@ -2,13 +2,13 @@
 # CPU job: builds the OASIS client venv and caches the model weights for job.sh. Safe to rerun.
 #   - venv $CLIENT_ENV (Python 3.11): OASIS camel-ai/oasis@$OASIS_REV (--no-deps) plus
 #     requirements-client.txt and CPU torch. SGLang (which also runs the proxy) lives in a
-#     separate env, $HOME/envs/mw-smallville.
+#     separate env, $MW_SGL_ENV (requirements-server.txt).
 #   - Qwen3-4B-Instruct-2507 and BAAI/bge-m3 in the default HF cache.
 # Env: UV (uv binary), CLIENT_ENV, OASIS_DIR, MODEL. Run from the repo root:
 #   bash branchserve/setup_client_env.sh
 set -euo pipefail
 HERE=branchserve
-UV=${UV:-$HOME/envs/mw-smallville-uv/bin/uv}
+UV=${UV:-uv}
 CLIENT_ENV=${CLIENT_ENV:-$HOME/envs/oasis-client}
 OASIS_DIR=${OASIS_DIR:-$HOME/src/oasis-ca8caa5}
 OASIS_REV=ca8caa52aeec21e0db30926797e765ad07e75015
@@ -35,7 +35,7 @@ say "installing torch (CPU) and requirements"
 "$CLIENT_ENV/bin/python" -c "import oasis, camel, torch; print('client ok', camel.__version__, torch.__version__)"
 
 say "caching $MODEL"
-"$HOME/envs/mw-smallville/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('$MODEL'))"
+"${MW_SGL_ENV:?set MW_SGL_ENV to the SGLang env}/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('$MODEL'))"
 say "caching BAAI/bge-m3 (gen_profiles.py retrieval)"
-"$HOME/envs/mw-smallville/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('BAAI/bge-m3'))"
+"${MW_SGL_ENV:?set MW_SGL_ENV to the SGLang env}/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('BAAI/bge-m3'))"
 say "done"

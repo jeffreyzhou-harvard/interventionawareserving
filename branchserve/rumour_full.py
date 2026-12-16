@@ -18,7 +18,7 @@ from rumour_check import sim_check  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", default="/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_full_seq")
+    ap.add_argument("--run", required=True, help="baseline run directory (job 63508559)")
     ap.add_argument("--out")
     a = ap.parse_args()
     out = a.out or os.path.join(a.run, "analysis_full", "rumour_full.json")

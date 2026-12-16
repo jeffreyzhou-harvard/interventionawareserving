@@ -149,46 +149,6 @@ def main():
          "started; the dashed line marks when per-second node/GPU telemetry was attached (one extra process); "
          "branch times before and after differ by under 1%.", numbers["fig2"])
 
-    # ---------------- fig3_a100_vs_mig: A100 vs MIG per step (not in the paper) ----------------
-    mig = pd.concat([pd.read_csv(os.path.join(T, f)) for f in
-                     ("mig_w250_sys_a_steps.csv", "mig_w250_sys_b_steps.csv")])
-    mig = mig[mig.step >= 7]
-    same = ["b1", "b18", "b28", "b34"]
-    a100 = st[st.branch.isin(same)].groupby("step").dur_s.mean()
-    a100_all = st.groupby("step").dur_s
-    migm = mig.groupby("step").dur_s.mean()
-    fig, ax = plt.subplots(1, 2, figsize=(7.2, 2.6))
-    ax[0].plot(migm.index, migm.values, color=SLOT[1], marker="o", ms=4)
-    ax[0].plot(a100.index, a100.values, color=SLOT[0], marker="o", ms=4)
-    ax[0].annotate("MIG 3g.20gb slice", (migm.index[0], migm.values[0]), xytext=(0, 8), textcoords="offset points",
-                   fontsize=8, color=INK2)
-    ax[0].annotate("full A100 80GB", (a100.index[0], a100.values[0]), xytext=(0, -13), textcoords="offset points",
-                   fontsize=8, color=INK2)
-    ax[0].set_xticks(range(7, 17))
-    ax[1].set_xticks(range(7, 17))
-    ax[0].set_xlabel("simulation step")
-    ax[0].set_ylabel("step wall time (s)")
-    ax[0].set_title("Same 4 branches, two GPUs")
-    ax[0].set_ylim(0, None)
-    sp = migm / a100
-    ax[1].bar(sp.index, sp.values, color=SLOT[0], width=0.7)
-    ax[1].axhline(1, color=MUTED, lw=1)
-    ax[1].set_xlabel("simulation step")
-    ax[1].set_ylabel("speed-up (MIG time / A100 time)")
-    ax[1].set_title("A100 speed-up per step")
-    ax[1].grid(axis="x", visible=False)
-    fig.tight_layout()
-    mig_branch = mig.groupby(["branch"]).dur_s.sum() / 2
-    numbers["fig3"] = {"mig_branch_mean_s": round(float(mig.groupby(["branch"]).dur_s.sum().mean() / 2), 1),
-                       "a100_same_branches_mean_s": round(float(st[st.branch.isin(same)].groupby("branch").dur_s.sum().mean()), 1),
-                       "speedup_by_step": sp.round(2).to_dict(),
-                       "speedup_total": round(float(migm.sum() / a100.sum()), 2)}
-    save(fig, a.out, "fig3_a100_vs_mig", meta,
-         "A100-SXM4-80GB (this run) vs one MIG 3g.20gb slice (systems test, jobs 63166995/63167001, mean of the two "
-         "runs), same four branches (b1, b18, b28, b34), same server settings (HiCache LRU, ratio 1.5, lpm, "
-         "deterministic). The slice has 42 of 108 SMs and a 63k-token KV pool vs 431k; the A100's advantage grows "
-         "as prompts outgrow the slice's pool.", numbers["fig3"])
-
     # ---------------- fig4_latency: request latency decomposition ----------------
     c["prefill_total"] = c.prefill_s
     comp = c.groupby("step")[["queue_time", "prefill_s", "decode_s"]].mean()

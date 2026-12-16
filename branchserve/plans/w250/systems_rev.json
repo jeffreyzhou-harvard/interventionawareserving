@@ -1,6 +1,6 @@
 {
  "name": "w250_systems_rev",
- "_doc": "Systems test on the w250 water-rumour workload (Michelle, 2026-11-23): does schedule-aware eviction + host prefetch (evpf) raise the prefix-cache hit rate and cut wall time against HiCache LRU (lru), and does running near branches concurrently beat running them one at a time? Forks from job 62879616's warm-up snapshot (5 steps, copied into the run dir), 10 LLM steps per branch. Four core posters as two near pairs by shared followers (18+34: 19 shared, Jaccard 0.34; 1+28: 11, 0.23) and two far pairs (18+28: 0.05; 34+1: 0.06). Per block: iso (sequential, flush before each branch), then each pair concurrently (flush before each pair). No ctrl branch (ctrl exists from job 62879616). Deterministic inference, so every arm should do the same work. Block order evpf then lru; the twin plan runs the other order on another slice.",
+ "_doc": "Four-branch systems test on the 250-agent world (seeders 1, 18, 28, 34), used for the near and far seeder comparison (Appendix D.3).",
  "model": "Qwen/Qwen3-4B-Instruct-2507",
  "server_python": "$MW_SGL_ENV/bin/python",
  "proxy_python": "$MW_SGL_ENV/bin/python",

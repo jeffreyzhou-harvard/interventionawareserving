@@ -5,12 +5,13 @@ Reports answer identity by (branch, step, agent, call) via a hash of fixtest_che
 prompt/cached/output tokens on calls that reached the server, and item wall time. Streams records to bound memory.
 Writes <fullsys run>/prelim_vs_seq.json.
 
-Usage: python3 branchserve/fullsys_vs_seq.py
+Usage: python3 branchserve/fullsys_vs_seq.py BASELINE_RUN BRANCHSERVE_RUN
 """
+import glob, hashlib, json, os, sys
 from collections import Counter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fixtest_check import answer, jsonl
-B="/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_full_seq"; F="/n/netscratch/hoffman_lab/Lab/michelleliu/ias/w250_fullsys"
+B, F = sys.argv[1], sys.argv[2]  # baseline run dir, BranchServe run dir
 def load(bdir):
     d={}
     for f in glob.glob(f"{bdir}/calls/*.jsonl"):

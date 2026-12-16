@@ -1,6 +1,6 @@
 {
  "name": "w250_water",
- "_doc": "Smaller, busier world (Michelle, 2026-11-22): in the 1371-agent world the water rumour reached 7 agents in 10 steps (job 62841182), exposure-bound. 250 agents (profiles_250.csv, the first 250 of the same personas), 36 core users (core:c=36,p=0.3: core users have 19-43 followers, regulars follow ~5 core users), activation 0.3 core / 0.1 regular (~32 agents act per step, as before), 5-step warm-up so the post pool at the fork is small, OASIS action set and feed, the w30 water rumour. Branches ctrl, core poster 30 (43 followers), core poster 26 (19), regular poster 200 (none). gpu_test, one MIG slice; rounds of 10 up to 30 steps, checkpointed every step; resume or extend with MW_RUN_DIR / MW_ROUNDS_MAX_STEPS, stop with <run>/STOP.",
+ "_doc": "Warm-up of the 250-agent world (job 62879616): steps 1-5 from one neutral post, snapshot at step 6.",
  "model": "Qwen/Qwen3-4B-Instruct-2507",
  "server_python": "$MW_SGL_ENV/bin/python",
  "proxy_python": "$MW_SGL_ENV/bin/python",

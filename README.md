@@ -1,111 +1,113 @@
-# Intervention-aware serving for branched LLM agent simulations
+# BranchServe: intervention-aware serving for LLM agent simulations
 
-CS2430 project (Michelle Liu, Jeffrey Zhou, Maher Harp). When an agent simulation is run once
-per intervention, sibling worlds repeat most of each other's decoding. This repo builds a serving
-runtime that uses one branch's committed tokens as **draft tokens** for its sibling, verifies
-them with the target model so outputs stay identical to independent greedy decoding, and
-schedules branches so that drafts exist when they help. It is built on the
-[KVFlow/ScaleSim](https://github.com/PanZaifeng/KVFlow) fork of SGLang.
+Code for the CS2430 final project report *Intervention-Aware Serving for LLM Agent Simulations*
+(Michelle Liu, Jeffrey Zhou, Maher Harp).
 
-Read first: [docs/plan.md](docs/plan.md) (status, tracks, decision rule, evaluation protocol),
-then [docs/engine_notes.md](docs/engine_notes.md) (how the engine is wired, what ScaleSim really
-ships, caveats). The original proposal is [docs/proposal.md](docs/proposal.md).
+An intervention study runs one LLM agent simulation per intervention. We fork one 250-agent
+[OASIS](https://github.com/camel-ai/oasis) world into 251 branches (250 rumour seeders and one control) and
+serve all branches together on SGLang. BranchServe releases each step's calls from every branch at once,
+sorted by agent, answers byte-identical calls once, and evicts and prefetches cached prefixes by when the
+seeded schedule will next use them. On 4 x A100 it halves GPU time compared with running the branches one at
+a time, and 99.5 % of answers match the one-at-a-time run.
 
 ## Layout
 
 ```
-engine/kvflow/        vendored KVFlow/ScaleSim SGLang fork (+ our SIBLING speculative algorithm)
-engine/UPSTREAM.md    provenance, list of local modifications, sync recipe
-iaserve/              our Python package (pure Python; no GPU needed)
-  ids.py              request tags: agent_id, branch_id, sim_step
-  overlap/            Track A: JSONL schema, overlap metrics, oracle chain simulation, analysis CLI;
-                      branch_overlap.py: per-step pairwise prompt/output overlap (toy world and OASIS)
-  sim/                Track C: tagged OpenAI-compatible client, deterministic feed world, branch runner
-  sched/              Track C: scheduling policy; re-export of the engine's draft registry
-  bench/              identical-workload comparison harness with output-equality check
-branchserve/ OASIS step-time harness (plans, orchestrate.py, proxy, analyze.py, crossover.py,
-                      sglang_hooks); see its README
-configs/server/       launch configs: plain, SIBLING, ScaleSim hierarchical cache, paper setup
-scripts/              setup_env.sh, launch_server.sh, track_a_demo.sh, sync_upstream.sh;
-                      modal_run.py (toy world) and modal_oasis.py (OASIS harness) on Modal
-tests/                unit tests (CPU; torch only needed for the chain-builder tests)
-docs/                 plan, engine notes, proposal, experiment write-ups, midterm report drafts
-docs/figures/         report figures and the scripts that make them (from runs/modal/*)
+branchserve/                 simulation harness, BranchServe, and the analysis scripts
+  run_sim.py, world.py       one OASIS branch: warm-up, snapshot at the fork step, restore, seeded activation
+  instrument.py              client-side patches: keyed RNG, request headers, step-gate files
+  gen_profiles.py            persona generation (OASIS's Twitter recipe); build_names.py, data/names.json
+  follow_graph.py            follow graph of the 250-agent world
+  orchestrate.py             runs one plan: SGLang server, proxy, branch clients, step release, telemetry
+  proxy.py                   proxy between OASIS and SGLang: agent-major dispatch, memo, seeds, call records
+  adaptive_sched.py          the branch schedule used by the step-synchronous executor
+  sglang_hooks/              SGLang 0.5.10.post1 startup hooks (SGLang source is not modified):
+                             schedule-aware eviction, HiCache prefetch, load-back wait, no output insert
+  make_w250_*.py             write the run plans in plans/w250/
+  *.sbatch, *_job.sh         Slurm jobs used for the runs
+  plans/w250/                the plan of every run in the report
+scripts/modal_oasis.py       the same harness on Modal (Table 1 checks, normal-server runs)
+paper/figures/               Figs. 1-4 of the report and the data they are drawn from
+tests/                       unit tests (CPU only)
 ```
 
-## Quickstart
+The report's appendix lists the proxy interface, the step-gate files, the hook switches and the settings of
+the full run (Tables 6-11).
 
-CPU only (laptop): run the unit tests.
+## Setup
+
+Two Python environments, as in our runs:
+
+- **Server** (Python 3.12, CUDA GPU): `pip install -r branchserve/requirements-server.txt`
+  (SGLang 0.5.10.post1, torch 2.9.1 for CUDA 12.8). It also runs the proxy and the analysis scripts.
+  The figure scripts also need `matplotlib`.
+- **Client** (Python 3.11, CPU): OASIS at commit `ca8caa5` installed with `--no-deps`, plus
+  `branchserve/requirements-client.txt`. `branchserve/setup_client_env.sh` builds it and downloads
+  `Qwen/Qwen3-4B-Instruct-2507` and `BAAI/bge-m3`.
+
+The job scripts take the two environments from `MW_SGL_ENV` and `MW_CLIENT_ENV`. They were written for
+Harvard's Cannon cluster (Slurm, Lmod, CUDA 12.9). On another cluster set `CUDA_HOME` and `MW_GCC_MODULE`
+(or drop the module line).
+
+The unit tests need neither a GPU nor OASIS:
 
 ```bash
-scripts/setup_env.sh --cpu-only && source .venv/bin/activate
-pytest
+pip install pytest yarl
+pytest tests
 ```
 
-GPU box (24 GB is enough for Qwen2.5-1.5B): install the engine, launch a server, run two
-branches, analyse overlap.
+Most scripts can be checked end to end without a GPU: set `MW_STUB=1` (or pass `--stub`) and `stub_server.py`
+stands in for SGLang.
 
-```bash
-scripts/setup_env.sh && source .venv/bin/activate
-scripts/launch_server.sh configs/server/dev_qwen2.5-1.5b.yaml          # terminal 1
-scripts/track_a_demo.sh 30 4                                           # terminal 2
-```
+## Reproducing the runs
 
-Sibling-branch speculative decoding (Track B bring-up):
+Every run uses Qwen3-4B-Instruct-2507 on SGLang 0.5.10.post1 with Triton attention, seed 0, 4,096-token prefill
+chunks and `--mem-fraction-static 0.85`. All runs use `--enable-deterministic-inference` except the
+normal-server runs. Each plan file holds the full settings of its run.
 
-```bash
-scripts/launch_server.sh configs/server/dev_sibling_qwen2.5-1.5b.yaml  # terminal 1
-python -m iaserve.sim.run_branches --model Qwen/Qwen2.5-1.5B-Instruct \
-    --branches baseline,warning_label --mode step-donor-first --push-lineage --out runs/sibling
-```
+1. **Personas and warm-up.** `gen_job.sh` generates the personas. The warm-up plan
+   `plans/w250/water.json` (job 62879616) runs steps 1-5 of the 250-agent world and saves the snapshot at step 6.
+2. **Baseline (a)**, one branch at a time per GPU with the cache flushed before each branch (job 63508559):
 
-`--push-lineage` tells the engine that branch 1 drafts from branch 0 (`POST /v1/branches`).
-`summary.json` then contains `sibling_stats_delta` with accepted drafts per verify forward for
-that run, and `output_equality_vs_branch_0` for a first look at the hypothesis.
+   ```bash
+   python branchserve/make_w250_full.py
+   SNAP=<snapshot dir> PROFILES_DIR=<personas dir> sbatch branchserve/w250_full.sbatch
+   ```
 
-No GPU at hand: run the same thing on [Modal](https://modal.com) (`pip install modal && modal
-setup` once). The image is the official SGLang release image for the fork's upstream version;
-the vendored engine is mounted over it, so engine edits need no rebuild.
+3. **BranchServe**, all branches of a GPU in lockstep with every optimization (job 64557587):
 
-```bash
-modal run scripts/modal_run.py --smoke        # pull the image, import the engine, parse the configs
-modal run scripts/modal_run.py                # plain + SIBLING phases, Track A analysis, equality report
-modal run scripts/modal_run.py --agents 10 --steps 2 --phases plain
-modal run --detach scripts/modal_run.py --run-id suite7 --policy prefix,ngram   # both draft policies, one container
-IASERVE_MODAL_GPU=A100-40GB modal run scripts/modal_run.py --num-steps 8 --policy ngram
-```
+   ```bash
+   python branchserve/make_w250_fullsys.py
+   SNAP=<snapshot dir> PROFILES_DIR=<personas dir> sbatch branchserve/w250_fullsys.sbatch
+   ```
 
-Results are copied back to `runs/modal/<run_id>/` (`suite.json` is the cross-run report; see the
-docstring of `scripts/modal_run.py` for the phases and runs). Use `--detach`: a killed local client
-otherwise stops the remote app. Re-running with the same `--run-id` resumes a suite. Compare timings
-within one suite only; the same run differs by up to 19% between L4 containers.
+   Both jobs take one node with 4 x A100-SXM4-80GB and run one SGLang server per GPU (63, 63, 63 and 62 branches).
+   Resubmitting with the same `MW_RUN_DIR` resumes a run that timed out.
 
-## How the pieces fit
+## Where each result comes from
 
-1. Every agent call carries `agent_id`, `branch_id`, `sim_step` (`iaserve.ids.make_tags`). Stock
-   servers ignore them; the fork uses `agent_id` for ScaleSim's KV priorities and all three for
-   SIBLING.
-2. In SIBLING mode the engine registers each finished request's tokens under
-   `(branch, agent, step)`. A sibling branch's request for the same `(agent, step)` gets up to
-   `speculative_num_steps` drafts from the donor's record, verified in one `TARGET_VERIFY`
-   forward using EAGLE's unchanged verify kernel. No draft model is loaded.
-3. The runner orders branches so drafts exist (`step-donor-first`), logs everything, and the
-   analysis CLI replays the exact acceptance rule offline to predict savings before/without the
-   engine.
+Scripts are in `branchserve/` unless a path is given.
 
-## Status
+| Report | Scripts | Data |
+|---|---|---|
+| §3.2 rumour reach | `rumour_full.py`, `rumour_check.py` | baseline (a) |
+| Fig. 2, §3.4 prompt tokens by kind | `analyze_w250_full.py`, `kv_sim.py extract`, `waste_classify.py seq` | baseline (a) |
+| Fig. 3 cache tokens needed | `kv_sim.py extract` (per-step distinct prefix blocks from `chains.pkl`) | baseline (a) |
+| Fig. 4, §3.5 reuse and divergence | `figures_w250_full.py` (`fig5_reuse`), `divergence_full.py`, `divergence_cause.py` | baseline (a) |
+| Figs. 2-4 as printed | `paper/figures/make_figures.py` on `paper/figures/data/` | |
+| Table 1 decoded tokens in the cache | `cache_invariance.py`, run by `scripts/modal_oasis.py` | |
+| §4.4 HiCache load-back race | `make_w250_fixtest.py`, `fixtest_check.py` | 8-branch MIG tests |
+| Table 2, Table 5, Fig. 6 | `fullsys_tables.py`, `fullsys_vs_seq.py`, `figures_w250_compare.py` | baseline (a), BranchServe |
+| §5.3 exactness | `fullsys_vs_seq.py`, `fullsys_divergence.py`, `w250_diverge.py`, `seed_test.py` | baseline (a), BranchServe |
+| Table 3 normal server | `scripts/modal_oasis.py`, `local_vs_seq.py`, `make_w250_normal_full.py` | Modal, 4 x A100 |
+| §5.4 ablation | `make_w250_ablation.py`, `w250_ablation.sbatch` | GPU 0's 63 branches |
+| Table 4, Fig. 5b, Table 14 MIG pilot | `make_w250_pilot.py`, `pilot_check.py` | job 63714890 |
+| §5.5, Fig. 5a, Appendix C simulator | `time_model.py`, `sched_eval.py`, `kv_sim.py`, `figures_sched.py` | baseline (a) trace |
+| Appendix D.2 prompt sensitivity | `prompt_sensitivity.py`, `prompt_sensitivity_job.sh` | job 63405557 |
+| Appendix D.3 near and far seeders | `follow_graph.py`, `group_reuse.py`, `rank_pairs.py` | `plans/w250/systems*.json` |
 
-- Engine: SIBLING runs end to end on a GPU (Modal L4, `scripts/modal_run.py`) with both draft
-  policies. Prefix drafts: 91% accepted but only 14% fewer request-forwards. N-gram drafts: 63%
-  accepted, 30% fewer request-forwards, 12.5% less wall time than the same server without drafts.
-  CUDA graphs stay disabled for SIBLING until `CudaGraphRunner` learns to capture verify batches
-  for it. Two fork crashes were fixed on the way (`engine/UPSTREAM.md`).
-- Greedy decoding is **not reproducible** on this engine version: 89-93% of 96-token outputs
-  differ between runs of the same workload (batch composition changes bf16 numerics). SIBLING
-  sits inside that noise floor; exact-equality claims need deterministic inference first.
-- Track A on the toy world (three replicates) triggers the pre-registered pivot: changed-input
-  agents accept 0.08-0.34 prefix drafts per forward (threshold 3). The n-gram proposer's oracle
-  (27-34% fewer forwards) is confirmed by the live run above. Details and the comparison tables:
-  `docs/plan.md`.
-- Scheduler policy exists as pure functions; the runner implements donor-first ordering only.
-- ScaleSim's own experiment scripts are not in the public repo; see `docs/upstream_request.md`.
+Each script's docstring gives its inputs, outputs and usage. Fig. 3's per-step block counts were computed from
+`chains.pkl` in an interactive session; `paper/figures/make_figures.py` describes the computation.
+
+The raw outputs of our runs (prompts, responses with top-5 log-probabilities, per-step and server logs) are not
+in this repository.
