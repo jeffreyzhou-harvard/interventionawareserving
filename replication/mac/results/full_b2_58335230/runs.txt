@@ -1,5 +1,0 @@
-decentral_nodefense r2
-decentral_debunking r2
-decentral_misinfo r2
-decentral_prebunking r2
-central_nodefense r2

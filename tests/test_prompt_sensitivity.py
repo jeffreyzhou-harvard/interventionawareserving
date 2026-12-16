@@ -15,7 +15,7 @@ import pytest
 
 from tests.conftest import ROOT
 
-H = ROOT / "bench" / "oasis_steptime"
+H = ROOT / "branchserve"
 sys.path.insert(0, str(H))
 spec = importlib.util.spec_from_file_location("prompt_sensitivity", H / "prompt_sensitivity.py")
 ps = importlib.util.module_from_spec(spec)

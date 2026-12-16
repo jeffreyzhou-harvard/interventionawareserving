@@ -11,7 +11,7 @@ import pytest
 
 from tests.conftest import ROOT
 
-H = ROOT / "bench" / "oasis_steptime"
+H = ROOT / "branchserve"
 
 
 def _load(name, path):

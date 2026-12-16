@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-H = ROOT / "bench" / "oasis_steptime"
+H = ROOT / "branchserve"
 sys.path.insert(0, str(H))
 import make_w250_ablation as MA  # noqa: E402
 import orchestrate as O  # noqa: E402

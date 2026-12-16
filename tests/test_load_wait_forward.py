@@ -6,7 +6,7 @@ import subprocess
 import sys
 import textwrap
 
-HOOKS = os.path.join(os.path.dirname(__file__), "..", "bench", "oasis_steptime", "sglang_hooks")
+HOOKS = os.path.join(os.path.dirname(__file__), "..", "branchserve", "sglang_hooks")
 
 FAKE = {
     "sglang/__init__.py": "",

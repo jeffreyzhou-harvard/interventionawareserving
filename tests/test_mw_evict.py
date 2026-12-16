@@ -1,5 +1,5 @@
 """CPU tests for schedule-aware eviction (MW_SGL_EVICT=schedule) in
-bench/oasis_steptime/sglang_hooks/mw_prefetch.py: ScheduleModel's next-use distances,
+branchserve/sglang_hooks/mw_prefetch.py: ScheduleModel's next-use distances,
 ScheduleEvictionStrategy's ordering on a stand-in radix tree, node tagging and its wiring.
 """
 import heapq
@@ -13,7 +13,7 @@ if "mw_prefetch" in sys.modules:
     mw = sys.modules["mw_prefetch"]
 else:
     _spec = importlib.util.spec_from_file_location(
-        "mw_prefetch", ROOT / "bench" / "oasis_steptime" / "sglang_hooks" / "mw_prefetch.py")
+        "mw_prefetch", ROOT / "branchserve" / "sglang_hooks" / "mw_prefetch.py")
     mw = importlib.util.module_from_spec(_spec)
     sys.modules["mw_prefetch"] = mw
     _spec.loader.exec_module(mw)
@@ -317,7 +317,7 @@ def test_scheduler_patch_feeds_the_model(monkeypatch, tmp_path):
 
 def test_harness_flags_map_evict():
     import ast
-    src = ROOT / "bench" / "oasis_steptime" / "orchestrate.py"
+    src = ROOT / "branchserve" / "orchestrate.py"
     text = src.read_text()
     tree = ast.parse(text)
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and any(

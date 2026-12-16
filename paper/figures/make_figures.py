@@ -4,7 +4,7 @@
     python docs/paper/figures/make_figures.py      # writes fig*.pdf and fig*.png next to this file
 
 Inputs (copied into data/ on 2026-12-15 so the figures rebuild without the run directories):
-  data/waste_seq.json       ~/ias-sched-evict/bench/oasis_steptime/waste_classify.py seq
+  data/waste_seq.json       ~/ias-sched-evict/branchserve/waste_classify.py seq
                             --analysis outputs/w250_full_seq/analysis_full (baseline job 63508559)
   data/memory_by_step.json  distinct 32-token prefix blocks per step from the same chains.pkl (see README.md)
   data/fig5_reuse.json      fig5_reuse entry of outputs/w250_full_seq/figures/figures.json

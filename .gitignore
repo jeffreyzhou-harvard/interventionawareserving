@@ -1,34 +1,7 @@
-# Python
 __pycache__/
-*.py[cod]
-*.egg-info/
-build/
-dist/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-
-# Environments
+*.pyc
 .venv/
-venv/
-venv-*/
-.env
-
-# Experiment outputs (keep the directory, not the data)
-runs/*
-!runs/.gitkeep
+runs/
 outputs/
-log/
-
-# Editors / OS
-.DS_Store
-.idea/
-.vscode/
-*.log
-
-# third-party skills installed with skillfish for figure work (SKILL.md only)
-.claude/
-
-# local copies of the course proposal and midterm report PDFs (shared outside the repo)
-/COMPSCI 2430 Project Proposal*.pdf
-/CS2430_Midterm_Project_Report*.pdf
+paper/figures/*.png
+paper/figures/*.pdf

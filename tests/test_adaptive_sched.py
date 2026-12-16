@@ -1,4 +1,4 @@
-"""CPU tests for the branch scheduler (bench/oasis_steptime): the split-tree planner (adaptive_sched.py), the
+"""CPU tests for the branch scheduler (branchserve): the split-tree planner (adaptive_sched.py), the
 trace-driven prefix-cache simulator (kv_sim.py) and the proxy's agent-major dispatch window (proxy.py)."""
 import asyncio
 import json
@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "bench" / "oasis_steptime"))
+sys.path.insert(0, str(ROOT / "branchserve"))
 import adaptive_sched as AS  # noqa: E402
 import kv_sim as KV  # noqa: E402
 

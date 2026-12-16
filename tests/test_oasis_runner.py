@@ -1,4 +1,4 @@
-"""bench/oasis_steptime/crossover.py and the --arms/--blocks parsers of scripts/modal_oasis.py."""
+"""branchserve/crossover.py and the --arms/--blocks parsers of scripts/modal_oasis.py."""
 import importlib.util
 import json
 import sys
@@ -15,7 +15,7 @@ def _load(name, path):
     return mod
 
 
-crossover = _load("crossover", ROOT / "bench" / "oasis_steptime" / "crossover.py")
+crossover = _load("crossover", ROOT / "branchserve" / "crossover.py")
 
 
 def _write(path, rows):

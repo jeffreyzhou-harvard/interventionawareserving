@@ -5,7 +5,7 @@ import json
 import random
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[1] / "bench" / "oasis_steptime" / "run_sim.py"
+SRC = Path(__file__).resolve().parents[1] / "branchserve" / "run_sim.py"
 
 
 def load():

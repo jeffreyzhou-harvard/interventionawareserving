@@ -1,4 +1,4 @@
-"""CPU tests for the scheduling logic of bench/oasis_steptime/sglang_hooks/mw_prefetch.py.
+"""CPU tests for the scheduling logic of branchserve/sglang_hooks/mw_prefetch.py.
 
 FakeOps stands in for the HiRadixCache: every agent's prompt is one cached prefix that is either
 on the device or only in host memory; a load moves it to the device, locks it and returns an op
@@ -12,7 +12,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location(
-    "mw_prefetch", ROOT / "bench" / "oasis_steptime" / "sglang_hooks" / "mw_prefetch.py")
+    "mw_prefetch", ROOT / "branchserve" / "sglang_hooks" / "mw_prefetch.py")
 mw = importlib.util.module_from_spec(_spec)
 sys.modules["mw_prefetch"] = mw
 _spec.loader.exec_module(mw)
@@ -322,7 +322,7 @@ def test_foreign_objects_pass_through():
 
 
 def test_harness_flags_split():
-    spec = importlib.util.spec_from_file_location("orch_mod", ROOT / "bench" / "oasis_steptime" / "orchestrate.py")
+    spec = importlib.util.spec_from_file_location("orch_mod", ROOT / "branchserve" / "orchestrate.py")
     src = spec.origin
     text = open(src).read()
     assert "def harness_flags" in text

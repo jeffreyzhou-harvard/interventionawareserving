@@ -1,1 +1,0 @@
-vllm serve Qwen/Qwen2.5-7B-Instruct --served-model-name /mnt/petrelfs/renqibing/workspace/models/qwen --port 38105 --gpu-memory-utilization 0.9 --block-size 32 --max-model-len 32768 --enable-prefix-caching --max-logprobs 5 --disable-log-requests --generation-config vllm

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Michelle's OASIS pilot harness (bench/oasis_steptime) on a Modal GPU: the one-branch
+"""Michelle's OASIS pilot harness (branchserve) on a Modal GPU: the one-branch
 rumour-spread check (her next step 1, 2026-11-06).
 
     modal run scripts/modal_oasis.py --smoke                        # image, both envs, harness imports, plan dry run
@@ -38,9 +38,9 @@ rumour-spread check (her next step 1, 2026-11-06).
         # such bursts had resets in 3 of 3 trials with the default and none in 3 of 3 with 4096.
         # "a+b" in --w250-plans runs plan a and then plan b in ONE container (one machine for both sides of a
         # comparison; containers differ: the same sequential plan prefilled 1.5x faster in one than in another).
-        # --w250-vs-seq "s0=<baseline plan>:<optimized plan>,..." is bench/oasis_steptime/fullsys_vs_seq.py on the
+        # --w250-vs-seq "s0=<baseline plan>:<optimized plan>,..." is branchserve/fullsys_vs_seq.py on the
         # volume: per pair, answer agreement, memo counts, tokens and run-phase wall times, and the totals.
-        # --w250-seed-test <run-id>/<plan> runs bench/oasis_steptime/seed_test.py (request seeds on a normal server,
+        # --w250-seed-test <run-id>/<plan> runs branchserve/seed_test.py (request seeds on a normal server,
         # Michelle 2026-12-14) on one GPU with prompts from that finished all-optimizations run's call records;
         # --w250-seed-stub runs it on a CPU container against stub_server.py first. Outputs: w250/<run-id>/seed_test/.
         # --w250-normal-server runs the same plans on a normal server: --enable-deterministic-inference is left out
@@ -106,7 +106,7 @@ from typing import Any, Dict, List, Optional
 import modal
 
 REPO = Path(__file__).resolve().parents[1]
-HARNESS_LOCAL = REPO / "bench" / "oasis_steptime"
+HARNESS_LOCAL = REPO / "branchserve"
 APP_NAME = "iaserve-oasis"
 MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 # Her pilots ran on a full A100 80 GB; its KV pool (~420k tokens) holds two 30-agent branches,
@@ -120,7 +120,7 @@ OASIS_DIR = "/opt/oasis"
 CLIENT_ENV = "/opt/oasis-client"
 CLIENT_PY = f"{CLIENT_ENV}/bin/python"
 REMOTE_REPO = "/repo"
-HARNESS = f"{REMOTE_REPO}/bench/oasis_steptime"
+HARNESS = f"{REMOTE_REPO}/branchserve"
 # Its own mount point: the v0.5.23 image ships files under /root/.cache/huggingface, and Modal
 # refuses to mount a volume on a non-empty path. HF_HOME points here, so the volume layout
 # (hub/models--Qwen--...) is the same one the 0.5.10 runs filled.
@@ -960,7 +960,7 @@ def run_w250_plan(spec: Dict[str, Any]) -> Dict[str, Any]:
 
 @app.function(cpu=4.0, memory=(32 * 1024, 96 * 1024), timeout=4 * 3600, volumes={RUNS_DIR: runs_vol})
 def vs_seq_w250(run_id: str, pairs: List[List[str]]) -> Dict[str, Any]:
-    """bench/oasis_steptime/fullsys_vs_seq.py for runs on the volume. pairs = [[label, baseline, optimized], ...],
+    """branchserve/fullsys_vs_seq.py for runs on the volume. pairs = [[label, baseline, optimized], ...],
     each "<plan>" of this run or "<run-id>/<plan>" (her script's B/s<i> and F/s<i>); the baseline's records are in
     its lru block, the optimized run's in sys. Per pair: answer identity by (branch, step, agent, call), memo
     counts, prompt/cached/output tokens of the calls that reached the server, and the wall time of the run phases.
@@ -1018,7 +1018,7 @@ def vs_seq_w250(run_id: str, pairs: List[List[str]]) -> Dict[str, Any]:
 
 
 def _seed_test(spec: Dict[str, Any]) -> Dict[str, Any]:
-    """bench/oasis_steptime/seed_test.py (Michelle, 2026-12-14): does a request seed pick the sample on a normal
+    """branchserve/seed_test.py (Michelle, 2026-12-14): does a request seed pick the sample on a normal
     server with the mw-seeded-sampling hook? Prompts come from the call records of a finished all-optimizations
     run on the volume (spec["calls_from"] = "<run-id>/<plan>"; the plan of fullsys_s0, e.g. abl3/abl_b_s2), as
     seed_test_job.sh takes them from job 64557587's shard 0 on Cannon. Outputs: w250/<run_id>/seed_test/ on the
@@ -1458,7 +1458,7 @@ def main(
         names = [x.strip() for x in w250_plans.split(",") if x.strip()]
         missing = [m for n in names for m in n.split("+") if not (HARNESS_LOCAL / "plans" / "w250" / f"{m}.json").exists()]
         if missing:
-            raise SystemExit(f"no such plan(s) in bench/oasis_steptime/plans/w250: {missing}")
+            raise SystemExit(f"no such plan(s) in branchserve/plans/w250: {missing}")
         git_rev = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         print(f"run id {run_id}: {len(names)} w250 plan(s){' (smoke: 3 branches, 2 steps)' if w250_smoke else ''}; "
               f"outputs on the volume at w250/{run_id}/<plan>/", flush=True)
